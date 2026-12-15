@@ -13,8 +13,7 @@ const bundle = await esbuild.build({
 const { World, crowdMaterial, crowdInstances } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const worldSource = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
 const mainSource = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
-const threeSource = readFileSync(new URL('../vendor/three.module.js', import.meta.url), 'utf8');
-const r150MapChunk = JSON.parse(threeSource.match(/^var map_fragment = ("(?:\\.|[^"\\])*");$/m)[1]);
+const r150MapChunk = THREE.ShaderChunk.map_fragment;
 
 function crowdState() {
   return {
@@ -53,14 +52,15 @@ test('crowd cheer decays using real elapsed time and clears reaction strength at
   assert.equal(world.crowdUniforms.strength.value, 0);
 });
 
-test('low quality disables idle motion and restoring high quality re-enables it', () => {
+test('low quality reduces crowd instances and restoring high quality restores them', () => {
   const world = crowdState(), qualities = [];
+  world.crowdMeshes = { setQuality: (quality) => qualities.push(quality) };
   world.post = { setQuality: (quality) => qualities.push(quality) };
   World.prototype.setQuality.call(world, 'low');
   assert.equal(world.crowdUniforms.idle.value, 0);
   World.prototype.setQuality.call(world, 'high');
   assert.equal(world.crowdUniforms.idle.value, 1);
-  assert.deepEqual(qualities, ['low', 'high']);
+  assert.deepEqual(qualities, ['low', 'low', 'high', 'high']);
 });
 
 test('scoring burst cheers the color-matched team and defensive hooks create smaller ripples', () => {
@@ -78,14 +78,18 @@ test('scoring burst cheers the color-matched team and defensive hooks create sma
   assert.match(mainSource, /world\.crowdCheer\('them', 0\.9\)/, 'technical foul points cheer RIVALS');
 });
 
-test('fans and nine signs use instanced meshes and shader attributes over a static seeded stands texture', () => {
-  assert.equal((worldSource.match(/new THREE\.InstancedMesh\(/g) || []).length, 2);
-  assert.match(worldSource, /R = rng\(7\), fans = \[\], signs = \[\]/);
+test('3D crowd parts use shared instanced meshes over a static seeded stands texture', () => {
+  assert.match(worldSource, /crowd\.parts = \[crowd\.body, crowd\.head, crowd\.hair, crowd\.arms, crowd\.face, crowd\.signs\]/);
+  assert.match(worldSource, /R = rng\(7\), F = rng\(37\), fans = \[\], signs = \[\]/);
   assert.match(worldSource, /SIGN_TEXT = \['GO HOME!', 'PEEK!', 'D-FENSE', '♥', 'SPLASH!', "LET'S GO", 'MVP', 'OPEN!', '★★★'\]/);
-  assert.match(worldSource, /attribute float crowdPhase;attribute float crowdSpeed;attribute float crowdTeamId/);
-  assert.match(worldSource, /crowdIdle \* 0\.014/);
-  assert.match(worldSource, /crowdReaction \* 0\.18/);
-  assert.match(worldSource, /FAN_TOP = \['#ff5a1f', '#19b5fe'/);
+  assert.match(worldSource, /FAN_TOP = \['#ff5a1f', '#19b5fe', '#f5c400', '#e63946', '#21c55d', '#a855f7', '#ff2e63', '#19b5fe', '#ff5a1f'\]/);
+  assert.match(worldSource, /FAN_SKIN = \['#f7d7bf', '#d9a06a', '#8a5132'/);
+  assert.match(worldSource, /FAN_HAIR = \['#211d24', '#211d24', '#211d24', '#3b2b25', '#3b2b25', '#68432f'/);
+  assert.match(worldSource, /x\.arc\(21, 26, 4\.4, 0, TAU\); x\.arc\(43, 26, 4\.4, 0, TAU\)/);
+  assert.match(worldSource, /step = 38 \* sc/);
+  assert.match(worldSource, /if \(R\(\) < 0\.025\) continue/);
+  assert.match(worldSource, /scale\.setScalar\(fanScale\)/);
+  assert.match(worldSource, /new THREE\.PlaneGeometry\(1, 0\.5\)/);
   assert.match(worldSource, /i % 2 \? '#19b5fe' : '#ff5a1f'/);
   assert.match(mainSource, /themColor: 0xff5a1f/);
   assert.match(worldSource, /marker\(usColor, 'HOME', true\)/);
@@ -93,32 +97,115 @@ test('fans and nine signs use instanced meshes and shader attributes over a stat
   assert.doesNotMatch(staticTexture, /fillText|ellipse\(/, 'static wall texture contains stands but no painted fans or signs');
 });
 
-test('fan and sign shader hooks sample their atlas coordinates with the original r150 map decode', () => {
+function crowdAssets() {
+  const fans = [
+    { x: 180, y: 170, scale: 0.72, row: 0, team: 0, top: '#19b5fe', skin: '#f7d7bf', hair: '#2b2730', low: true, sign: 0, raised: true, phase: 0, speed: 1 },
+    { x: 520, y: 235, scale: 0.79, row: 1, team: 1, top: '#ff5a1f', skin: '#d9a06a', hair: '#3b2b25', low: true, sign: -1, phase: 1, speed: 1.2 },
+    { x: 860, y: 300, scale: 0.86, row: 2, team: 2, top: '#ffd400', skin: '#8a5132', hair: null, low: false, sign: 1, raised: false, phase: 2, speed: 0.8 },
+    { x: 1200, y: 365, scale: 0.93, row: 3, team: 0, top: '#19b5fe', skin: '#f7d7bf', hair: '#d9b26a', low: false, sign: -1, phase: 3, speed: 1.1 },
+  ];
+  return { fans, fanTexture: new THREE.Texture(), faceTexture: new THREE.Texture(), signTexture: new THREE.Texture(), width: 2048, height: 512 };
+}
+
+const testWalls = [
+  { w: 40, x: 0, z: -18, ry: 0 },
+  { w: 30, x: -15, z: -6, ry: Math.PI / 2 },
+  { w: 30, x: 15, z: -6, ry: -Math.PI / 2 },
+];
+
+test('crowd has one instanced mesh per part, preserves team colors, and prioritizes low-quality fans', () => {
+  const crowd = crowdInstances(crowdAssets(), crowdState().crowdUniforms, testWalls);
+  const parts = ['body', 'head', 'hair', 'arms', 'face', 'signs'];
+  assert.deepEqual(crowd.parts.map((mesh) => mesh.name), parts.map((part) => `crowd-${part}`));
+  assert.ok(crowd.parts.every((mesh) => mesh.isInstancedMesh));
+  assert.deepEqual(parts.map((part) => crowd[part].count), [12, 12, 12, 24, 12, 6]);
+  const firstFanMatrix = new THREE.Matrix4().fromArray(crowd.body.instanceMatrix.array, 0);
+  assert.ok(Math.abs(firstFanMatrix.elements[13] - (4.2 + 4.5 - 170 * 9 / 512 - 0.08 * 0.9)) < 1e-6, 'crowd stays anchored to the bleacher wall height after scaling');
+  assert.ok(Math.abs(Math.hypot(firstFanMatrix.elements[0], firstFanMatrix.elements[1], firstFanMatrix.elements[2]) - 0.9) < 1e-6, 'crowd figures are 1.25x larger');
+  assert.equal(crowd.body.material.color.getHex(), 0xbcbcbc, 'muted material tint prevents the stronger lighting from washing out crowd colors');
+  assert.equal(crowd.body.material.envMapIntensity, 0);
+  assert.equal(crowd.face.geometry.parameters.width, 0.38);
+  assert.equal(crowd.signs.geometry.parameters.width, 1);
+  const firstHeadMatrix = new THREE.Matrix4().fromArray(crowd.head.instanceMatrix.array, 0);
+  const firstFaceMatrix = new THREE.Matrix4().fromArray(crowd.face.instanceMatrix.array, 0);
+  assert.ok(firstFaceMatrix.elements[14] - firstHeadMatrix.elements[14] > 0.225 * 0.9, 'face texture sits just in front of the head surface');
+  const firstSignMatrix = new THREE.Matrix4().fromArray(crowd.signs.instanceMatrix.array, 0);
+  assert.ok(firstSignMatrix.elements[13] - 0.25 * 0.9 > firstHeadMatrix.elements[13] + 0.225 * 0.9, 'enlarged signs sit above the head');
+
+  const teamIds = crowd.body.geometry.getAttribute('crowdTeamId').array;
+  assert.deepEqual([0, 1, 2].map((team) => Array.from(teamIds).filter((value) => value === team).length), [6, 3, 3]);
+  const color = new THREE.Color();
+  crowd.body.getColorAt(0, color);
+  assert.equal(color.getHex(), 0x19b5fe, 'blue-team tops use FAN_TOP blue');
+  crowd.body.getColorAt(1, color);
+  assert.equal(color.getHex(), 0xff5a1f, 'opponent tops use FAN_TOP orange');
+  crowd.head.getColorAt(0, color);
+  assert.equal(color.getHex(), 0xf7d7bf, 'heads use the shared skin palette');
+  crowd.head.getColorAt(1, color);
+  assert.equal(color.getHex(), 0xd9a06a, 'skin palette includes a visible wheat tone');
+  crowd.head.getColorAt(2, color);
+  assert.equal(color.getHex(), 0x8a5132, 'skin palette includes a visible brown tone');
+  assert.equal(crowd.hair.geometry.getAttribute('crowdHasHair').array[2], 0);
+  assert.equal(crowd.signs.geometry.getAttribute('crowdVariant').array[0], 0);
+  assert.equal(crowd.signs.geometry.getAttribute('crowdRaised').array[0], 1, 'sign holders keep their arms raised');
+
+  crowd.setQuality('low');
+  assert.deepEqual(parts.map((part) => crowd[part].count), [6, 6, 6, 12, 6, 3]);
+  crowd.setQuality('high');
+  assert.deepEqual(parts.map((part) => crowd[part].count), [12, 12, 12, 24, 12, 6]);
+});
+
+test('cheer shader raises only the selected team and swings its arms and signs', () => {
+  const uniforms = crowdState().crowdUniforms;
+  const material = crowdMaterial(null, uniforms, 'arms');
+  const shader = { uniforms: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
+  material.onBeforeCompile(shader);
+  const expandedVertex = shader.vertexShader.replaceAll('#include <begin_vertex>', THREE.ShaderChunk.begin_vertex);
+  assert.equal(shader.uniforms.crowdTeam, uniforms.team);
+  assert.match(expandedVertex, /float crowdMatch = 1\.0 - step\(0\.5, abs\(crowdTeamId - crowdTeam\)\);/);
+  assert.match(expandedVertex, /float crowdMatchedCheer = crowdMatch \* crowdCheer \* crowdStrength;/);
+  assert.match(expandedVertex, /crowdJump = abs\(sin\(crowdTime \* \(5\.2 \+ crowdSpeed\) \+ crowdPhase\)\) \* crowdMatchedCheer/);
+  assert.match(expandedVertex, /crowdArmRaise = max\(crowdRaised, step\(0\.01, crowdMatchedCheer\)\)/);
+  assert.match(expandedVertex, /mat2\(cos\(crowdArmAngle\), sin\(crowdArmAngle\), -sin\(crowdArmAngle\), cos\(crowdArmAngle\)\)/);
+  const signMaterial = crowdMaterial(new THREE.Texture(), uniforms, 'sign');
+  const signShader = { uniforms: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
+  signMaterial.onBeforeCompile(signShader);
+  const expandedSignVertex = signShader.vertexShader.replaceAll('#include <begin_vertex>', THREE.ShaderChunk.begin_vertex);
+  assert.match(expandedSignVertex, /crowdSignSway/);
+  assert.match(expandedSignVertex, /vCrowdUv = vec2\([\s\S]*?\);/);
+});
+
+test('crowd hooks replace real r150 MeshStandard shader chunks and retain atlas decode', () => {
+  assert.equal(THREE.REVISION, '150');
+  assert.ok(THREE.ShaderLib.standard.vertexShader.includes('#include <begin_vertex>'));
   const expectedMapChunk = r150MapChunk.replace('texture2D( map, vUv )', 'texture2D( map, vCrowdUv )');
-  for (const kind of ['fan', 'sign']) {
+  for (const kind of ['body', 'head', 'arms', 'face', 'sign']) {
     const material = crowdMaterial(new THREE.Texture(), crowdState().crowdUniforms, kind);
-    const shader = { uniforms: {}, vertexShader: THREE.ShaderLib.basic.vertexShader, fragmentShader: THREE.ShaderLib.basic.fragmentShader };
+    assert.ok(material.isMeshStandardMaterial, `${kind} is matte-lit with the standard material`);
+    assert.equal(material.roughness, 1);
+    assert.equal(material.metalness, 0);
+    const shader = { uniforms: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
     material.onBeforeCompile(shader);
-    const expandedFragment = shader.fragmentShader.replaceAll('#include <map_fragment>', r150MapChunk);
-    assert.ok(shader.fragmentShader.includes(expectedMapChunk), `${kind} keeps the r150 map decode while changing atlas UVs`);
-    assert.doesNotMatch(expandedFragment, /texture2D\( map, vUv \)/, `${kind} does not sample the whole atlas`);
-    assert.match(expandedFragment, /texture2D\( map, vCrowdUv \)/, `${kind} samples its atlas cell`);
+    const expandedVertex = shader.vertexShader.replaceAll('#include <begin_vertex>', THREE.ShaderChunk.begin_vertex);
+    assert.match(expandedVertex, /attribute float crowdTeamId;/, `${kind} receives per-instance attributes`);
+    assert.match(expandedVertex, /transformed\.y \+= crowdIdleBob \+ crowdJump;/, `${kind} shader hook runs after r150 begin_vertex`);
+    if (kind === 'sign') {
+      const expandedFragment = shader.fragmentShader.replaceAll('#include <map_fragment>', r150MapChunk);
+      assert.ok(shader.fragmentShader.includes(expectedMapChunk), 'sign shader keeps the r150 map decode while selecting atlas UVs');
+      assert.doesNotMatch(expandedFragment, /texture2D\( map, vUv \)/, 'sign does not sample the whole atlas');
+      assert.match(expandedFragment, /texture2D\( map, vCrowdUv \)/, 'sign samples its atlas cell');
+    }
   }
 });
 
-test('fan instance quads preserve atlas-cell aspect across wall rotations', () => {
-  const assets = {
-    fans: [{ x: 512, y: 180, scale: 0.72, row: 0, variant: 0, team: 0, raised: false, phase: 0, speed: 1 }],
-    signs: [{ x: 120, y: 150, width: 100, tilt: 0, variant: 0, phase: 0, speed: 1 }],
-    fanTexture: new THREE.Texture(), signTexture: new THREE.Texture(), width: 2048, height: 512,
-  };
-  const walls = [{ w: 40, x: 0, z: -18, ry: 0 }, { w: 30, x: -15, z: -6, ry: Math.PI / 2 }, { w: 30, x: 15, z: -6, ry: -Math.PI / 2 }];
-  const { fans } = crowdInstances(assets, crowdState().crowdUniforms, walls);
-  for (let i = 0; i < walls.length; i++) {
-    const matrix = new THREE.Matrix4().fromArray(fans.instanceMatrix.array, i * 16);
+test('crowd instances rotate to face the court on all stand walls', () => {
+  const crowd = crowdInstances(crowdAssets(), crowdState().crowdUniforms, testWalls);
+  for (const wall of testWalls) {
+    const matrixIndex = testWalls.indexOf(wall) * crowdAssets().fans.length;
+    const matrix = new THREE.Matrix4().fromArray(crowd.body.instanceMatrix.array, matrixIndex * 16);
     const { elements } = matrix;
-    const width = Math.hypot(elements[0], elements[1], elements[2]);
-    const height = Math.hypot(elements[4], elements[5], elements[6]);
-    assert.ok(Math.abs(width - height) < 1e-6, `fan quad ${i} is square on wall rotation ${walls[i].ry}`);
+    const scaleX = Math.hypot(elements[0], elements[1], elements[2]);
+    const scaleY = Math.hypot(elements[4], elements[5], elements[6]);
+    assert.ok(Math.abs(scaleX - scaleY) < 1e-6, `body scale stays uniform on wall rotation ${wall.ry}`);
   }
 });

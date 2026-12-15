@@ -18,7 +18,7 @@ export const POSTPROCESSING_SETTINGS = Object.freeze({
   slowDurationMs: 3000,
 });
 
-export const COLOR_GRADE = Object.freeze({ saturation: 1.35, contrast: 1.12, brightness: 1.03 });
+export const COLOR_GRADE = Object.freeze({ saturation: 1.18, contrast: 1.0, brightness: 1.06 });
 
 export function gradeEnabledFromSearch(search) {
   return new URLSearchParams(search).get('grade') !== '0';

@@ -30,7 +30,7 @@ test('URL quality defaults to high and accepts low explicitly', () => {
 });
 
 test('color grading is enabled by default and ?grade=0 disables it', () => {
-  assert.deepEqual(post.COLOR_GRADE, { saturation: 1.35, contrast: 1.12, brightness: 1.03 });
+  assert.deepEqual(post.COLOR_GRADE, { saturation: 1.18, contrast: 1.0, brightness: 1.06 });
   assert.equal(post.gradeEnabledFromSearch(''), true);
   assert.equal(post.gradeEnabledFromSearch('?grade=1'), true);
   assert.equal(post.gradeEnabledFromSearch('?grade=0'), false);
@@ -107,14 +107,19 @@ test('character texture hook boosts saturation after map sampling while a separa
   scene.add(new THREE.Mesh(new THREE.BoxGeometry(), characterMaterial));
   const proto = { scene };
   const graded = look(proto, true).get(characterMaterial), plain = look(proto, false).get(characterMaterial);
+  assert.equal(graded.roughness, 1);
+  assert.equal(graded.metalness, 0);
+  assert.equal(graded.envMapIntensity, 0);
   const shaderFor = (material) => {
     const shader = { uniforms: {}, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
     material.onBeforeCompile(shader);
     return shader;
   };
   const gradedShader = shaderFor(graded), plainShader = shaderFor(plain);
-  assert.ok(gradedShader.fragmentShader.indexOf('diffuseColor.rgb=mix') > gradedShader.fragmentShader.indexOf('#include <map_fragment>'));
-  assert.match(gradedShader.fragmentShader, /diffuseColor\.rgb\s*=\s*mix\(vec3\(fcpLuma\),\s*diffuseColor\.rgb,\s*1\.6\)/);
+  assert.ok(gradedShader.fragmentShader.indexOf('diffuseColor.rgb=mix') > gradedShader.fragmentShader.indexOf('diffuseColor *= sampledDiffuseColor'));
+  assert.match(gradedShader.fragmentShader, /texture2D\( map, vUv, 1\.4 \)/);
+  assert.match(gradedShader.fragmentShader, /diffuseColor\.rgb\s*=\s*mix\(vec3\(fcpLuma\),\s*diffuseColor\.rgb,\s*1\.3\)/);
+  assert.match(plainShader.fragmentShader, /texture2D\( map, vUv, 1\.4 \)/, 'mip bias applies even when color grading is disabled');
   assert.doesNotMatch(plainShader.fragmentShader, /fcpLuma/);
   assert.match(graded.customProgramCacheKey(), /grade/);
   assert.match(plain.customProgramCacheKey(), /plain/);
@@ -123,6 +128,12 @@ test('character texture hook boosts saturation after map sampling while a separa
   const vestShader = shaderFor(vestMaterial);
   assert.doesNotMatch(vestShader.fragmentShader, /fcpLuma/);
   assert.ok(worldSource.indexOf('const map = look(proto)') < worldSource.indexOf('if (number != null) createTrainingVest'));
+});
+
+test('court lighting is softened without changing the directional light positions', () => {
+  assert.match(worldSource, /new THREE\.HemisphereLight\(0xffffff, 0x54483c, 0\.7\)/);
+  assert.match(worldSource, /new THREE\.DirectionalLight\(0xfff6ee, 1\.25\); d\.position\.set\(-8, 12, 0\)/);
+  assert.match(worldSource, /new THREE\.DirectionalLight\(0x9fc4ff, 0\.5\); back\.position\.set\(3, 7, -16\)/);
 });
 
 test('both quality pipelines keep the grade pass last and quality changes preserve grade settings', () => {
