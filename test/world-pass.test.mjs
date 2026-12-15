@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import * as THREE from '../vendor/three.module.js';
+import esbuild from '../tools/node_modules/esbuild/lib/main.js';
+
+const worldBundle = await esbuild.build({
+  entryPoints: [fileURLToPath(new URL('../src/world.js', import.meta.url))],
+  bundle: true, format: 'esm', platform: 'browser', write: false,
+  alias: { three: fileURLToPath(new URL('../vendor/three.module.js', import.meta.url)) },
+});
+const { Actor, Ball } = await import('data:text/javascript;base64,' + Buffer.from(worldBundle.outputFiles[0].text).toString('base64'));
+const source = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
+
+function actor() {
+  const scene = new THREE.Group(), bones = {};
+  const bone = (name, parent, x, y, z) => {
+    const b = new THREE.Bone(); b.name = name; b.position.set(x, y, z); parent.add(b); bones[name] = b; return b;
+  };
+  const hips = bone('Hips', scene, 0, 0.9, 0), chest = bone('Chest', hips, 0, 0.25, 0);
+  for (const [side, sign] of [['Left', 1], ['Right', -1]]) {
+    const shoulder = bone(side + 'Shoulder', chest, sign * 0.2, 0.2, 0);
+    const arm = bone(side + 'Arm', shoulder, sign * 0.12, 0, 0);
+    const fore = bone(side + 'ForeArm', arm, sign * 0.28, 0, 0);
+    const hand = bone(side + 'Hand', fore, sign * 0.24, 0, 0);
+    for (const [finger, spread] of [['Index', -0.045], ['Middle', -0.015], ['Ring', 0.015], ['Pinky', 0.045]]) {
+      const proximal = bone(side + '_' + finger + 'Proximal', hand, spread, 0, 0.04);
+      const intermediate = bone(side + '_' + finger + 'Intermediate', proximal, 0, 0, 0.05);
+      bone(side + '_' + finger + 'Distal', intermediate, 0, 0, 0.05);
+    }
+  }
+  const byKey = { Hips: bones.Hips, LeftArm: bones.LeftArm, LeftForeArm: bones.LeftForeArm, LeftHand: bones.LeftHand,
+    RightArm: bones.RightArm, RightForeArm: bones.RightForeArm, RightHand: bones.RightHand };
+  const proto = { scene, tints: new Map(), R: { bones: byKey, height: 1.75, minY: 0, restP: { Hips: new THREE.Vector3(0, 0.9, 0) }, clips: {} } };
+  return new Actor(proto);
+}
+
+test('procedural pass and catch poses extend toward chest-level targets; steals reach toward the live ball', () => {
+  const passer = actor(), receiver = actor();
+  receiver.pos.z = 1.6;
+  passer.setPassPose(receiver, 'pass', 0);
+  passer.applyPassPose();
+  const pull = passer.handPos(new THREE.Vector3()).clone();
+  const pullLeft = passer.arms[0][2].getWorldPosition(new THREE.Vector3());
+  passer.passPose.extension = 1;
+  passer.applyPassPose();
+  const extended = passer.handPos(new THREE.Vector3());
+  const extendedLeft = passer.arms[0][2].getWorldPosition(new THREE.Vector3());
+  const extendedRight = passer.arms[1][2].getWorldPosition(new THREE.Vector3());
+  assert.ok(extended.z > pull.z + 0.2, 'passer arms extend forward from the chest');
+  assert.ok(extendedLeft.z > pullLeft.z + 0.2, 'both passer arms extend together');
+  assert.ok(Math.abs(extended.y - pull.y) < 0.5, 'extension stays around chest height');
+  assert.ok(extendedLeft.distanceTo(extendedRight) < 0.4, 'passer hands stay together around shoulder width');
+  for (const hand of passer.hands) {
+    const center = hand.hand.getWorldPosition(new THREE.Vector3());
+    const direction = hand.ch[1][0].getWorldPosition(new THREE.Vector3()).sub(center).normalize();
+    const across = hand.ch[3][0].getWorldPosition(new THREE.Vector3()).sub(hand.ch[0][0].getWorldPosition(new THREE.Vector3())).normalize();
+    const palm = hand.side === 'Right' ? across.cross(direction) : direction.cross(across);
+    assert.ok(palm.normalize().dot(new THREE.Vector3(0, 0, 1)) > 0.95, 'passer palms face forward');
+  }
+  const leftShoulder = passer.arms[0][0].getWorldPosition(new THREE.Vector3());
+  const leftElbow = passer.arms[0][1].getWorldPosition(new THREE.Vector3());
+  const elbowBend = leftElbow.clone().sub(leftShoulder).cross(extendedLeft.clone().sub(leftShoulder)).length();
+  assert.ok(elbowBend > 0.01, 'pass pose keeps a slight bend at the elbow');
+
+  receiver.setPassPose(passer, 'receive', 1);
+  receiver.applyPassPose();
+  const receiveLeft = receiver.arms[0][2].getWorldPosition(new THREE.Vector3());
+  const receiveRight = receiver.arms[1][2].getWorldPosition(new THREE.Vector3());
+  assert.ok(receiveLeft.z > 0.25 && receiveRight.z > 0.25, 'receiver presents both hands in front of the chest');
+  assert.ok(receiveLeft.distanceTo(receiveRight) < 0.4, 'receiver target hands stay together around shoulder width');
+  for (const hand of receiver.hands) {
+    const center = hand.hand.getWorldPosition(new THREE.Vector3());
+    const direction = hand.ch[1][0].getWorldPosition(new THREE.Vector3()).sub(center).normalize();
+    const across = hand.ch[3][0].getWorldPosition(new THREE.Vector3()).sub(hand.ch[0][0].getWorldPosition(new THREE.Vector3())).normalize();
+    const palm = hand.side === 'Right' ? across.cross(direction) : direction.cross(across);
+    assert.ok(palm.normalize().dot(new THREE.Vector3(0, 0, 1)) > 0.95, 'receiver palms face the passer');
+  }
+  receiver.setPassExtension(0.38);
+  receiver.update(0.01);
+  assert.ok(receiver.passPose.extension < 1 && receiver.passPose.extension > 0.38, 'catch absorption eases inward');
+
+  const ball = new THREE.Vector3(0.35, 1.15, 1.1);
+  const [rightArm] = receiver.arms[1];
+  receiver.setPassPose(ball, 'reach', 1);
+  receiver.applyPassPose();
+  const start = rightArm.getWorldPosition(new THREE.Vector3());
+  const hand = receiver.handPos(new THREE.Vector3());
+  const reach = hand.sub(start).normalize(), aim = ball.sub(start).normalize();
+  assert.ok(reach.dot(aim) > 0.9, 'defender right arm aims at the ball rather than the receiver');
+
+  const moving = actor();
+  moving.moveTo(1, 2, 1, { face: new THREE.Vector3(5, 0, 1) });
+  moving.setPassPose(passer, 'receive', 1);
+  moving.update(0.05);
+  assert.ok(Math.abs(moving.tyaw - Math.atan2(-moving.pos.x, -moving.pos.z)) < 0.01, 'pass target overrides movement-facing so the receiver turns immediately');
+});
+
+test('ball gathers from its current dribble position and releases from the paired hands', () => {
+  const previousDocument = globalThis.document;
+  const context = { fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, ellipse() {} };
+  globalThis.document = { createElement: () => ({ getContext: () => context }) };
+  try {
+    const ball = new Ball(new THREE.Scene()), target = new THREE.Vector3(1, 1.3, 0.8);
+    const owner = { passPose: { kind: 'pass' }, passBallPos: (out) => out.copy(target), handPos: (out) => out.copy(target), yaw: 0 };
+    ball.pos.set(0, 0.23, 0); ball.gather(owner, 0.06);
+    ball.update(0.03);
+    assert.ok(Math.abs(ball.pos.x - 0.5) < 1e-6 && ball.mode === 'gather', 'ball moves partway from the dribble to the chest');
+    ball.update(0.03);
+    assert.ok(ball.pos.distanceTo(target) < 1e-6 && ball.mode === 'held', 'ball reaches and stays at the paired hands');
+    ball.update(0.016);
+    ball.fly(new THREE.Vector3(2, 1.5, 1), 0.2, 0.1);
+    assert.ok(ball.f.p0.distanceTo(target) < 1e-6, 'flight starts from the gathered hand position');
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+});
+
+test('pass timeline releases at extension, preserves catch timing, and keeps shot/finger handling intact', () => {
+  assert.match(source, /const start = this\.playT, release = 0\.14/);
+  assert.match(source, /ball\.gather\(from, 0\.06\)/, 'passer gathers the dribble to the chest before extending');
+  assert.match(source, /mode === 'gather'/, 'ball position interpolates during the gather');
+  assert.match(source, /from\.applyPassPose\(\)/);
+  assert.match(source, /Math\.max\(0\.08, dur - release\)/);
+  assert.match(source, /pass\(0\.12, H, G, 0\.33, 0\.3, \(\) => \{\}, true\)/);
+  assert.match(source, /pass\(0\.75, H, G, 0\.45, 1\.3, \(\) => \{\}, true\)/);
+  assert.doesNotMatch(source, /armsT = 0\.85/);
+  assert.match(source, /aimBone\(a, f, _d\.copy\(d1\)/, 'existing shot and block arm pose remains');
+  assert.match(source, /b\.quaternion\.copy\(b\.userData\.rq\)/, 'finger rest pose is reset every frame');
+});

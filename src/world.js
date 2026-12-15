@@ -129,6 +129,13 @@ export class Actor {
     this.height = height; this.model = model;
     this.arms = ARMS_UP.map(([a, f, h, d1, d2]) => [model.getObjectByName(proto.R.bones[a].name), model.getObjectByName(proto.R.bones[f].name), model.getObjectByName(proto.R.bones[h].name), d1, d2]);
     this.armsK = 0; this.armsT = 0;   // 舉手的程度（目前／目標）
+    this.passPose = null;
+    this._passChest = new THREE.Vector3(); this._passTarget = new THREE.Vector3(); this._passReceiver = new THREE.Vector3();
+    this._passForward = new THREE.Vector3(); this._passSide = new THREE.Vector3();
+    this._passShoulder = new THREE.Vector3(); this._passElbow = new THREE.Vector3(); this._passWrist = new THREE.Vector3(); this._passReach = new THREE.Vector3();
+    this._passAxis = new THREE.Vector3(); this._passBend = new THREE.Vector3(); this._passDown = new THREE.Vector3(0, -0.35, 0); this._passEnd = new THREE.Vector3(); this._passDir = new THREE.Vector3();
+    this._passPalm = new THREE.Vector3(); this._passAcross = new THREE.Vector3(); this._passFinger = new THREE.Vector3();
+    this._passQuaternion = new THREE.Quaternion(); this._passWorldQuaternion = new THREE.Quaternion(); this._passParentQuaternion = new THREE.Quaternion();
     this.mixer = new THREE.AnimationMixer(model);
     this.actions = {}; this.cur = null; this.curName = '';
     this.hand = model.getObjectByName(proto.R.bones.RightHand.name);
@@ -153,11 +160,74 @@ export class Actor {
     if (Math.hypot(x - this.pos.x, z - this.pos.z) > 0.15) this.play(loco || this.loco, { ts: 1.15 });
   }
   faceTo(p) { this.look = p; }
+  passBallPos(out) {
+    this.root.updateMatrixWorld(true);
+    this.arms[0][2].getWorldPosition(out); out.add(this.arms[1][2].getWorldPosition(this._passWrist)).multiplyScalar(0.5);
+    out.addScaledVector(this._passForward.set(Math.sin(this.yaw), 0, Math.cos(this.yaw)), 0.06); out.y += 0.025;
+    return out;
+  }
+  setPassPose(target, kind, extension = 0) { this.passPose = { target, kind, extension, targetExtension: extension }; }
+  setPassExtension(extension) { if (this.passPose) this.passPose.targetExtension = extension; }
+  clearPassPose() { this.passPose = null; }
+  applyPassPose() {
+    const pose = this.passPose; if (!pose) return;
+    const fwd = this._passForward.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    const side = this._passSide.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    this.root.updateMatrixWorld(true);
+    this.arms[0][0].getWorldPosition(this._passChest); this.arms[1][0].getWorldPosition(this._passReceiver);
+    this._passChest.add(this._passReceiver).multiplyScalar(0.5); this._passChest.y -= 0.1;
+    for (let i = 0; i < this.arms.length; i++) {
+      if (pose.kind === 'reach' && i === 0) continue;
+      const [arm, fore, hand] = this.arms[i], sign = i === 0 ? 1 : -1;
+      if (pose.kind === 'pass') {
+        this._passTarget.copy(this._passChest).addScaledVector(fwd, 0.12 + pose.extension * 0.34).addScaledVector(side, sign * 0.14);
+      } else if (pose.kind === 'reach') this._passTarget.copy(pose.target);
+      else this._passTarget.copy(this._passChest).addScaledVector(fwd, 0.2 + pose.extension * 0.1).addScaledVector(side, sign * 0.14);
+      this.aimPassArm(arm, fore, hand, this._passTarget, side, sign);
+      if (pose.kind !== 'reach') this.facePassPalm(this.hands.find((h) => h.side === (i === 0 ? 'Left' : 'Right')), fwd);
+    }
+  }
+  aimPassArm(arm, fore, hand, target, side, sign) {
+    const shoulder = this._passShoulder, elbow = this._passElbow, wrist = this._passWrist, reach = this._passReach;
+    arm.getWorldPosition(shoulder); fore.getWorldPosition(elbow); hand.getWorldPosition(wrist);
+    const upperLength = shoulder.distanceTo(elbow), foreLength = elbow.distanceTo(wrist);
+    const axis = this._passAxis.subVectors(target, shoulder), distance = axis.length();
+    if (upperLength < 1e-4 || foreLength < 1e-4 || distance < 1e-4) {
+      this._passDir.subVectors(target, shoulder).normalize(); aimBone(arm, fore, this._passDir, 1);
+      fore.getWorldPosition(elbow); this._passDir.subVectors(target, elbow).normalize(); aimBone(fore, hand, this._passDir, 1);
+      return;
+    }
+    const d = THREE.MathUtils.clamp(distance, Math.abs(upperLength - foreLength) + 1e-4, upperLength + foreLength - 1e-4);
+    axis.normalize(); reach.copy(shoulder).addScaledVector(axis, d);
+    const along = (upperLength * upperLength - foreLength * foreLength + d * d) / (2 * d);
+    const bend = this._passBend.copy(side).multiplyScalar(sign).add(this._passDown);
+    bend.addScaledVector(axis, -bend.dot(axis));
+    if (bend.lengthSq() < 1e-6) bend.copy(side).addScaledVector(axis, -side.dot(axis));
+    bend.normalize();
+    const height = Math.sqrt(Math.max(0, upperLength * upperLength - along * along));
+    const elbowTarget = this._passEnd.copy(shoulder).addScaledVector(axis, along).addScaledVector(bend, height);
+    this._passDir.subVectors(elbowTarget, shoulder).normalize(); aimBone(arm, fore, this._passDir, 1);
+    fore.getWorldPosition(elbow); this._passDir.subVectors(reach, elbow).normalize(); aimBone(fore, hand, this._passDir, 1);
+  }
+  facePassPalm(hand, forward) {
+    if (!hand) return;
+    const dir = this._passFinger, across = this._passAcross, palm = this._passPalm;
+    hand.ch[1][0].getWorldPosition(dir); dir.sub(hand.hand.getWorldPosition(this._passWrist)).normalize();
+    hand.ch[3][0].getWorldPosition(across); across.sub(hand.ch[0][0].getWorldPosition(this._passShoulder)).normalize();
+    if (hand.side === 'Right') palm.crossVectors(across, dir); else palm.crossVectors(dir, across);
+    if (palm.lengthSq() < 1e-6) return;
+    this._passQuaternion.setFromUnitVectors(palm.normalize(), forward);
+    hand.hand.getWorldQuaternion(this._passWorldQuaternion).premultiply(this._passQuaternion);
+    hand.hand.parent.getWorldQuaternion(this._passParentQuaternion).invert();
+    hand.hand.quaternion.copy(this._passParentQuaternion.multiply(this._passWorldQuaternion)); hand.hand.updateMatrixWorld(true);
+  }
   update(dt) {
     if (this.mv) {
       const m = this.mv; m.t += dt; const k = ease(m.t / m.dur);
       this.pos.x = m.x0 + (m.x1 - m.x0) * k; this.pos.z = m.z0 + (m.z1 - m.z0) * k;
-      if (m.face) this.tyaw = Math.atan2(m.face.x - this.pos.x, m.face.z - this.pos.z);
+      const target = this.passPose && this.passPose.target, face = target && target.pos ? target.pos : target;
+      if (face) this.tyaw = Math.atan2(face.x - this.pos.x, face.z - this.pos.z);
+      else if (m.face) this.tyaw = Math.atan2(m.face.x - this.pos.x, m.face.z - this.pos.z);
       else if (Math.hypot(m.x1 - m.x0, m.z1 - m.z0) > 0.15) this.tyaw = Math.atan2(m.x1 - m.x0, m.z1 - m.z0);
       if (m.t >= m.dur) { this.mv = null; if (m.then) m.then(); else if (this.curName === this.loco) this.play(this.idle); }
     } else if (this.look) this.tyaw = Math.atan2(this.look.x - this.pos.x, this.look.z - this.pos.z);
@@ -169,6 +239,7 @@ export class Actor {
       this.root.updateMatrixWorld(true);
       for (const [a, f, h, d1, d2] of this.arms) { aimBone(a, f, _d.copy(d1).normalize().applyAxisAngle(UP, this.yaw), this.armsK); aimBone(f, h, _d.copy(d2).normalize().applyAxisAngle(UP, this.yaw), this.armsK); }
     }
+    if (this.passPose) { const p = this.passPose; p.extension += (p.targetExtension - p.extension) * Math.min(1, dt * 32); this.applyPassPose(); }
     this.curlFingers(this.curl * (1 - 0.65 * this.armsK));   // 舉手（投籃、封阻）時手掌張開一點
   }
   curlFingers(amt) {
@@ -197,7 +268,7 @@ export class Actor {
   handPos(out) { this.hand.getWorldPosition(out); return out; }
 }
 
-class Ball {
+export class Ball {
   constructor(scene) {
     const c = document.createElement('canvas'); c.width = 128; c.height = 64; const x = c.getContext('2d');
     x.fillStyle = '#e8792b'; x.fillRect(0, 0, 128, 64); x.strokeStyle = '#3a1c08'; x.lineWidth = 3;
@@ -213,14 +284,20 @@ class Ball {
     this._v = new THREE.Vector3();
   }
   hold(actor, dribble) { this.mode = 'held'; this.owner = actor; this.dribble = dribble; }
+  gather(actor, dur) { this.mode = 'gather'; this.owner = actor; this.dribble = false; this.f = { p0: this.pos.clone(), t: 0, dur }; }
   /** 飛到 to（Vector3 或回傳 Vector3 的函式），dur 秒，arc 是弧線高度 */
   fly(to, dur, arc, then) { this.mode = 'fly'; this.f = { p0: this.pos.clone(), to, t: 0, dur, arc, then }; this.owner = null; }
   free(vx, vy, vz) { this.mode = 'free'; this.owner = null; this.vel.set(vx, vy, vz); }
   update(dt) {
     const p = this.pos;
-    if (this.mode === 'held') {
+    if (this.mode === 'gather') {
+      const f = this.f; f.t += dt; const k = Math.min(1, f.t / f.dur), eased = k * k * (3 - 2 * k);
+      p.lerpVectors(f.p0, this.owner.passBallPos(this._v), eased);
+      if (k >= 1) { this.mode = 'held'; this.f = null; }
+    } else if (this.mode === 'held') {
       const a = this.owner, h = a.handPos(this._v), fx = Math.sin(a.yaw), fz = Math.cos(a.yaw);
-      if (this.dribble) {
+      if (!this.dribble && a.passPose && (a.passPose.kind === 'pass' || a.passPose.kind === 'receive')) p.copy(a.passBallPos(this._v));
+      else if (this.dribble) {
         const prev = Math.cos(this.ph); this.ph += dt * 7.2; const c = Math.cos(this.ph);
         if (prev * c < 0 && this.onBounce) this.onBounce();
         const top = Math.max(BALL_R + 0.25, h.y - 0.05);
@@ -444,6 +521,7 @@ export class World {
     this.events.length = 0; this.playing = false; this.camMode = 'wide'; this.slow = 0;
     for (let i = 0; i < 3; i++) {
       const o = O[i], g = D[i];
+      o.clearPassPose(); g.clearPassPose();
       o.idle = i === 1 ? 'dribble' : 'ready'; g.idle = 'ready'; o.armsT = 0; g.armsT = 0;
       o.faceTo(HOOP); g.faceTo(o.pos);
       if (dur > 0) { o.moveTo(so[i][0], so[i][1], dur * (0.75 + 0.25 * Math.random())); g.moveTo(sd[i][0], sd[i][1], dur * (0.75 + 0.25 * Math.random()), { then: () => g.play('ready') }); }
@@ -462,16 +540,38 @@ export class World {
     const O = off === 'us' ? this.us : this.them, D = off === 'us' ? this.them : this.us, ball = this.ball;
     const A = O[lane], H = O[1], G = D[lane], ax = LANE_X[lane], v = this._v, side = ax > 0 ? 1 : ax < 0 ? -1 : (Math.random() < 0.5 ? 1 : -1), R = Math.random();
     this.events.length = 0; this.playT = 0; this.playing = true; this.camMode = 'follow';
+    for (const p of this.actors) p.clearPassPose();
     const wing = lane !== 1;
     const kind = three ? 'three' : !wing ? (R < 0.5 ? 'drive' : 'pullup') : R < 0.38 ? 'drive' : R < 0.68 ? 'pullup' : 'cut';
     const how = scored ? '' : kind === 'drive' ? (wing && Math.random() < 0.4 ? 'steal' : 'block') : kind === 'cut' ? (Math.random() < 0.6 ? 'steal' : 'block') : Math.random() < 0.5 ? 'block' : 'miss';
     const rim = new THREE.Vector3(HOOP.x, HOOP.y + 0.3, HOOP.z);
-    const cheer = (p) => { p.look = null; p.armsT = 0; p.play('cheer', { once: true }); }, sad = (p) => { p.look = null; p.armsT = 0; p.play('defeated', { once: true, ts: 1.6 }); };
+    const cheer = (p) => { p.look = null; p.armsT = 0; p.clearPassPose(); p.play('cheer', { once: true }); }, sad = (p) => { p.look = null; p.armsT = 0; p.clearPassPose(); p.play('defeated', { once: true, ts: 1.6 }); };
     const done = (t, offWon) => this.at(t, () => { (offWon ? O : D).forEach(cheer); (offWon ? D : O).forEach(sad); this.celebrate(offWon ? A : G); });
-    const pass = (t, from, to, dur, arc, then) => this.at(t, () => { from.idle = 'ready'; if (!from.mv) from.play('ready'); from.armsT = 0.85; this.at(this.playT + 0.2, () => { from.armsT = 0; }); on('pass'); ball.fly(() => to.handPos(v), dur, arc, then || (() => ball.hold(to, true))); });
+    const pass = (t, from, to, dur, arc, then, steal = false) => this.at(t, () => {
+      from.idle = 'ready'; if (!from.mv) from.play('ready');
+      from.faceTo(to.pos); to.faceTo(from.pos);
+      from.setPassPose(to, 'pass'); to.setPassPose(steal ? ball.pos : from, steal ? 'reach' : 'receive', 1);
+      ball.gather(from, 0.06);
+      const start = this.playT, release = 0.14;
+      this.at(start + 0.055, () => from.setPassExtension(1));
+      this.at(start + release, () => {
+        if (from.passPose) { from.passPose.extension = 1; from.setPassExtension(1); from.applyPassPose(); }
+        ball.pos.copy(from.passBallPos(v));
+        ball.fly(() => to.passPose && to.passPose.kind === 'receive' ? to.passBallPos(v) : to.handPos(v), Math.max(0.08, dur - release), arc, () => {
+          const shooting = to.armsT > 0.3 || to.curName === 'jump' || to.curName === 'runjump';
+          if (!steal && !shooting) {
+            if (to.passPose) to.setPassExtension(0.38); else to.setPassPose(from, 'receive', 0.38);
+            this.at(this.playT + 0.16, () => { to.clearPassPose(); if (!then && ball.owner === to) ball.hold(to, true); });
+          }
+          if (then) then(); else ball.hold(to, shooting || steal);
+        });
+      });
+      this.at(start + 0.25, () => from.clearPassPose());
+      on('pass');
+    });
     const score = (t, dur, arc) => { this.at(t, () => { this.camMode = 'shot'; this.slow = dur > 0.5 ? 0.45 : 0.25; }); this.at(t, () => ball.fly(rim.clone(), dur, arc, () => { ball.free(0, -2.5, 0); this.netKick = 1; this.burst(off === 'us' ? this.usColor : this.themColor); on('score'); })); done(t + dur + 0.45, true); };
     const swat = (t, from) => { this.at(t - 0.12, () => { this.camMode = 'shot'; this.slow = 0.4; }); this.at(t, () => ball.fly(from, 0.1, 0.05, () => { ball.free(side * (wing ? 5.5 : 4), 3.5, 5); this.shake = 0.25; on('stop', 'block'); })); done(t + 0.6, false); };
-    const stolen = (t) => { this.at(t, () => { ball.hold(G, true); G.idle = 'dribble'; G.play('dribble'); this.shake = 0.15; on('stop', 'steal'); }); done(t + 0.55, false); };
+    const stolen = (t) => { this.at(t, () => { G.clearPassPose(); ball.hold(G, true); G.idle = 'dribble'; G.play('dribble'); this.shake = 0.15; on('stop', 'steal'); }); done(t + 0.55, false); };
     // 沒球的人往兩邊拉開；防守的人滑步跟著
     for (let i = 0; i < 3; i++) if (i !== lane) {
       const o = O[i], tx = i === 1 ? -side * 2.4 : LANE_X[i] * 1.2, tz = i === 1 ? -5.6 : -9.0;
@@ -485,19 +585,19 @@ export class World {
       let tJump;
       if (kind === 'drive') {
         const t0 = wing ? 0.5 : 0.15;
-        if (wing && how === 'steal') { this.at(0, () => G.moveTo((A.pos.x + H.pos.x) / 2, (A.pos.z + H.pos.z) / 2, 0.4, { face: H.pos })); pass(0.12, H, G, 0.33, 0.3, () => {}); stolen(0.45); return; }
+        if (wing && how === 'steal') { this.at(0, () => G.moveTo((A.pos.x + H.pos.x) / 2, (A.pos.z + H.pos.z) / 2, 0.4, { face: H.pos })); pass(0.12, H, G, 0.33, 0.3, () => {}, true); stolen(0.45); return; }
         if (wing) pass(0.05, H, A, 0.4, 0.5);
         this.at(t0, () => { A.idle = 'ready'; A.moveTo(spot[0], spot[1], 1.2, { then: () => {} }); });
         tJump = t0 + 1.08;
       } else {
         // 空切：人先跑到籃下，再接高吊球
         this.at(0.1, () => { A.idle = 'ready'; A.moveTo(spot[0], spot[1], 1.05, { then: () => {} }); });
-        if (how === 'steal') { this.at(0.25, () => G.moveTo(ax * 0.45, -8.2, 0.7, { face: H.pos })); this.at(0.95, () => { G.armsT = 1; }); pass(0.75, H, G, 0.45, 1.3, () => {}); stolen(1.2); return; }
+        if (how === 'steal') { this.at(0.25, () => G.moveTo(ax * 0.45, -8.2, 0.7, { face: H.pos })); pass(0.75, H, G, 0.45, 1.3, () => {}, true); stolen(1.2); return; }
         pass(0.72, H, A, 0.45, 1.4, () => ball.hold(A, false));
         tJump = 1.08;
       }
       const tRel = tJump + 0.4;
-      this.at(tJump, () => { A.play('runjump', { once: true, fade: 0.08 }); if (ball.owner === A) ball.hold(A, false); A.faceTo(HOOP); A.armsT = 1; });
+      this.at(tJump, () => { A.clearPassPose(); A.play('runjump', { once: true, fade: 0.08 }); if (ball.owner === A) ball.hold(A, false); A.faceTo(HOOP); A.armsT = 1; });
       this.at(tRel + 0.25, () => { A.armsT = 0; });
       if (scored) { fooled(0.12); score(tRel, 0.3, 0.45); }
       else { this.at(0.12, () => G.moveTo(ax * 0.22, -10.9, tJump - 0.3, { face: A.pos, then: () => {} })); this.at(tRel - 0.8, () => { G.play('jump', { once: true, fade: 0.1, ts: 1.25 }); G.armsT = 1; }); swat(tRel, new THREE.Vector3(ax * 0.26, 2.9, -10.45)); }
@@ -508,7 +608,7 @@ export class World {
       if (wing) pass(0.05, H, A, 0.4, 0.5);
       if (!far) this.at(t0, () => { A.idle = 'ready'; A.moveTo(spot[0], spot[1], 0.65, { then: () => {} }); });
       const tJump = far ? t0 + 0.05 : t0 + 0.6, tRel = tJump + 0.6, dur = far ? 0.95 : 0.75, arc = far ? 2.6 : 1.7;
-      this.at(tJump, () => { A.play('jump', { once: true, fade: 0.08, ts: 1.35 }); ball.hold(A, false); A.faceTo(HOOP); A.armsT = 1; });
+      this.at(tJump, () => { A.clearPassPose(); A.play('jump', { once: true, fade: 0.08, ts: 1.35 }); ball.hold(A, false); A.faceTo(HOOP); A.armsT = 1; });
       this.at(tRel + 0.3, () => { A.armsT = 0; });
       const gx = spot[0] * 0.86, gz = spot[1] - 1.0;
       if (scored) { fooled(0.12); score(tRel, dur, arc); }
