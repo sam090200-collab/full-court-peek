@@ -1,0 +1,22 @@
+<!doctype html><meta charset="utf-8"><title>pose check</title>
+<script type="importmap">{"imports":{"three":"../vendor/three.module.js"}}</script>
+<script src="../fcp-anims.js"></script>
+<body style="margin:0;background:#222"><canvas id="sheet"></canvas>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
+import { retarget } from '../src/retarget.js';
+const P=new URLSearchParams(location.search), file=P.get('m')||'m3d-npc-class1-9858ece88e.glb';
+const names=(P.get('c')||'jog,dribble,jump,runjump,throw2,slideR,ready,cheer,clap,defeated,talk,direct').split(',');
+const fr=(P.get('f')||'0.15,0.5,0.8').split(',').map(Number), S=+(P.get('s')||200);
+const r=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});r.setSize(S,S);r.outputEncoding=THREE.sRGBEncoding;
+const sc=new THREE.Scene();sc.background=new THREE.Color(0x30343c);sc.add(new THREE.HemisphereLight(0xffffff,0x555566,1.1));const dl=new THREE.DirectionalLight(0xffffff,.8);dl.position.set(2,4,5);sc.add(dl);
+const g=await new GLTFLoader().loadAsync('../assets/'+file);const R=retarget(g.scene);
+const holder=new THREE.Group();holder.add(g.scene);holder.scale.setScalar(1.7/R.height);holder.position.y=-R.minY*1.7/R.height;sc.add(holder);
+sc.add(new THREE.GridHelper(4,8,0x888888,0x444444));
+const cam=new THREE.PerspectiveCamera(35,1,.1,50);cam.position.set(1.3,1.3,3.6);cam.lookAt(0,.95,0);
+const mixer=new THREE.AnimationMixer(g.scene);
+const sheet=document.getElementById('sheet');sheet.width=S*names.length;sheet.height=S*fr.length;const x=sheet.getContext('2d');x.font='14px sans-serif';x.fillStyle='#fff';
+names.forEach((n,i)=>{mixer.stopAllAction();const a=mixer.clipAction(R.clips[n]);a.play();fr.forEach((f,j)=>{mixer.setTime(R.clips[n].duration*f);r.render(sc,cam);x.drawImage(r.domElement,i*S,j*S,S,S);if(!j)x.fillText(n,i*S+6,16)})});
+window.__info={box:[R.box.min.toArray().map(v=>+v.toFixed(3)),R.box.max.toArray().map(v=>+v.toFixed(3))],hips:R.restP.Hips.toArray().map(v=>+v.toFixed(3)),head:R.restP.Head.toArray().map(v=>+v.toFixed(3)),toe:R.restP.LeftToeBase.toArray().map(v=>+v.toFixed(3)),larm:R.restP.LeftArm.toArray().map(v=>+v.toFixed(3)),lhand:R.restP.LeftHand.toArray().map(v=>+v.toFixed(3)),missing:R.missing,height:R.height,hipsH:R.hipsH,clips:Object.keys(R.clips).length};document.title='done';
+</script>

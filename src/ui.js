@@ -1,0 +1,139 @@
+// 畫面上的東西：比分、戰術卡、偷看按鈕、偷看時滑出來的戰術板、排行榜。
+const $ = (id) => document.getElementById(id);
+const LANES = ['LEFT', 'MIDDLE', 'RIGHT'];
+const LB_KEY = 'fcp_leaderboard_v1';
+
+export const el = {
+  hud: $('hud'), sUs: $('sUs'), sThem: $('sThem'), clock: $('clock'), techs: [...$('techs').children],
+  call: $('call'), callT: $('callT'), callS: $('callS'), bar: $('bar').firstElementChild,
+  cards: $('cards'), card: [...document.querySelectorAll('.card[data-lane]')], pw: $('pw'), pwT: $('pwT'), pwN: $('pwN'), pwS: $('pwS'), pct: [...document.querySelectorAll('.card .pct')], scout: $('scout'), peek: $('peek'), pop: $('pop'),
+  clip: $('clip'), clipC: $('clipC'), vig: $('vig'), pip: $('pip'), pipT: $('pipT'),
+  attract: $('attract'), start: $('start'), loading: $('loading'), lbMini: $('lbMini'),
+  over: $('over'), ovT: $('ovT'), ovS: $('ovS'), ovR: $('ovR'), ovK: $('ovK'), nmUs: $('nmUs'), nmThem: $('nmThem'), demoTag: $('demoTag'), entry: $('entry'), name: [...$('name').children], lbFull: $('lbFull'), again: $('again'),
+};
+
+export function setScore(us, them, bump) {
+  el.sUs.textContent = us; el.sThem.textContent = them;
+  if (bump) { const b = bump === 'us' ? el.sUs : el.sThem; b.classList.remove('bump'); void b.offsetWidth; b.classList.add('bump'); }
+}
+export function setClock(sec) {
+  const s = Math.max(0, Math.ceil(sec)); el.clock.textContent = Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+  el.clock.classList.toggle('low', s <= 15);
+}
+export function setTechs(n) { el.techs.forEach((t, i) => t.classList.toggle('on', i < n)); }
+/** 每回合上方的提示。type：'off' 我方進攻、'def' 對手進攻 */
+export function setCall(type, phase, power) {
+  el.call.classList.toggle('def', type === 'def'); el.call.classList.toggle('three', !!power); el.cards.className = type + (phase === 'play' ? ' locked' : '');
+  el.callT.textContent = (type === 'off' ? 'YOUR BALL' : 'DEFENSE') + (power ? (type === 'off' ? ' · 3-POINTER' : ' · DOUBLE TEAM') : '');
+  el.callS.textContent = type === 'off' ? 'Attack the lane they left OPEN' : 'Guard the lane they will ATTACK';
+}
+export function setBar(k) { el.bar.style.transform = `scaleX(${Math.max(0, Math.min(1, k))})`; }
+/** sel：選了哪一路（-1 沒選）；intel：偷看到的正確答案（-1 不知道）；ruledOut：已經知道不是的那幾路 */
+export function setCards(sel, intel, ruledOut) {
+  el.card.forEach((c, i) => { c.classList.toggle('sel', i === sel); c.classList.toggle('intel', i === intel); c.classList.toggle('no', !!(ruledOut && ruledOut[i]) && i !== sel); });
+}
+export function setPeek(state, held, locked) {
+  el.peek.className = (state === 'away' ? 'safe' : state === 'sus' ? 'sus' : '') + (held ? ' held' : '') + (locked ? ' lock' : '');
+  el.peek.lastElementChild.textContent = locked ? 'ref is watching you' : state === 'away' ? 'coast is clear!' : state === 'sus' ? 'LET GO!' : "he's watching";
+  el.vig.className = held && state === 'sus' ? 'sus' : '';
+  el.pip.className = state === 'away' ? 'safe' : state === 'sus' ? 'sus' : '';
+  el.pipT.textContent = state === 'away' ? 'BACK TURNED — PEEK NOW!' : state === 'sus' ? 'TURNING BACK!' : 'WATCHING YOU';
+}
+export function pop(text, sub, color) {
+  el.pop.innerHTML = ''; el.pop.append(text); if (sub) { const s = document.createElement('small'); s.textContent = sub; el.pop.append(s); }
+  el.pop.style.color = color || '#fff'; el.pop.classList.remove('show'); void el.pop.offsetWidth; el.pop.classList.add('show');
+}
+export function flashBad() { el.vig.className = 'bad'; setTimeout(() => { el.vig.className = ''; }, 600); }
+
+/**
+ * 畫偷看到的戰術板。plays：[{type, lane, k}]，k 是看清楚的程度 0～1。
+ * 'def'（對手進攻）：畫一條箭頭打向某一路；'off'（對手防守）：兩路畫上防守者，剩下那路是空檔。
+ */
+export function drawClipboard(plays) {
+  const c = el.clipC, x = c.getContext('2d'), W = c.width, H = c.height;
+  x.fillStyle = '#8a5a2b'; x.fillRect(0, 0, W, H);
+  x.fillStyle = '#f6efdc'; x.fillRect(22, 46, W - 44, H - 70);
+  x.fillStyle = '#9aa3b8'; x.fillRect(W / 2 - 60, 14, 120, 44); x.fillStyle = '#6b7388'; x.fillRect(W / 2 - 40, 6, 80, 22);
+  const hgt = (H - 110) / plays.length;
+  plays.forEach((p, n) => {
+    const top = 72 + n * hgt, h = hgt - 14, cx = W / 2, lx = [cx - 105, cx, cx + 105], k = p.k;
+    x.save(); x.globalAlpha = n === 0 ? 1 : 0.92;
+    x.fillStyle = '#30405e'; x.font = '800 17px system-ui,sans-serif'; x.textAlign = 'left';
+    x.fillText((n === 0 ? 'NEXT PLAY' : 'THE ONE AFTER') + ' — ' + (p.type === 'def' ? 'RIVAL ATTACKS' : 'RIVAL DEFENDS'), 40, top + 6);
+    // 小球場
+    x.strokeStyle = '#30405e'; x.lineWidth = 3; const y0 = top + 20, y1 = top + h;
+    x.strokeRect(40, y0, W - 80, y1 - y0); x.beginPath(); x.arc(cx, y0 + 4, 16, 0, Math.PI); x.stroke(); x.strokeRect(cx - 48, y0, 96, (y1 - y0) * 0.38);
+    const spot = (i) => [lx[i], i === 1 ? y1 - 26 : y0 + (y1 - y0) * 0.6];
+    x.lineCap = 'round'; x.lineJoin = 'round';
+    if (p.type === 'def') {
+      // 三個進攻者（X），然後一條紅色箭頭
+      x.strokeStyle = '#30405e'; x.lineWidth = 5;
+      for (let i = 0; i < 3; i++) { const [sx, sy] = spot(i), a = Math.min(1, k / 0.3); if (a <= 0) continue; x.globalAlpha = a; x.beginPath(); x.moveTo(sx - 11, sy - 11); x.lineTo(sx + 11, sy + 11); x.moveTo(sx + 11, sy - 11); x.lineTo(sx - 11, sy + 11); x.stroke(); }
+      x.globalAlpha = 1;
+      const a = Math.max(0, Math.min(1, (k - 0.3) / 0.7));
+      if (a > 0) {
+        const [sx, sy] = spot(p.lane), ex = cx + (lx[p.lane] - cx) * 0.25, ey = y0 + 30, px = sx + (ex - sx) * a, py = sy - 16 + (ey - sy + 16) * a;
+        x.strokeStyle = '#d6332a'; x.lineWidth = 9; x.beginPath(); x.moveTo(sx, sy - 16); x.lineTo(px, py); x.stroke();
+        if (a >= 1) { const an = Math.atan2(ey - sy, ex - sx); x.beginPath(); x.moveTo(px, py); x.lineTo(px - 22 * Math.cos(an - 0.5), py - 22 * Math.sin(an - 0.5)); x.moveTo(px, py); x.lineTo(px - 22 * Math.cos(an + 0.5), py - 22 * Math.sin(an + 0.5)); x.stroke(); }
+      }
+    } else {
+      // 兩個被守住的路各畫一個圈＋打叉，最後才圈出空檔
+      const closed = [0, 1, 2].filter((i) => i !== p.lane);
+      closed.forEach((i, j) => {
+        const a = Math.max(0, Math.min(1, (k - j * 0.42) / 0.42)); if (a <= 0) return;
+        const sx = lx[i], sy = y0 + (y1 - y0) * 0.5;
+        x.strokeStyle = '#30405e'; x.lineWidth = 6; x.beginPath(); x.arc(sx, sy, 20, -Math.PI / 2, -Math.PI / 2 + a * Math.PI * 2); x.stroke();
+        if (a >= 1) { x.strokeStyle = '#d6332a'; x.lineWidth = 7; x.beginPath(); x.moveTo(sx - 34, sy + 34); x.lineTo(sx + 34, sy - 34); x.stroke(); }
+      });
+      if (k >= 1) {
+        const sx = lx[p.lane], sy = y0 + (y1 - y0) * 0.5;
+        x.strokeStyle = '#1f9d55'; x.lineWidth = 6; x.setLineDash([10, 9]); x.beginPath(); x.arc(sx, sy, 30, 0, 7); x.stroke(); x.setLineDash([]);
+        x.fillStyle = '#1f9d55'; x.font = '900 18px system-ui,sans-serif'; x.textAlign = 'center'; x.fillText('OPEN', sx, sy + 56);
+      }
+    }
+    if (k > 0 && k < 1) { x.fillStyle = 'rgba(48,64,94,.2)'; x.fillRect(40, y1 + 3, W - 80, 8); x.fillStyle = '#1f9d55'; x.fillRect(40, y1 + 3, (W - 80) * k, 8); }
+    if (k >= 1) { x.fillStyle = '#1f9d55'; x.font = '900 22px system-ui,sans-serif'; x.textAlign = 'right'; x.fillText('→ GO ' + LANES[p.lane], W - 40, y1 - 10); }
+    else if (k <= 0) { x.fillStyle = 'rgba(48,64,94,.45)'; x.font = '700 18px system-ui,sans-serif'; x.textAlign = 'center'; x.fillText('keep holding…', cx, (y0 + y1) / 2); }
+    x.restore();
+  });
+}
+
+// ---------- 排行榜（存在這台電腦的瀏覽器裡，不需要網路） ----------
+export function loadBoard() { try { return JSON.parse(localStorage.getItem(LB_KEY)) || []; } catch (e) { return []; } }
+export function saveScore(row) {
+  const lb = loadBoard(); lb.push(row);
+  lb.sort((a, b) => (b.us - b.them) - (a.us - a.them) || b.us - a.us || a.t - b.t); lb.length = Math.min(lb.length, 10);
+  try { localStorage.setItem(LB_KEY, JSON.stringify(lb)); } catch (e) { /* 私密模式存不了就算了 */ }
+  return lb;
+}
+export function renderBoard(box, lb, me, max) {
+  box.innerHTML = ''; const h = document.createElement('h3'); h.textContent = lb.length ? "TODAY'S TOP COACHES" : ''; box.append(h);
+  lb.slice(0, max || 10).forEach((r, i) => {
+    const d = document.createElement('div'); if (me && r.t === me.t) d.className = 'me';
+    const m = r.us - r.them;
+    for (const t of [i + 1 + '.', r.n, r.us + '–' + r.them, (m > 0 ? '+' : '') + m]) { const s = document.createElement('span'); s.textContent = t; d.append(s); }
+    box.append(d);
+  });
+}
+
+/** 結算畫面的技能數據。rows：[[標題, 數值, 小字], ...] */
+export function setStats(title, rows) {
+  el.ovR.textContent = title; el.ovK.innerHTML = '';
+  for (const [k, v, sub] of rows) { const d = document.createElement('div'), b = document.createElement('b'), s = document.createElement('span'), m = document.createElement('small'); b.textContent = v; s.textContent = k; m.textContent = sub || ''; d.append(b, s, m); el.ovK.append(d); }
+}
+
+/** 對手情報：每張卡上顯示對手走那一路的比例，最高的那張標出來 */
+export function setScout(d, text) {
+  const top = d.indexOf(Math.max(...d));
+  el.pct.forEach((p, i) => { p.textContent = Math.round(d[i] * 100) + '%'; p.classList.toggle('top', i === top); });
+  if (el.scout.textContent !== text) el.scout.textContent = text;
+}
+
+/** 王牌卡：type 決定是 3-POINTER 還是 DOUBLE TEAM；left 剩幾次；armed 有沒有開 */
+export function setPower(type, left, armed, phase) {
+  const name = type === 'off' ? '3-POINTER' : 'DOUBLE TEAM', sub = type === 'off' ? 'open lane = +3' : 'right = steal +2';
+  if (el.pwT.textContent !== name) { el.pwT.textContent = name; el.pwS.textContent = sub; }
+  el.pwN.textContent = left + ' LEFT';
+  el.pw.className = 'card power' + (armed ? ' armed' : '') + (left <= 0 && !armed ? ' empty' : '') + (phase === 'play' && !armed ? ' dim' : '');
+}
+export function bumpPower() { el.pw.classList.remove('nope'); void el.pw.offsetWidth; el.pw.classList.add('nope'); }

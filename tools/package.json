@@ -1,0 +1,7 @@
+{
+  "name": "fcp-tools",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs", "serve": "node serve.mjs" },
+  "dependencies": { "three": "0.150.1", "fflate": "^0.8.2", "esbuild": "^0.24.0" }
+}

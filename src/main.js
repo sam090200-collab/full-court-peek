@@ -1,0 +1,289 @@
+// Full-Court Peek：規則與流程。
+// 一局 = 很多回合，攻守輪流。每回合先「喊戰術」（選左／中／右），再看球員把這一波演完。
+// 偷看對手教練的戰術板可以知道正確答案；被抓到就是技術犯規。
+import * as THREE from 'three';
+import { World, loadProto } from './world.js';
+import { Coach, UserCoach } from './coach.js';
+import * as ui from './ui.js';
+import { sfx, unlock, setMuted, ambience, swell } from './audio.js';
+
+window.__fcpBooted = true;   // index.html 用這個判斷程式有沒有跑起來
+const Q = new URLSearchParams(location.search);
+// 外觀：比賽版的場邊看板把主辦方當「贊助商」用文字列出來（不放標誌）；網址加 ?plain 就完全不帶品牌（之後放進心宅用）
+const PLAIN = Q.has('plain');
+const TH = { us: 'HOME', them: 'RIVALS', usColor: 0x19b5fe, themColor: 0xff6a3d, boardFg: '#ffffff', boardBg: '#0a2540',
+  boards: PLAIN ? ['FULL-COURT PEEK', 'PEEK  ·  CALL  ·  SCORE', "DON'T GET CAUGHT"] : ['CLOUD9', 'FULL-COURT PEEK', 'JETBRAINS', "SKY'S THE LIMIT"] };
+// 對手情報：對手三路的習慣（進攻打哪一路、防守時漏哪一路）。
+// 有 scouting.local.js（tools/grid-scout.mjs 從 GRID 官方電競資料算出來的真實職業隊比例）就用它，沒有就用下面這幾組虛構的。
+const SAMPLE = [{ att: [0.5, 0.2, 0.3], def: [0.25, 0.3, 0.45] }, { att: [0.3, 0.25, 0.45], def: [0.45, 0.2, 0.35] }, { att: [0.25, 0.45, 0.3], def: [0.3, 0.5, 0.2] }, { att: [0.4, 0.35, 0.25], def: [0.2, 0.35, 0.45] }];
+function pickScout() {
+  const S = window.FCP_SCOUT, real = !PLAIN && S && S.profiles && S.profiles.length > 0, list = real ? S.profiles : SAMPLE, p = list[Math.floor(Math.random() * list.length)];
+  return { att: p.att, def: p.def, n: p.n || 0, real: !!real };
+}
+const draw = (pr) => { let r = Math.random(); for (let i = 0; i < 3; i++) { r -= pr[i]; if (r < 0) return i; } return 2; };
+const dist = (type) => (type === 'def' ? G.scout.att : G.scout.def);   // 對手進攻看 att；我方進攻看「他防守時漏哪一路」
+const CFG = {
+  secs: Math.max(20, Math.min(180, +Q.get('secs') || 150)),   // 一局幾秒（攤位可用 ?secs=120～180 調）
+  call: 5.6, call0: 7.5,     // 每回合選卡（偷看＋決定）的時間；第一回合久一點。12/13 試玩：3.4 秒來不及，拉長
+  play: 3.9,                 // 一波攻守演多久
+  reveal: 1.5,               // 按住幾秒看清楚一個戰術
+  grace: 0.18,               // 他轉回來後還按著，多久算被抓
+  lock: 2.6,                 // 被抓之後多久不能再偷看
+  attract: 14, demo: 26,     // 開始畫面停多久後自動播示範；示範播多久
+  // 兩隊、兩位教練都用不同的心宅角色
+  usModels: ['m3d-npc-class6-44423d1616', 'm3d-npc-class1-9858ece88e', 'm3d-npc-class3-27f73bc069'],
+  themModels: ['m3d-npc-class4-008a909b78', 'm3d-npc-class5-0bce4a1a26', 'm3d-npc-class2-cf754f6a80'],
+  coach: 'm3d-npc-teacher-2a6ac1f2c1', me: 'm3d-npc-neighbor1-a15a5249b2',
+};
+const LANES = ['LEFT', 'MIDDLE', 'RIGHT'], US = 'var(--us)', THEM = 'var(--them)';
+const rint = (n) => Math.floor(Math.random() * n);
+const hex = (n) => '#' + n.toString(16).padStart(6, '0');
+
+const G = { mode: 'load' };
+let world = null, coach = null, me = null, peekK = 0, lastT = 0, saved = null, idleT = 0;
+
+// ---------- 一局的狀態 ----------
+function newGame(demo) {
+  Object.assign(G, { mode: 'play', demo: !!demo, t: 0, us: 0, them: 0, r: 0, phase: 'call', pt: 0, plays: [], intel: [], pick: -1, techs: 0, peeks: 0, good: 0, rounds: 0, reads: 0,
+    power: { off: 2, def: 2 }, pw: false, pwUsed: 0, lockT: 0, hold: false, watchT: 0, ejected: false, endT: 0, lastBeat: 0, peekCounted: false, hints: 0, tellAt: -1, react: [], bot: { on: 0, off: 0 } });
+  G.scout = pickScout(); play(0); play(1);
+  ui.el.attract.hidden = true; ui.el.over.hidden = true; ui.el.hud.hidden = false; ui.el.demoTag.hidden = !demo;
+  ui.setScore(0, 0); ui.setTechs(0); ui.setClock(CFG.secs);
+  world.formation(play(0).type === 'off' ? 'us' : 'them', 0); coach.reset();
+  ui.setCall(play(0).type, 'call', false);
+  setMuted(!!demo); ambience(!demo);
+  if (!demo) { ui.pop('TIP-OFF!', 'peek · call · score'); sfx.start(); }
+}
+function play(r) { if (G.plays[r]) return G.plays[r]; const type = r % 2 ? 'def' : 'off'; return (G.plays[r] = { type, lane: draw(dist(type)) }); }
+const upcoming = () => (G.phase === 'call' ? G.r : G.r + 1);
+
+function pick(lane) {
+  if (G.mode !== 'play' || G.phase !== 'call' || G.pick === lane) return;
+  G.pick = lane; sfx.pick();
+}
+/**
+ * 王牌卡（一局攻守各 2 次，按 4 開關）：
+ *  我方進攻＝「3-POINTER」：這球改投三分，打到空檔 +3，打錯 0 分
+ *  對手進攻＝「DOUBLE TEAM」：包夾，猜中就抄截快攻我方 +2；猜錯對方空檔三分 +3
+ */
+function togglePower() {
+  if (G.mode !== 'play' || G.phase !== 'call') return;
+  const t = play(G.r).type;
+  if (!G.pw && G.power[t] <= 0) { ui.bumpPower(); return; }
+  G.pw = !G.pw; sfx.power(G.pw); ui.setCall(t, 'call', G.pw);
+}
+function resolve() {
+  const p = play(G.r), pw = G.pw; let auto = false;
+  if (G.pick < 0) { G.pick = rint(3); auto = true; }
+  const ok = G.pick === p.lane, mine = p.type === 'off';
+  if (pw) { G.power[p.type]--; G.pwUsed++; }
+  G.rounds++; if (ok) G.good++;
+  G.phase = 'play'; G.pt = 0; ui.setCall(p.type, 'play', pw);
+  if (auto) ui.pop('TOO SLOW!', 'your team guessed ' + LANES[G.pick], 'var(--warn)');
+  const pts = pw ? 3 : 2;   // 我方的三分王牌，或對手被包夾失敗後的空檔三分
+  world.runPlay(mine ? 'us' : 'them', mine ? G.pick : p.lane, mine ? ok : !ok, (ev, how) => {
+    if (ev === 'pass') sfx.pass();
+    else if (ev === 'score') {
+      sfx.swish();
+      if (mine) { G.us += pts; ui.setScore(G.us, G.them, 'us'); ui.pop('+' + pts, pw ? 'SPLASH! from downtown' : 'wide open!', US); sfx.cheer(pw ? 0.3 : 0.22); swell(pw ? 0.45 : 0.34); me.react('cheer', 2.6); }
+      else { G.them += pts; ui.setScore(G.us, G.them, 'them'); ui.pop('+' + pts + ' ' + TH.them, pw ? 'the double team left a shooter open' : 'wrong lane…', THEM); sfx.groan(); }
+    } else if (ev === 'stop') {
+      sfx.block();
+      if (mine) { ui.pop(how === 'steal' ? 'STOLEN!' : how === 'miss' ? 'NO GOOD!' : 'BLOCKED!', pw ? 'the three was covered' : 'they were waiting there', THEM); sfx.groan(); }
+      else if (pw) { G.us += 2; ui.setScore(G.us, G.them, 'us'); ui.pop('DOUBLE TEAM!', 'trapped · fast break +2', 'var(--ok)'); sfx.cheer(0.3); swell(0.4); me.react('cheer', 2.6); }
+      else { ui.pop(how === 'steal' ? 'STEAL!' : how === 'miss' ? 'FORCED MISS!' : 'BLOCK!', 'you read the play', 'var(--ok)'); sfx.cheer(0.16); swell(0.24); }
+    }
+  }, pw && (mine || !ok));
+}
+function nextRound() {
+  if (G.t >= CFG.secs || G.ejected) return end();
+  G.r++; G.phase = 'call'; G.pt = 0; G.pick = -1; G.pw = false; play(G.r); play(G.r + 1);
+  ui.setCall(play(G.r).type, 'call', false);
+  world.formation(play(G.r).type === 'off' ? 'us' : 'them', 1.15);
+}
+function caught() {
+  G.techs++; G.them += 2; G.hold = false; G.watchT = 0; G.lockT = CFG.lock; G.tellAt = -1;
+  // 他發現了：還沒打的戰術全部換掉，偷看到的作廢
+  for (let r = upcoming(); r < G.plays.length; r++) { G.plays[r].lane = draw(dist(G.plays[r].type)); G.intel[r] = 0; }
+  ui.setScore(G.us, G.them, 'them'); ui.setTechs(G.techs); ui.flashBad(); world.shake = 0.5;
+  sfx.whistle(); coach.glare(3.2); me.react('defeated', 3);
+  if (G.techs >= 2) { G.ejected = true; G.endT = 1.8; ui.pop('EJECTED!', 'second technical foul', 'var(--bad)'); }
+  else ui.pop('TECHNICAL FOUL', '+2 ' + TH.them.toLowerCase() + ' · he changed his plays', 'var(--bad)');
+}
+/** 結算的稱號和數據：這款練的是「看破綻、抓時機」——跟射擊遊戲的 peek 是同一種本事 */
+function report() {
+  const n = G.react.length, avg = n ? G.react.reduce((a, b) => a + b, 0) / n : 0, best = n ? Math.min(...G.react) : 0, ms = (v) => Math.round(v * 1000) + ' ms';
+  const title = G.ejected ? 'CAUGHT RED-HANDED' : G.peeks === 0 ? 'THE HONEST COACH' : G.techs === 0 && G.reads >= G.rounds * 0.6 && n && avg <= 0.28 ? "PEEKER'S ADVANTAGE"
+    : G.techs === 0 && G.reads >= G.rounds * 0.4 ? 'SILENT SCOUT' : G.techs > 0 ? 'RISK TAKER' : 'ROOKIE SCOUT';
+  const grade = (v) => (v <= 0.2 ? 'pro reflexes' : v <= 0.28 ? 'sharp' : v <= 0.4 ? 'solid' : 'cutting it close');
+  ui.setStats(title, [
+    ['REACTION', n ? ms(avg) : '—', n ? grade(avg) : 'never tested'],
+    ['FASTEST', n ? ms(best) : '—', n && best <= 0.18 ? 'lightning!' : ''],
+    ['PLAYS READ', G.reads + '/' + G.rounds, G.peeks + ' peeks'],
+    ['RIGHT CALLS', G.good + '/' + G.rounds, G.techs ? G.techs + ' technical' + (G.techs > 1 ? 's' : '') : G.pwUsed ? G.pwUsed + ' power card' + (G.pwUsed > 1 ? 's' : '') : 'clean game'],
+  ]);
+}
+function end() {
+  if (G.demo) return toAttract();
+  G.mode = 'over'; G.hold = false; idleT = 0; saved = null; sfx.buzzer(); ambience(false);
+  ui.el.hud.hidden = true; ui.el.over.hidden = false; ui.el.entry.hidden = false; ui.el.again.hidden = true;
+  const m = G.us - G.them;
+  ui.el.ovT.textContent = G.ejected ? 'EJECTED!' : m > 0 ? 'YOU WIN!' : m < 0 ? TH.them + ' WIN' : 'TIE GAME';
+  ui.el.ovS.innerHTML = `<span class="u">${G.us}</span> – <span class="t">${G.them}</span>`;
+  report();
+  G.name = ['A', 'A', 'A']; G.ni = 0; drawName();
+  ui.renderBoard(ui.el.lbFull, ui.loadBoard(), null, 5);
+}
+function drawName() { ui.el.name.forEach((b, i) => { b.textContent = G.name[i]; b.classList.toggle('cur', i === G.ni && !saved); }); }
+function saveName() {
+  if (saved) return;
+  saved = { n: G.name.join(''), us: G.us, them: G.them, t: Date.now() };
+  ui.renderBoard(ui.el.lbFull, ui.saveScore(saved), saved, 8);
+  ui.el.entry.hidden = true; ui.el.again.hidden = false; idleT = 0; sfx.reveal();
+}
+function toAttract() {
+  G.mode = 'attract'; G.demo = false; idleT = 0; setMuted(false); ambience(false);
+  ui.el.over.hidden = true; ui.el.hud.hidden = true; ui.el.attract.hidden = false;
+  ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 5);
+}
+/** 示範用的自動玩家：有反應時間，偷看到才選對，偶爾也會貪心被抓 */
+function bot(dt) {
+  const b = G.bot, away = coach.state === 'away';
+  b.on = away ? b.on + dt : 0; b.off = away ? 0 : b.off + dt;
+  G.hold = (away && b.on > 0.35) || (!away && G.hold && b.off < 0.26);
+  if (G.phase === 'call' && G.pick < 0 && G.pt > 1.6) { const p = play(G.r); const d = dist(p.type), sure = (G.intel[G.r] || 0) >= 1; G.pick = sure ? p.lane : d.indexOf(Math.max(...d)); if (sure && G.power[p.type] > 0 && Math.random() < 0.5) G.pw = true; }
+}
+
+// ---------- 每一格 ----------
+function tick(dt) {
+  const prog = G.mode === 'play' ? Math.min(1, G.t / CFG.secs) : 0.2;
+  const ev = coach.update(dt, prog);
+  me.update(dt, G.mode === 'play' && G.hold && G.lockT <= 0);
+  if (G.mode === 'play') {
+    if (G.demo) { bot(dt); if (G.t > CFG.demo) { toAttract(); return; } }
+    G.t += dt; G.pt += G.phase === 'play' ? dt * world.ts : dt; if (G.lockT > 0) G.lockT -= dt;   // 慢動作時，這一波的時間也跟著放慢
+    const peeking = G.hold && G.lockT <= 0 && !G.ejected;
+    if (peeking) {
+      if (!G.peekCounted) { G.peekCounted = true; G.peeks++; }
+      if (!coach.away) { G.watchT += dt; if (G.watchT > CFG.grace) caught(); }
+      else {
+        G.watchT = 0; if (!coach.sus) G.tellAt = -1;   // 假動作過了：不算反應時間
+        const r = upcoming(), was = G.intel[r] || 0;
+        if (was < 1) { G.intel[r] = Math.min(1, was + dt / CFG.reveal); if (G.intel[r] >= 1) { G.reads++; sfx.reveal(); } }
+        else { const w2 = G.intel[r + 1] || 0; play(r + 1); G.intel[r + 1] = Math.min(1, w2 + dt / CFG.reveal); if (w2 < 1 && G.intel[r + 1] >= 1) { G.reads++; sfx.reveal(); } }
+        if (coach.sus && G.t - G.lastBeat > 0.3) { G.lastBeat = G.t; sfx.heart(); }
+      }
+    } else {
+      // 剛放手：如果是看到「起疑」才放的，記下反應時間（結算用）
+      if (G.peekCounted && G.tellAt >= 0 && G.t - G.tellAt < 0.9 && G.lockT <= 0) G.react.push(G.t - G.tellAt);
+      if (G.peekCounted) G.tellAt = -1;
+      G.watchT = 0; G.peekCounted = false;
+      // 沒看完就放手：還沒看清楚的部分會慢慢忘掉（看清楚的不會）
+      for (const r of [upcoming(), upcoming() + 1]) if (G.intel[r] > 0 && G.intel[r] < 1) G.intel[r] = Math.max(0, G.intel[r] - dt * 0.8);
+    }
+    if (ev === 'tell') { sfx.alert(); G.tellAt = peeking ? G.t : -1; }
+    if (ev === 'turn') { sfx.chime(); if (G.hints < 2 && !G.hold && G.phase === 'call' && !G.demo) { G.hints++; ui.pop('PEEK NOW!', 'his back is turned — hold SPACE', 'var(--ok)'); } }
+    if (G.ejected) { G.endT -= dt; if (G.endT <= 0) end(); }
+    else if (G.phase === 'call') { if (G.pt >= (G.r === 0 ? CFG.call0 : CFG.call)) resolve(); }
+    else if (G.pt >= CFG.play) nextRound();
+    peekK += ((peeking ? 1 : 0) - peekK) * Math.min(1, dt * 7);
+  } else {
+    peekK += (0 - peekK) * Math.min(1, dt * 7);
+    idleT += dt;
+    if (G.mode === 'over' && idleT > (saved ? 14 : 30)) { if (!saved) saveName(); toAttract(); }
+    else if (G.mode === 'attract' && idleT > CFG.attract && !Q.has('nodemo')) newGame(true);
+  }
+  world.setPeek(peekK); world.update(dt * world.ts, dt);
+}
+function paint() {
+  if (G.mode === 'play') {
+    ui.setClock(CFG.secs - G.t);
+    const p = play(G.r), callDur = G.r === 0 ? CFG.call0 : CFG.call;
+    ui.setBar(G.phase === 'call' ? 1 - G.pt / callDur : 0);
+    // 偷看到的情報：完全看清楚才標出答案；「對手防守」看到一半時，可以先排除一路
+    const k = G.intel[G.r] || 0; let out = null;
+    if (G.phase === 'call' && p.type === 'off' && k >= 0.42 && k < 1) { out = [0, 0, 0]; out[[0, 1, 2].filter((i) => i !== p.lane)[0]] = 1; }
+    ui.setCards(G.pick, G.phase === 'call' && k >= 1 ? p.lane : -1, out);
+    ui.setPower(p.type, G.power[p.type], G.pw, G.phase);
+    ui.setScout(dist(p.type), (p.type === 'def' ? 'SCOUTING · where they attack' : 'SCOUTING · the lane they leave open') + (G.scout.real ? ' · real pro data, ' + G.scout.n + ' plays' : ' · sample data'));
+    ui.setPeek(coach.sus ? 'sus' : coach.away ? 'away' : 'watch', G.hold && G.lockT <= 0, G.lockT > 0);
+    const show = peekK > 0.25; ui.el.clip.classList.toggle('on', show);
+    const pr = ui.el.pip.getBoundingClientRect(); world.pipRect = { x: pr.left, y: pr.top, w: pr.width, h: pr.height };
+    if (show) { const r = upcoming(); ui.drawClipboard([{ ...play(r), k: G.intel[r] || 0 }, { ...play(r + 1), k: G.intel[r + 1] || 0 }]); }
+  } else world.pipRect = null;
+  world.render();
+}
+function frame(now) {
+  const dt = Math.min(0.05, (now - lastT) / 1000 || 0.016); lastT = now;
+  tick(dt); paint(); requestAnimationFrame(frame);
+}
+
+// ---------- 操作 ----------
+/** 在開始畫面、示範中、或結算存好名字之後：任何按鍵或點擊都開始新的一局 */
+function anyKeyStart() {
+  unlock();
+  if (G.mode === 'attract' || (G.mode === 'play' && G.demo) || (G.mode === 'over' && saved)) { newGame(false); return true; }
+  return false;
+}
+function setHold(on) { if (G.mode === 'play' && !G.demo) G.hold = on; }
+addEventListener('keydown', (e) => {
+  if (e.repeat) { if (e.code === 'Space') e.preventDefault(); return; }
+  unlock(); idleT = 0;
+  if (e.code === 'KeyF' && G.mode !== 'over') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); return; }
+  if (G.mode === 'over' && !saved) {
+    if (/^[a-zA-Z0-9]$/.test(e.key)) { G.name[G.ni] = e.key.toUpperCase(); G.ni = Math.min(2, G.ni + 1); sfx.tick(); }
+    else if (e.key === 'Backspace') { G.ni = Math.max(0, G.ni - 1); G.name[G.ni] = 'A'; }
+    else if (e.key === 'ArrowLeft') G.ni = Math.max(0, G.ni - 1);
+    else if (e.key === 'ArrowRight') G.ni = Math.min(2, G.ni + 1);
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { const c = G.name[G.ni].charCodeAt(0) - 65, d = e.key === 'ArrowUp' ? 1 : 25; G.name[G.ni] = String.fromCharCode(65 + (((c < 0 || c > 25 ? 0 : c) + d) % 26)); }
+    else if (e.key === 'Enter') saveName();
+    drawName(); e.preventDefault(); return;
+  }
+  if (G.mode === 'play' && G.demo) { e.preventDefault(); anyKeyStart(); return; }
+  if (e.code === 'Space' || e.key === 'Enter') { e.preventDefault(); if (!anyKeyStart() && e.code === 'Space') setHold(true); return; }
+  if (e.code === 'Digit4' || e.code === 'Numpad4' || e.code === 'ArrowDown' || e.code === 'KeyS') { e.preventDefault(); togglePower(); return; }
+  const lane = { Digit1: 0, Digit2: 1, Digit3: 2, Numpad1: 0, Numpad2: 1, Numpad3: 2, ArrowLeft: 0, ArrowUp: 1, ArrowRight: 2, KeyA: 0, KeyW: 1, KeyD: 2 }[e.code];
+  if (lane != null) { e.preventDefault(); pick(lane); }
+});
+addEventListener('keyup', (e) => { if (e.code === 'Space') setHold(false); });
+addEventListener('blur', () => setHold(false));
+ui.el.card.forEach((c) => c.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); if (G.demo) anyKeyStart(); else pick(+c.dataset.lane); }));
+ui.el.pw.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); if (G.demo) anyKeyStart(); else togglePower(); });
+for (const t of [ui.el.peek, document.getElementById('gl')]) {
+  t.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); idleT = 0; if (G.mode === 'play' && G.demo) { anyKeyStart(); return; } setHold(true); try { t.setPointerCapture(e.pointerId); } catch (_) { /* 沒差 */ } });
+  for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) t.addEventListener(n, () => setHold(false));
+}
+ui.el.start.addEventListener('click', anyKeyStart);
+ui.el.again.addEventListener('click', anyKeyStart);
+ui.el.name.forEach((b, i) => b.addEventListener('click', () => { if (saved) return; G.ni = i; const c = G.name[i].charCodeAt(0) - 65; G.name[i] = String.fromCharCode(65 + ((c < 0 || c > 25 ? 0 : c) + 1) % 26); drawName(); }));
+addEventListener('contextmenu', (e) => e.preventDefault());
+
+// ---------- 開機 ----------
+async function boot() {
+  document.documentElement.style.setProperty('--us', hex(TH.usColor)); document.documentElement.style.setProperty('--them', hex(TH.themColor));
+  ui.el.nmUs.textContent = TH.us; ui.el.nmThem.textContent = TH.them;
+  if (Q.has('board')) {   // 第二個螢幕：只顯示排行榜，同一台電腦有人破紀錄就自動更新
+    document.body.classList.add('board'); ui.el.loading.hidden = true;
+    const draw = () => ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 10); draw(); addEventListener('storage', draw); setInterval(draw, 3000); return;
+  }
+  ui.el.start.disabled = true; ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 5);
+  world = new World(document.getElementById('gl'));
+  const fit = () => world.resize(innerWidth, innerHeight); fit(); addEventListener('resize', fit);
+  world.usColor = new THREE.Color(TH.usColor); world.themColor = new THREE.Color(TH.themColor);
+  world.setBoards(TH.boards, TH.boardFg, TH.boardBg);
+  let done = 0; const total = CFG.usModels.length + CFG.themModels.length + 2, prog = (p) => p.then((x) => { ui.el.loading.textContent = `Loading… ${++done}/${total}`; return x; });
+  // 對手情報檔是選用的（不進 repo），找不到就算了
+  if (!PLAIN) await new Promise((ok) => { const s = document.createElement('script'); s.src = 'scouting.local.js'; s.onload = s.onerror = ok; document.head.append(s); });
+  if (location.protocol === 'file:' || Q.has('embedded')) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'assets/embedded.js'; s.onload = ok; s.onerror = () => no(new Error('assets/embedded.js is missing')); document.head.append(s); });
+  const L = (m) => prog(loadProto(m));
+  const [usP, themP, cp, mp] = await Promise.all([Promise.all(CFG.usModels.map(L)), Promise.all(CFG.themModels.map(L)), L(CFG.coach), L(CFG.me)]);
+  world.addTeams(usP, themP, TH.usColor, TH.themColor);
+  coach = new Coach(world, cp, [themP[0], themP[2]]);
+  me = new UserCoach(world, mp);
+  ui.el.loading.hidden = true; ui.el.start.disabled = false; G.mode = 'attract';
+  window.__fcp = { G, CFG, world, coach, me, newGame, pick, togglePower, setHold, tick, paint, step(dt, n) { for (let i = 0; i < (n || 1); i++) tick(dt); paint(); } };
+  if (Q.has('auto')) { unlock(); newGame(false); }
+  document.title = 'Full-Court Peek';
+  if (Q.has('test')) { tick(0.016); paint(); document.title = 'ready'; } else { lastT = performance.now(); requestAnimationFrame(frame); }
+}
+boot().catch((e) => { console.error(e); ui.el.loading.textContent = 'Could not load the game: ' + e.message; });
