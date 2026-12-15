@@ -377,46 +377,170 @@ function courtTexture() {
   const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; t.anisotropy = 8; return t;
 }
 
-/** 觀眾：Q 版大頭的小人，水彩上色＋墨線（跟心宅角色同一種比例） */
-function crowdTexture() {
-  const W = 2048, H = 512, c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d'), R = rng(7);
-  const g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#3a4660'); g.addColorStop(0.5, '#5b6a84'); g.addColorStop(1, '#7d8ba0'); x.fillStyle = g; x.fillRect(0, 0, W, H);
-  wash(x, R, W, H, ['#8796ad', '#46536d', '#9aa7b8'], 60, 60, 220, 0.35);
-  const SKIN = ['#f7d7bf', '#efc4a2', '#e2ad86', '#f9e1cf', '#d79b74'], HAIR = ['#2b2730', '#5a3b2a', '#8a5a3b', '#d9b26a', '#c1cfd0', '#e98ea0', '#3b4a6b'],
-    TOP = ['#ff6a3d', '#19b5fe', '#faf8f3', '#ffd678', '#ec9a9a', '#9fd4c8', '#b9a3e3', '#19b5fe', '#ff6a3d'];
-  // 一排一排的座位，後面的人小一點、淡一點
-  for (let row = 0; row < 6; row++) {
-    const y = 120 + row * 66, sc = 0.72 + row * 0.07, step = 46 * sc;
-    x.fillStyle = `rgba(30,36,52,${0.25 + row * 0.05})`; x.fillRect(0, y + 34 * sc, W, 14 * sc);   // 座位那一排
-    for (let px = (row % 2) * step * 0.5 + R() * 10; px < W + 40; px += step * (0.9 + R() * 0.35)) {
-      if (R() < 0.08) continue;   // 偶爾空位
-      const hx = px, hy = y + (R() - 0.5) * 6, hr = 15 * sc, up = R() < 0.18;
-      x.globalAlpha = 0.6 + row * 0.07;
-      // 身體
-      x.fillStyle = TOP[Math.floor(R() * TOP.length)]; x.beginPath(); x.ellipse(hx, hy + hr * 1.75, hr * 0.95, hr * 0.9, 0, 0, Math.PI * 2); x.fill();
-      if (up) { x.strokeStyle = x.fillStyle; x.lineWidth = 5 * sc; x.lineCap = 'round'; x.beginPath(); x.moveTo(hx - hr * 0.6, hy + hr * 1.3); x.lineTo(hx - hr * 1.2, hy - hr * 0.6); x.moveTo(hx + hr * 0.6, hy + hr * 1.3); x.lineTo(hx + hr * 1.2, hy - hr * 0.6); x.stroke(); }
-      // 大頭
-      x.fillStyle = SKIN[Math.floor(R() * SKIN.length)]; x.beginPath(); x.arc(hx, hy, hr, 0, Math.PI * 2); x.fill();
-      x.fillStyle = HAIR[Math.floor(R() * HAIR.length)]; x.beginPath(); x.arc(hx, hy - hr * 0.15, hr * 1.04, Math.PI * 1.02, Math.PI * 1.98); x.fill();
-      if (R() < 0.35) { x.beginPath(); x.arc(hx + (R() < 0.5 ? -1 : 1) * hr * 0.85, hy - hr * 0.6, hr * 0.38, 0, Math.PI * 2); x.fill(); }   // 包包頭
-      // 墨線和眼睛
-      x.globalAlpha = Math.min(1, x.globalAlpha + 0.15);
-      x.strokeStyle = INK; x.lineWidth = 1.6 * sc; x.beginPath(); x.arc(hx + (R() - 0.5), hy + (R() - 0.5), hr, 0, Math.PI * 2); x.stroke();
-      x.fillStyle = INK; x.beginPath(); x.arc(hx - hr * 0.35, hy + hr * 0.1, 1.8 * sc, 0, 7); x.arc(hx + hr * 0.35, hy + hr * 0.1, 1.8 * sc, 0, 7); x.fill();
-      if (R() < 0.5) { x.fillStyle = 'rgba(236,120,130,.55)'; x.beginPath(); x.arc(hx - hr * 0.55, hy + hr * 0.35, 2.6 * sc, 0, 7); x.arc(hx + hr * 0.55, hy + hr * 0.35, 2.6 * sc, 0, 7); x.fill(); }   // 腮紅
+const FAN_SKIN = ['#f7d7bf', '#efc4a2', '#e2ad86', '#f9e1cf', '#d79b74'], FAN_HAIR = ['#2b2730', '#5a3b2a', '#8a5a3b', '#d9b26a', '#c1cfd0', '#e98ea0', '#3b4a6b'];
+const FAN_TOP = ['#ff6a3d', '#19b5fe', '#faf8f3', '#ffd678', '#ec9a9a', '#9fd4c8', '#b9a3e3', '#19b5fe', '#ff6a3d'];
+const FAN_VARIANTS = 12, FAN_CELL = 128, SIGN_CELL_W = 256, SIGN_CELL_H = 128;
+const SIGN_TEXT = ['GO HOME!', 'PEEK!', 'D-FENSE', '♥', 'SPLASH!', "LET'S GO", 'MVP', 'OPEN!', '★★★'];
+const CROWD_MAP_FRAGMENT = `#ifdef USE_MAP
+	vec4 sampledDiffuseColor = texture2D( map, vCrowdUv );
+	#ifdef DECODE_VIDEO_TEXTURE
+		sampledDiffuseColor = vec4( mix( pow( sampledDiffuseColor.rgb * 0.9478672986 + vec3( 0.0521327014 ), vec3( 2.4 ) ), sampledDiffuseColor.rgb * 0.0773993808, vec3( lessThanEqual( sampledDiffuseColor.rgb, vec3( 0.04045 ) ) ) ), sampledDiffuseColor.w );
+	#endif
+	diffuseColor *= sampledDiffuseColor;
+#endif`;
+
+/** 透明的雙姿勢 Q 版粉絲圖集，沿用原來的衣色、臉、腮紅和墨線。 */
+function fanAtlas() {
+  const c = document.createElement('canvas'); c.width = FAN_VARIANTS * FAN_CELL; c.height = FAN_CELL * 2;
+  const x = c.getContext('2d'), R = rng(37), teams = [];
+  for (let i = 0; i < FAN_VARIANTS; i++) {
+    const ox = i * FAN_CELL, top = FAN_TOP[Math.floor(R() * FAN_TOP.length)], skin = FAN_SKIN[Math.floor(R() * FAN_SKIN.length)], hair = FAN_HAIR[Math.floor(R() * FAN_HAIR.length)];
+    const bun = R() < 0.35, bunSide = R() < 0.5 ? -1 : 1, blush = R() < 0.5;
+    teams.push(top === '#19b5fe' ? 0 : top === '#ff6a3d' ? 1 : 2);
+    for (let pose = 0; pose < 2; pose++) {
+      const oy = pose * FAN_CELL, hr = 22, headY = oy + 42, bodyY = oy + 83;
+      x.save(); x.globalAlpha = 1;
+      x.fillStyle = top; x.beginPath(); x.ellipse(ox + 64, bodyY, 24, 23, 0, 0, TAU); x.fill();
+      x.strokeStyle = top; x.lineWidth = 6; x.lineCap = 'round'; x.beginPath();
+      if (pose) {
+        x.moveTo(ox + 48, oy + 70); x.lineTo(ox + 31, oy + 28); x.moveTo(ox + 80, oy + 70); x.lineTo(ox + 97, oy + 28);
+      } else {
+        x.moveTo(ox + 48, oy + 72); x.lineTo(ox + 36, oy + 56); x.moveTo(ox + 80, oy + 72); x.lineTo(ox + 92, oy + 56);
+      }
+      x.stroke();
+      x.fillStyle = skin; x.beginPath(); x.arc(ox + 64, headY, hr, 0, TAU); x.fill();
+      x.fillStyle = hair; x.beginPath(); x.arc(ox + 64, headY - hr * 0.15, hr * 1.04, Math.PI * 1.02, Math.PI * 1.98); x.fill();
+      if (bun) { x.beginPath(); x.arc(ox + 64 + bunSide * hr * 0.85, headY - hr * 0.6, hr * 0.38, 0, TAU); x.fill(); }
+      x.strokeStyle = INK; x.lineWidth = 2.2; x.beginPath(); x.arc(ox + 64, headY, hr, 0, TAU); x.stroke();
+      x.fillStyle = INK; x.beginPath(); x.arc(ox + 56, headY + 2, 2.3, 0, TAU); x.arc(ox + 72, headY + 2, 2.3, 0, TAU); x.fill();
+      if (blush) { x.fillStyle = 'rgba(236,120,130,.55)'; x.beginPath(); x.arc(ox + 52, headY + 8, 3.2, 0, TAU); x.arc(ox + 76, headY + 8, 3.2, 0, TAU); x.fill(); }
+      x.restore();
     }
   }
-  x.globalAlpha = 1;
-  // 加油牌
-  for (let i = 0; i < 9; i++) {
-    const px = 120 + i * 220 + R() * 60, py = 150 + R() * 230, wv = 80 + R() * 40;
-    x.save(); x.translate(px, py); x.rotate((R() - 0.5) * 0.3);
-    x.fillStyle = PAPER; x.fillRect(-wv / 2, -22, wv, 44); sketchLine(x, [[-wv / 2 - 4, -22], [wv / 2 + 4, -22], [wv / 2, 22 + 4], [-wv / 2, 22], [-wv / 2, -26]], R, 2.2, INK, 2);
-    x.fillStyle = i % 2 ? '#19b5fe' : '#e86a6a'; x.font = '900 20px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(['GO HOME!', 'PEEK!', 'D-FENSE', '♥', 'SPLASH!', 'LET\'S GO', 'MVP', 'OPEN!', '★★★'][i], 0, 2);
+  x.globalCompositeOperation = 'source-atop';
+  wash(x, R, c.width, c.height, ['#fff0d6', '#d6c3a9', '#bed3d1'], 42, 8, 24, 0.1);
+  paperGrain(x, R, c.width, c.height, 1800, 0.045);
+  x.globalCompositeOperation = 'source-over';
+  const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; t.anisotropy = 4; return { texture: t, teams };
+}
+
+/** 九款獨立的手繪加油牌，同樣放進一張透明圖集。 */
+function signAtlas() {
+  const c = document.createElement('canvas'); c.width = SIGN_CELL_W * 3; c.height = SIGN_CELL_H * 3;
+  const x = c.getContext('2d'), R = rng(89);
+  for (let i = 0; i < SIGN_TEXT.length; i++) {
+    const ox = i % 3 * SIGN_CELL_W, oy = Math.floor(i / 3) * SIGN_CELL_H, w = 220;
+    x.save(); x.translate(ox + SIGN_CELL_W / 2, oy + SIGN_CELL_H / 2); x.rotate((R() - 0.5) * 0.08);
+    x.fillStyle = PAPER; x.fillRect(-w / 2, -42, w, 84);
+    sketchLine(x, [[-w / 2 - 4, -42], [w / 2 + 4, -42], [w / 2, 42], [-w / 2, 42], [-w / 2, -46]], R, 4.4, INK, 2);
+    x.fillStyle = i % 2 ? '#19b5fe' : '#e86a6a'; x.font = '900 40px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(SIGN_TEXT[i], 0, 3);
     x.restore();
   }
-  paperGrain(x, R, W, H, 14000, 0.06);
+  x.globalCompositeOperation = 'source-atop';
+  wash(x, R, c.width, c.height, ['#fff4dd', '#e4d1b3', '#faf8f3'], 55, 10, 42, 0.12);
+  paperGrain(x, R, c.width, c.height, 1200, 0.045);
+  x.globalCompositeOperation = 'source-over';
   const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; t.anisotropy = 4; return t;
+}
+
+/** 靜態看台底圖與確定性的粉絲／牌子配置；動態前景另以 InstancedMesh 繪製。 */
+function crowdTexture() {
+  const W = 2048, H = 512, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d'), R = rng(7), fans = [], signs = [];
+  const g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#3a4660'); g.addColorStop(0.5, '#5b6a84'); g.addColorStop(1, '#7d8ba0'); x.fillStyle = g; x.fillRect(0, 0, W, H);
+  wash(x, R, W, H, ['#8796ad', '#46536d', '#9aa7b8'], 60, 60, 220, 0.35);
+  const fan = fanAtlas();
+  for (let row = 0; row < 6; row++) {
+    const y = 120 + row * 66, sc = 0.72 + row * 0.07, step = 46 * sc;
+    x.fillStyle = `rgba(30,36,52,${0.25 + row * 0.05})`; x.fillRect(0, y + 34 * sc, W, 14 * sc);
+    for (let px = (row % 2) * step * 0.5 + R() * 10; px < W + 40; px += step * (0.9 + R() * 0.35)) {
+      if (R() < 0.08) continue;
+      const hy = y + (R() - 0.5) * 6, variant = Math.floor(R() * FAN_VARIANTS), raised = R() < 0.18;
+      R(); R(); if (R() < 0.35) R(); R(); R(); R(); if (R() < 0.5) R();
+      fans.push({ x: px, y: hy + 10.5 * sc, scale: sc, row, variant, team: fan.teams[variant], raised, phase: R() * TAU, speed: 0.65 + R() * 0.8 });
+    }
+  }
+  for (let i = 0; i < SIGN_TEXT.length; i++) {
+    const px = 120 + i * 220 + R() * 60, py = 150 + R() * 230, w = 80 + R() * 40, tilt = (R() - 0.5) * 0.3;
+    signs.push({ x: px, y: py, width: w, tilt, variant: i, phase: R() * TAU, speed: 0.75 + R() * 0.75 });
+  }
+  paperGrain(x, R, W, H, 14000, 0.06);
+  const texture = new THREE.CanvasTexture(c); texture.encoding = THREE.sRGBEncoding; texture.anisotropy = 4;
+  return { texture, fanTexture: fan.texture, signTexture: signAtlas(), fans, signs, width: W, height: H };
+}
+
+export function crowdMaterial(map, uniforms, kind) {
+  const isFan = kind === 'fan', cols = isFan ? FAN_VARIANTS : 3;
+  const material = new THREE.MeshBasicMaterial({ map, color: 0xd8dde6, transparent: true, alphaTest: 0.025, depthWrite: true, side: THREE.DoubleSide });
+  material.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, { crowdTime: uniforms.time, crowdIdle: uniforms.idle, crowdTeam: uniforms.team, crowdCheer: uniforms.cheer, crowdStrength: uniforms.strength });
+    shader.vertexShader = `attribute float crowdVariant;attribute float crowdPhase;attribute float crowdSpeed;attribute float crowdTeamId;attribute float crowdAlpha;attribute float crowdRaised;uniform float crowdTime;uniform float crowdIdle;uniform float crowdTeam;uniform float crowdCheer;uniform float crowdStrength;varying vec2 vCrowdUv;varying float vCrowdAlpha;\n` + shader.vertexShader;
+    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      float crowdPhaseNow = crowdPhase + crowdTime * crowdSpeed;
+      float crowdMatch = 1.0 - step(0.5, abs(crowdTeamId - crowdTeam));
+      float crowdReaction = crowdCheer * crowdStrength;
+      float crowdPose = crowdRaised;
+      ${isFan ? `
+      float crowdJump = sin(crowdTime * (5.2 + crowdSpeed) + crowdPhase) * crowdIdle * 0.012 + abs(sin(crowdTime * (5.2 + crowdSpeed) + crowdPhase)) * crowdReaction * (0.012 + crowdMatch * 0.075);
+      transformed.y += crowdJump;
+      transformed.x += sin(crowdPhaseNow * 0.72) * crowdIdle * 0.014 + sin(crowdPhaseNow) * crowdReaction * 0.012;
+      crowdPose = max(crowdPose, crowdMatch * step(0.02, crowdCheer));
+      ` : `
+      float crowdWave = sin(crowdPhaseNow) * (crowdIdle * 0.025 + crowdReaction * 0.18);
+      float crowdCos = cos(crowdWave), crowdSin = sin(crowdWave);
+      transformed.xy = mat2(crowdCos, -crowdSin, crowdSin, crowdCos) * transformed.xy;
+      transformed.y += sin(crowdPhaseNow * 0.8) * (crowdIdle * 0.008 + crowdReaction * 0.045);
+      `}
+      vCrowdAlpha = crowdAlpha;
+      ${isFan ? `vCrowdUv = vec2((crowdVariant + mix(0.025, 0.975, uv.x)) / ${cols.toFixed(1)}, mix(0.52, 0.02, crowdPose) + mix(0.02, 0.46, uv.y));` : `float crowdCol = mod(crowdVariant, 3.0), crowdRow = floor(crowdVariant / 3.0); vCrowdUv = vec2((crowdCol + mix(0.025, 0.975, uv.x)) / 3.0, (2.0 - crowdRow + mix(0.025, 0.975, uv.y)) / 3.0);`}`);
+    shader.fragmentShader = 'varying vec2 vCrowdUv;varying float vCrowdAlpha;\n' + shader.fragmentShader;
+    shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', CROWD_MAP_FRAGMENT);
+    shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= vCrowdAlpha;');
+  };
+  material.customProgramCacheKey = () => `fcp-crowd-${kind}-${cols}`;
+  return material;
+}
+
+export function crowdInstances(assets, uniforms, walls) {
+  const fanCount = assets.fans.length * walls.length, signCount = assets.signs.length * walls.length;
+  const fanGeo = new THREE.PlaneGeometry(1, 1), signGeo = new THREE.PlaneGeometry(1, 0.5);
+  const setAttributes = (geometry, data) => { for (const [name, values] of Object.entries(data)) geometry.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(values), 1)); };
+  const fanData = { crowdVariant: [], crowdPhase: [], crowdSpeed: [], crowdTeamId: [], crowdAlpha: [], crowdRaised: [] };
+  const signData = { crowdVariant: [], crowdPhase: [], crowdSpeed: [], crowdTeamId: [], crowdAlpha: [], crowdRaised: [] };
+  for (let i = 0; i < fanCount; i++) {
+    const f = assets.fans[i % assets.fans.length];
+    fanData.crowdVariant.push(f.variant); fanData.crowdPhase.push(f.phase); fanData.crowdSpeed.push(f.speed); fanData.crowdTeamId.push(f.team); fanData.crowdAlpha.push(0.6 + f.row * 0.07); fanData.crowdRaised.push(f.raised ? 1 : 0);
+  }
+  for (let i = 0; i < signCount; i++) {
+    const s = assets.signs[i % assets.signs.length];
+    signData.crowdVariant.push(s.variant); signData.crowdPhase.push(s.phase); signData.crowdSpeed.push(s.speed); signData.crowdTeamId.push(2); signData.crowdAlpha.push(1); signData.crowdRaised.push(0);
+  }
+  setAttributes(fanGeo, fanData); setAttributes(signGeo, signData);
+  const fanMesh = new THREE.InstancedMesh(fanGeo, crowdMaterial(assets.fanTexture, uniforms, 'fan'), fanCount);
+  const signMesh = new THREE.InstancedMesh(signGeo, crowdMaterial(assets.signTexture, uniforms, 'sign'), signCount);
+  const position = new THREE.Vector3(), scale = new THREE.Vector3(), rotation = new THREE.Quaternion(), matrix = new THREE.Matrix4(), localTilt = new THREE.Quaternion(), yAxis = new THREE.Vector3(0, 1, 0), zAxis = new THREE.Vector3(0, 0, 1);
+  let index = 0;
+  for (const wall of walls) {
+    const q = rotation.setFromAxisAngle(yAxis, wall.ry), fanY = 9 / assets.height;
+    for (const f of assets.fans) {
+      position.set((f.x / assets.width - 0.5) * wall.w, 4.5 - f.y * fanY, 0.045).applyAxisAngle(yAxis, wall.ry).add(new THREE.Vector3(wall.x, 4.2, wall.z));
+      scale.set(1.55 * f.scale, 1.55 * f.scale, 1);
+      matrix.compose(position, q, scale); fanMesh.setMatrixAt(index++, matrix);
+    }
+  }
+  fanMesh.instanceMatrix.needsUpdate = true; fanMesh.frustumCulled = false;
+  index = 0;
+  for (const wall of walls) {
+    const q = rotation.setFromAxisAngle(yAxis, wall.ry), signX = wall.w / assets.width, signY = 9 / assets.height;
+    for (const s of assets.signs) {
+      position.set((s.x / assets.width - 0.5) * wall.w, 4.5 - s.y * signY, 0.085).applyAxisAngle(yAxis, wall.ry).add(new THREE.Vector3(wall.x, 4.2, wall.z));
+      localTilt.setFromAxisAngle(zAxis, s.tilt); const tilted = q.clone().multiply(localTilt);
+      scale.set(s.width * signX, 2 * 44 * signY, 1);
+      matrix.compose(position, tilted, scale); signMesh.setMatrixAt(index++, matrix);
+    }
+  }
+  signMesh.instanceMatrix.needsUpdate = true; signMesh.frustumCulled = false;
+  return { fans: fanMesh, signs: signMesh };
 }
 
 export class World {
@@ -441,6 +565,8 @@ export class World {
     this.camMode = 'wide'; this.star = null; this.celA = 0; this.camT = 0; this.slow = 0; this.ts = 1;
     this.dPos = this.camBase.pos.clone(); this.dAt = this.camBase.at.clone(); this.dFov = this.camBase.fov; this._wp = new THREE.Vector3(); this._wa = new THREE.Vector3();
     this.pipCam = new THREE.PerspectiveCamera(34, 1, 0.1, 60); this.pipCam.position.set(4.4, 2.2, -3.0); this.pipCam.lookAt(7.9, 1.5, -7.0); this.pipRect = null;
+    this.crowdUniforms = { time: { value: 0 }, idle: { value: quality === 'low' ? 0 : 1 }, team: { value: -1 }, cheer: { value: 0 }, strength: { value: 0 } };
+    this.crowdCheerLife = 0; this.crowdCheerDuration = 1.5;
     this.buildCourt();
     this.ball = new Ball(sc);
     this.us = []; this.them = []; this.actors = []; this.events = []; this.playT = 0; this.playing = false;
@@ -452,9 +578,12 @@ export class World {
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), new THREE.MeshLambertMaterial({ map: courtTexture() }));
     floor.rotation.x = -Math.PI / 2; floor.position.set(0, 0, -6); floor.receiveShadow = true; sc.add(floor);
     const out = new THREE.Mesh(new THREE.PlaneGeometry(60, 50), new THREE.MeshLambertMaterial({ color: 0xa9b8bc })); out.rotation.x = -Math.PI / 2; out.position.set(0, -0.01, -6); sc.add(out);
-    const ct = crowdTexture();
-    const wall = (w, x, z, ry) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, 9), new THREE.MeshBasicMaterial({ map: ct, color: 0xd8dde6 })); m.position.set(x, 4.2, z); m.rotation.y = ry; sc.add(m); };
-    wall(40, 0, -18, 0); wall(30, -15, -6, Math.PI / 2); wall(30, 15, -6, -Math.PI / 2);
+    const crowd = crowdTexture(), walls = [{ w: 40, x: 0, z: -18, ry: 0 }, { w: 30, x: -15, z: -6, ry: Math.PI / 2 }, { w: 30, x: 15, z: -6, ry: -Math.PI / 2 }];
+    for (const wall of walls) {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(wall.w, 9), new THREE.MeshBasicMaterial({ map: crowd.texture, color: 0xd8dde6 }));
+      m.position.set(wall.x, 4.2, wall.z); m.rotation.y = wall.ry; sc.add(m);
+    }
+    this.crowdMeshes = crowdInstances(crowd, this.crowdUniforms, walls); sc.add(this.crowdMeshes.fans, this.crowdMeshes.signs);
     // 籃架
     const white = new THREE.MeshLambertMaterial({ color: 0xf4f4f4 }), dark = new THREE.MeshLambertMaterial({ color: 0x2a2f3a });
     const bb = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.1, 0.06), new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 })); bb.position.set(0, 3.45, -12.2); sc.add(bb);
@@ -490,6 +619,9 @@ export class World {
     const p = this.fx.geometry.attributes.position, v = this.fxV;
     for (let i = 0; i < p.count; i++) { p.setXYZ(i, HOOP.x, HOOP.y - 0.1, HOOP.z); const a = Math.random() * TAU, r = 1 + Math.random() * 2.6; v[i * 3] = Math.cos(a) * r; v[i * 3 + 1] = 1.5 + Math.random() * 4; v[i * 3 + 2] = Math.sin(a) * r; }
     p.needsUpdate = true; this.fx.material.color.set(color); this.fxLife = 0.9;
+    const scored = new THREE.Color(color).getHex();
+    if (this.usColor && scored === this.usColor.getHex()) this.crowdCheer('us', 1);
+    else if (this.themColor && scored === this.themColor.getHex()) this.crowdCheer('them', 1);
   }
   /** 建立兩隊各 3 人（兩隊用不同的角色） */
   addTeams(usProtos, themProtos, usColor, themColor) {
@@ -515,7 +647,23 @@ export class World {
     this.camZoom = Math.max(1, 1.7 / (w / h));   // 比較窄的螢幕把鏡頭拉遠
     this.cam.updateProjectionMatrix();
   }
-  setQuality(quality) { this.post.setQuality(quality); }
+  setQuality(quality) { this.crowdUniforms.idle.value = quality === 'low' ? 0 : 1; this.post.setQuality(quality); }
+  crowdCheer(team, strength = 1) {
+    const normalized = team === 0 || team === 'us' || team === 'home' || team === 'blue' ? 0
+      : team === 1 || team === 'them' || team === 'rivals' || team === 'orange' ? 1 : -1;
+    const amount = THREE.MathUtils.clamp(Number(strength) || 0, 0, 1.5);
+    if (normalized < 0 || amount <= 0) return false;
+    this.crowdUniforms.team.value = normalized; this.crowdUniforms.strength.value = amount;
+    this.crowdCheerDuration = amount < 0.6 ? 0.9 : 1.5; this.crowdCheerLife = this.crowdCheerDuration; this.crowdUniforms.cheer.value = 1;
+    return true;
+  }
+  updateCrowd(rdt) {
+    this.crowdUniforms.time.value += rdt;
+    if (this.crowdCheerLife <= 0) return;
+    this.crowdCheerLife = Math.max(0, this.crowdCheerLife - rdt);
+    this.crowdUniforms.cheer.value = this.crowdCheerLife / this.crowdCheerDuration;
+    if (!this.crowdCheerLife) this.crowdUniforms.strength.value = 0;
+  }
   spots(offense) {
     const off = [[-5.4, -7.2], [0, -4.6], [5.4, -7.2]], def = [[-4.3, -8.6], [0, -6.5], [4.3, -8.6]];
     return offense ? off : def;
@@ -642,6 +790,7 @@ export class World {
     this.ball.update(dt);
     if (this.netKick > 0) { this.netKick = Math.max(0, this.netKick - dt * 2.5); this.net.scale.set(1 - this.netKick * 0.25, 1 + this.netKick * 0.5, 1 - this.netKick * 0.25); }
     this.boardTex.offset.x = (this.boardTex.offset.x + rdt * 0.03) % 1;
+    this.updateCrowd(rdt);
     if (this.fxLife > 0) {
       this.fxLife -= dt; const p = this.fx.geometry.attributes.position, v = this.fxV;
       for (let i = 0; i < p.count; i++) { v[i * 3 + 1] -= 9 * dt; p.setXYZ(i, p.getX(i) + v[i * 3] * dt, p.getY(i) + v[i * 3 + 1] * dt, p.getZ(i) + v[i * 3 + 2] * dt); }

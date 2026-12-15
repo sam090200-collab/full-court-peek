@@ -92,6 +92,8 @@ function resolve() {
       else { G.them += pts; ui.setScore(G.us, G.them, 'them'); ui.pop('+' + pts + ' ' + TH.them, pw ? 'the double team left a shooter open' : 'wrong lane…', THEM); sfx.groan(); }
     } else if (ev === 'stop') {
       sfx.block();
+      if (!mine && pw) world.crowdCheer('us', 0.95);
+      else if (how === 'steal' || how === 'block') world.crowdCheer(mine ? 'them' : 'us', 0.32);
       if (mine) { ui.pop(how === 'steal' ? 'STOLEN!' : how === 'miss' ? 'NO GOOD!' : 'BLOCKED!', pw ? 'the three was covered' : 'they were waiting there', THEM); sfx.groan(); }
       else if (pw) { G.us += 2; ui.setScore(G.us, G.them, 'us'); ui.pop('DOUBLE TEAM!', 'trapped · fast break +2', 'var(--ok)'); sfx.cheer(0.3); swell(0.4); me.react('cheer', 2.6); }
       else { ui.pop(how === 'steal' ? 'STEAL!' : how === 'miss' ? 'FORCED MISS!' : 'BLOCK!', 'you read the play', 'var(--ok)'); sfx.cheer(0.16); swell(0.24); }
@@ -106,6 +108,7 @@ function nextRound() {
 }
 function caught() {
   G.techs++; G.them += 2; G.hold = false; G.watchT = 0; G.lockT = CFG.lock; G.tellAt = -1;
+  world.crowdCheer('them', 0.9);
   // 他發現了：還沒打的戰術全部換掉，偷看到的作廢
   for (let r = upcoming(); r < G.plays.length; r++) { G.plays[r].lane = draw(dist(G.plays[r].type)); G.intel[r] = 0; }
   ui.setScore(G.us, G.them, 'them'); ui.setTechs(G.techs); ui.flashBad(); world.shake = 0.5;

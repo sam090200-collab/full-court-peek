@@ -154,7 +154,7 @@ test('WebGL1 uses depth textures when available and packed depth-stencil as the 
 
 test('sustained low-FPS downgrade forwards through World to the real postprocessor without throwing', () => {
   const processing = new post.PostProcessing(makeRenderer(), new THREE.Scene(), new THREE.PerspectiveCamera(), 'high');
-  const world = { post: processing };
+  const world = { post: processing, crowdUniforms: { idle: { value: 1 } } };
   const monitor = new post.SustainedLowFpsMonitor();
   let downgradedAt = null;
   assert.doesNotThrow(() => {
