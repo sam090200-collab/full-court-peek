@@ -10,7 +10,7 @@ const worldBundle = await esbuild.build({
   bundle: true, format: 'esm', platform: 'browser', write: false,
   alias: { three: fileURLToPath(new URL('../vendor/three.module.js', import.meta.url)) },
 });
-const { Actor, Ball } = await import('data:text/javascript;base64,' + Buffer.from(worldBundle.outputFiles[0].text).toString('base64'));
+const { Actor, Ball, outlineMat } = await import('data:text/javascript;base64,' + Buffer.from(worldBundle.outputFiles[0].text).toString('base64'));
 const source = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
 
 function actor() {
@@ -50,6 +50,17 @@ test('actor outline shader scales thickness by view distance', () => {
   const shader = { uniforms: {}, vertexShader: '#include <project_vertex>' };
   material.onBeforeCompile(shader);
   assert.match(shader.vertexShader, /vec4 fcpMv=modelViewMatrix\*vec4\(transformed,1\.0\);float fcpK=clamp\(-fcpMv\.z\/7\.0,0\.3,1\.0\);transformed\+=normalize\(objectNormal\)\*fcpOl\*fcpK;/);
+});
+
+test('outline thickness is a uniform shared by one outline program', () => {
+  const thin = outlineMat(0.007), thick = outlineMat(0.014);
+  assert.equal(new Set([thin, thick].map((material) => material.customProgramCacheKey())).size, 1);
+  for (const [material, thickness] of [[thin, 0.007], [thick, 0.014]]) {
+    const shader = { uniforms: {}, vertexShader: '#include <project_vertex>' };
+    material.onBeforeCompile(shader);
+    assert.equal(shader.uniforms.fcpOl.value, thickness);
+    assert.match(shader.vertexShader, /uniform float fcpOl/);
+  }
 });
 
 test('procedural pass and catch poses extend toward chest-level targets; steals reach toward the live ball', () => {
@@ -128,6 +139,19 @@ test('ball gathers from its current dribble position and releases from the paire
     ball.update(0.016);
     ball.fly(new THREE.Vector3(2, 1.5, 1), 0.2, 0.1);
     assert.ok(ball.f.p0.distanceTo(target) < 1e-6, 'flight starts from the gathered hand position');
+
+    const holder = actor(), chestBall = new Ball(new THREE.Scene());
+    holder.setPassPose(null, 'receive', 0.38); holder.update(0.016);
+    chestBall.hold(holder, false); chestBall.update(0.016);
+    assert.equal(chestBall.owner, holder);
+    assert.equal(chestBall.dribble, false);
+    assert.ok(chestBall.pos.y > 0.8, 'a held receive-pose ball stays at chest height');
+
+    holder.clearPassPose(); holder.setPassPose(null, 'side', 0); holder.update(0.016);
+    const sideBall = new Ball(new THREE.Scene());
+    sideBall.hold(holder, false); sideBall.update(0.016);
+    assert.ok(sideBall.pos.y < chestBall.pos.y - 0.25, 'a side hold keeps the ball down at the waist, below the face');
+    assert.ok(sideBall.pos.distanceTo(holder.handPos(new THREE.Vector3())) < 0.25, 'the side-held ball stays beside the right hand');
   } finally {
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;

@@ -7,6 +7,7 @@ import { RoomEnvironment } from '../vendor/environments/RoomEnvironment.js';
 import { BLOOM_LAYER, gradeEnabledFromSearch, PostProcessing } from './postprocessing.js';
 import { createTrainingVest } from './vest.js';
 import { automaticPassLane, openWindow, PASS_DEADLINE, passIsOpen } from './offense.js';
+import { KEYART_CAMERA, KEYART_PLAYER_POSITIONS } from './keyart.js';
 
 export const LANE_X = [-4.6, 0, 4.6];
 export const HOOP = new THREE.Vector3(0, 3.0, -11.6);
@@ -46,12 +47,13 @@ export function look(proto, gradeEnabled = GRADE_ENABLED) {
       if ('metalness' in m) { m.metalness = 0; m.roughness = 1; }
       m.onBeforeCompile = (sh) => {
         sh.uniforms.fcpRim = { value: new THREE.Color(0xcfe6ff) };
+        sh.uniforms.fcpGrade = { value: gradeEnabled ? 1 : 0 };
         const mapChunk = THREE.ShaderChunk.map_fragment.replace('texture2D( map, vUv )', 'texture2D( map, vUv, 1.4 )');
-        sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', mapChunk + (gradeEnabled ? '\nfloat fcpLuma=dot(diffuseColor.rgb,vec3(0.2126,0.7152,0.0722));diffuseColor.rgb=mix(vec3(fcpLuma),diffuseColor.rgb,1.3);' : ''));
+        sh.fragmentShader = ('uniform vec3 fcpRim;uniform float fcpGrade;\n' + sh.fragmentShader).replace('#include <map_fragment>', mapChunk + '\nfloat fcpLuma=dot(diffuseColor.rgb,vec3(0.2126,0.7152,0.0722));diffuseColor.rgb=mix(diffuseColor.rgb,mix(vec3(fcpLuma),diffuseColor.rgb,1.3),fcpGrade);');
         // 輪廓光：越接近側面（法線跟視線垂直）越亮
-        sh.fragmentShader = ('uniform vec3 fcpRim;\n' + sh.fragmentShader).replace('#include <output_fragment>', 'float fr=1.-clamp(dot(normalize(normal),normalize(vViewPosition)),0.,1.);outgoingLight+=fcpRim*pow(fr,3.)*.3;\n#include <output_fragment>');
+        sh.fragmentShader = sh.fragmentShader.replace('#include <output_fragment>', 'float fr=1.-clamp(dot(normalize(normal),normalize(vViewPosition)),0.,1.);outgoingLight+=fcpRim*pow(fr,3.)*.3;\n#include <output_fragment>');
       };
-      m.customProgramCacheKey = () => `fcp-char-${gradeEnabled ? 'grade' : 'plain'}`;
+      m.customProgramCacheKey = () => 'fcp-char-uniforms';
       map.set(src, m);
     }
   });
@@ -60,10 +62,10 @@ export function look(proto, gradeEnabled = GRADE_ENABLED) {
 }
 
 /** 描邊：用同一個骨架再畫一次模型，往法線方向撐開一點、只畫背面＝一圈深色線（呼應心宅標誌的素描線） */
-function outlineMat(thick) {
+export function outlineMat(thick) {
   const m = new THREE.MeshBasicMaterial({ color: 0x161b2e, side: THREE.BackSide });
   m.onBeforeCompile = (sh) => { sh.uniforms.fcpOl = { value: thick }; sh.vertexShader = 'uniform float fcpOl;\n' + sh.vertexShader.replace('#include <project_vertex>', '{vec4 fcpMv=modelViewMatrix*vec4(transformed,1.0);float fcpK=clamp(-fcpMv.z/7.0,0.3,1.0);transformed+=normalize(objectNormal)*fcpOl*fcpK;}\n#include <project_vertex>'); };
-  m.customProgramCacheKey = () => 'fcp-ol' + thick.toFixed(5);
+  m.customProgramCacheKey = () => 'fcp-ol-uniform';
   return m;
 }
 const FINGERS = ['Index', 'Middle', 'Ring', 'Pinky'], SEG = { 1: 'Proximal', 2: 'Intermediate', 3: 'Distal' }, CURL = [0, 0.45, 0.62, 0.45];
@@ -104,9 +106,9 @@ export class Actor {
     }).filter(Boolean);
     this.curl = 1;
     this.root = new THREE.Group(); this.root.add(fit);
-    const blob = new THREE.Mesh(new THREE.CircleGeometry(0.42, 20), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.14, depthWrite: false }));
+    const blob = this.shadow = new THREE.Mesh(new THREE.CircleGeometry(0.42, 20), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.14, depthWrite: false }));
     blob.rotation.x = -Math.PI / 2; blob.position.y = 0.012; this.root.add(blob);
-    if (ring) { const r = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.58, 28), new THREE.MeshBasicMaterial({ color: ring, transparent: true, opacity: 0.9, depthWrite: false })); r.rotation.x = -Math.PI / 2; r.position.y = 0.016; this.root.add(r); }
+    if (ring) { const r = this.groundRing = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.58, 28), new THREE.MeshBasicMaterial({ color: ring, transparent: true, opacity: 0.9, depthWrite: false })); r.rotation.x = -Math.PI / 2; r.position.y = 0.016; this.root.add(r); }
     this.height = height; this.model = model;
     this.arms = ARMS_UP.map(([a, f, h, d1, d2]) => [model.getObjectByName(proto.R.bones[a].name), model.getObjectByName(proto.R.bones[f].name), model.getObjectByName(proto.R.bones[h].name), d1, d2]);
     this.armsK = 0; this.armsT = 0;   // 舉手的程度（目前／目標）
@@ -159,10 +161,12 @@ export class Actor {
     this._passChest.add(this._passReceiver).multiplyScalar(0.5); this._passChest.y -= 0.1;
     for (let i = 0; i < this.arms.length; i++) {
       if (pose.kind === 'reach' && i === 0) continue;
+      if (pose.kind === 'side' && i === 0) continue;
       const [arm, fore, hand] = this.arms[i], sign = i === 0 ? 1 : -1;
       if (pose.kind === 'pass') {
         this._passTarget.copy(this._passChest).addScaledVector(fwd, 0.12 + pose.extension * 0.34).addScaledVector(side, sign * 0.14);
       } else if (pose.kind === 'reach') this._passTarget.copy(pose.target);
+      else if (pose.kind === 'side') this._passTarget.copy(this._passChest).addScaledVector(fwd, 0.12).addScaledVector(side, -0.36).add(this._passDown);
       else this._passTarget.copy(this._passChest).addScaledVector(fwd, 0.2 + pose.extension * 0.1).addScaledVector(side, sign * 0.14);
       this.aimPassArm(arm, fore, hand, this._passTarget, side, sign);
       if (pose.kind !== 'reach') this.facePassPalm(this.hands.find((h) => h.side === (i === 0 ? 'Left' : 'Right')), fwd);
@@ -544,6 +548,8 @@ export class World {
     this.cam.layers.enable(BLOOM_LAYER);
     this.camBase = { pos: new THREE.Vector3(0.4, 6.4, 6.0), at: new THREE.Vector3(0.9, 1.3, -7.6), fov: 46 };
     this.camPeek = { pos: new THREE.Vector3(5.9, 3.1, -3.6), at: new THREE.Vector3(7.9, 1.15, -7.0), fov: 36 };
+    this.keyartCamera = { pos: new THREE.Vector3().fromArray(KEYART_CAMERA.position), at: new THREE.Vector3().fromArray(KEYART_CAMERA.target), fov: KEYART_CAMERA.fov };
+    this.keyartActive = false;
     this.peekK = 0; this.shake = 0; this._at = new THREE.Vector3();
     // 鏡頭導播：wide（喊戰術時的全景）、follow（跟球）、shot（球在空中，推近）、celebrate（切到得分／守住的人的特寫）
     this.camMode = 'wide'; this.star = null; this.celA = 0; this.camT = 0; this.slow = 0; this.ts = 1;
@@ -632,15 +638,40 @@ export class World {
     openCtx.fillStyle = '#03200f'; openCtx.font = '900 54px system-ui,sans-serif'; openCtx.textAlign = 'center'; openCtx.textBaseline = 'middle'; openCtx.fillText('OPEN!', 128, 49);
     const openTexture = new THREE.CanvasTexture(openCv); openTexture.encoding = THREE.sRGBEncoding;
     for (const a of this.us) {
-      const m = marker(usColor, 'HOME', true); m.position.y = a.height + 0.55; m.scale.setScalar(0.7); a.root.add(m);
+      const m = a.homeMark = marker(usColor, 'HOME', true); m.position.y = a.height + 0.55; m.scale.setScalar(0.7); a.root.add(m);
       a.openMark = new THREE.Sprite(new THREE.SpriteMaterial({ map: openTexture, depthTest: false, transparent: true }));
       a.openMark.renderOrder = 10; a.openMark.position.y = a.height + 1.45; a.openMark.scale.set(1.35, 0.52, 1); a.openMark.visible = false; a.root.add(a.openMark);
       a.openRing = new THREE.Mesh(new THREE.RingGeometry(0.58, 0.78, 48), new THREE.MeshBasicMaterial({ color: 0x39d98a, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false }));
       a.openRing.rotation.x = -Math.PI / 2; a.openRing.position.y = 0.045; a.openRing.renderOrder = 3; a.openRing.visible = false; a.root.add(a.openRing);
     }
-    for (const a of this.them) { const m = marker(themColor, '', false); m.position.y = a.height + 0.4; m.scale.setScalar(0.42); a.root.add(m); }
+    for (const a of this.them) { const m = a.teamMark = marker(themColor, '', false); m.position.y = a.height + 0.4; m.scale.setScalar(0.42); a.root.add(m); }
     this.formation('us', 0);
     this.ball.hold(this.us[1], true);
+  }
+  setKeyart(active) {
+    if (this.keyartActive === active) return;
+    this.keyartActive = active;
+    this.events.length = 0; this.playing = false; this.offensePlay = null; this.star = null; this.peekK = 0; this.setPeek(0); this.slow = 0; this.ts = 1;
+    this.camMode = active ? 'keyart' : 'wide'; this.pipRect = null; this.setOpenLane(-1);
+    for (const a of this.actors) {
+      a.root.visible = !active || a.team === 0;
+      if (a.shadow) a.shadow.visible = !active;
+      if (a.groundRing) a.groundRing.visible = !active;
+      if (a.homeMark) a.homeMark.visible = !active;
+      if (a.teamMark) a.teamMark.visible = !active;
+      if (a.openMark) a.openMark.visible = false;
+      if (a.openRing) a.openRing.visible = false;
+    }
+    if (!active) return;
+    this.us.forEach((a, i) => {
+      a.pos.fromArray(KEYART_PLAYER_POSITIONS[i]); a.mv = null; a.faceTo(null); a.yaw = a.tyaw = 0; a.armsT = 0; a.clearPassPose();
+      a.idle = 'ready'; a.play(a.idle, { force: true, fade: 0.1 });
+      if (i === 1) a.setPassPose(null, 'side', 0);
+    });
+    this.them.forEach((a) => { a.mv = null; a.faceTo(null); });
+    this.ball.hold(this.us[1], false);
+    this.dPos.copy(this.keyartCamera.pos); this.dAt.copy(this.keyartCamera.at); this.dFov = this.keyartCamera.fov;
+    this.cam.position.copy(this.keyartCamera.pos); this.cam.lookAt(this.keyartCamera.at); this.cam.fov = this.keyartCamera.fov; this.cam.updateProjectionMatrix();
   }
   resize(w, h) {
     this.renderer.setSize(w, h, false); this.cam.aspect = w / h; this.W = w; this.H = h;
@@ -913,7 +944,9 @@ export class World {
     this.camT += rdt;
     const a = this.camBase, b = this.camPeek, z = this.camZoom || 1, c = this.cam, bp = this.ball.pos, m = this.camMode, want = this._wp, wat = this._wa;
     let fov = a.fov, rate = 3.5;
-    if (m === 'celebrate' && this.star) {
+    if (m === 'keyart') {
+      want.copy(this.keyartCamera.pos); wat.copy(this.keyartCamera.at); fov = this.keyartCamera.fov; rate = 2.5;
+    } else if (m === 'celebrate' && this.star) {
       const s = this.star.pos; this.celA += rdt * 0.35;
       want.set(s.x + Math.sin(this.celA) * 3.9, 1.5, s.z + Math.cos(this.celA) * 3.9); wat.set(s.x, 1.3, s.z); fov = 38; rate = 6;
     } else {

@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import { Actor, aimBone } from './world.js';
 import { BLOOM_LAYER } from './postprocessing.js';
+import { KEYART_COACH_POSITION, KEYART_PLAYER_POSITIONS } from './keyart.js';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 export const POS = new THREE.Vector3(7.9, 0, -7.0);
@@ -64,6 +65,21 @@ export class Coach {
     this.reset();
   }
   reset() { this.state = 'watch'; this.t = rnd(2.5, 3.5); this.feints = 0; this.actor.play('direct', { force: true }); }
+  setKeyart(active) {
+    this.keyart = active;
+    this.keyartT = 0;
+    if (active) {
+      this.actor.pos.fromArray(KEYART_COACH_POSITION); this.actor.mv = null; this.actor.faceTo(null);
+      const focusX = KEYART_PLAYER_POSITIONS.reduce((sum, p) => sum + p[0], 0) / KEYART_PLAYER_POSITIONS.length;
+      const focusZ = KEYART_PLAYER_POSITIONS.reduce((sum, p) => sum + p[2], 0) / KEYART_PLAYER_POSITIONS.length;
+      this.keyartYaw = Math.atan2(focusX - this.actor.pos.x, focusZ - this.actor.pos.z);
+      this.actor.yaw = this.actor.tyaw = this.keyartYaw; this.actor.root.visible = true; this.cone.visible = false;
+      this.subs.forEach((s) => { s.root.visible = false; }); this.actor.play('direct', { force: true });
+    } else {
+      this.actor.pos.copy(POS); this.actor.mv = null; this.actor.faceTo(null); this.actor.yaw = this.actor.tyaw = YAW_WATCH;
+      this.actor.root.visible = true; this.cone.visible = true; this.subs.forEach((s) => { s.root.visible = true; }); this.reset();
+    }
+  }
   /** 現在偷看安不安全（轉身中、背對、起疑中都還不會被抓） */
   get away() { return this.state !== 'watch'; }
   get sus() { return this.state === 'sus'; }
@@ -82,17 +98,23 @@ export class Coach {
   /** prog：比賽進度 0～1，越後面轉身越短、假動作越多。回傳 'tell'（開始起疑）、'turn'（轉身了）、'back'（轉回來了）或 null */
   update(dt, prog) {
     const a = this.actor; let ev = null;
-    this.t -= dt;
-    if (this.t <= 0) {
-      if (this.state === 'watch') { this.state = 'away'; this.t = rnd(1.3, 3.4) * (1 - 0.25 * prog); a.play(Math.random() < 0.5 ? 'talk' : 'argue', { fade: 0.3 }); a.cur.time = rnd(0, 6); ev = 'turn'; }
-      else if (this.state === 'away') { this.state = 'sus'; this.t = 0.5 - 0.14 * prog; ev = 'tell'; }
-      else if (this.state === 'sus') {
-        if (this.feints < 2 && Math.random() < 0.22 + 0.25 * prog) { this.feints++; this.state = 'away'; this.t = rnd(1.0, 2.2); }
-        else { this.feints = 0; this.state = 'watch'; this.t = rnd(2.4, 4.4); a.play('direct', { fade: 0.2 }); ev = 'back'; }
+    if (this.keyart) {
+      this.keyartT += dt;
+      const phase = this.keyartT % 5.2, turned = phase >= 1.15 && phase < 3.55;
+      this.state = phase >= 2.1 && phase < 2.8 ? 'sus' : turned ? 'away' : 'watch';
+    } else {
+      this.t -= dt;
+      if (this.t <= 0) {
+        if (this.state === 'watch') { this.state = 'away'; this.t = rnd(1.3, 3.4) * (1 - 0.25 * prog); a.play(Math.random() < 0.5 ? 'talk' : 'argue', { fade: 0.3 }); a.cur.time = rnd(0, 6); ev = 'turn'; }
+        else if (this.state === 'away') { this.state = 'sus'; this.t = 0.5 - 0.14 * prog; ev = 'tell'; }
+        else if (this.state === 'sus') {
+          if (this.feints < 2 && Math.random() < 0.22 + 0.25 * prog) { this.feints++; this.state = 'away'; this.t = rnd(1.0, 2.2); }
+          else { this.feints = 0; this.state = 'watch'; this.t = rnd(2.4, 4.4); a.play('direct', { fade: 0.2 }); ev = 'back'; }
+        }
       }
     }
     const st = this.state, now = performance.now();
-    a.tyaw = st === 'watch' ? YAW_WATCH : st === 'sus' ? YAW_AWAY + (YAW_WATCH - YAW_AWAY) * 0.3 : YAW_AWAY;
+    a.tyaw = this.keyart ? this.keyartYaw + (st === 'watch' ? 0 : Math.PI) : st === 'watch' ? YAW_WATCH : st === 'sus' ? YAW_AWAY + (YAW_WATCH - YAW_AWAY) * 0.3 : YAW_AWAY;
     this.bk += ((st === 'watch' ? 0 : 1) - this.bk) * Math.min(1, dt * 8);
     a.update(dt); for (const s of this.subs) s.update(dt);
 
@@ -117,7 +139,7 @@ export class Coach {
     this.glow.material.color.setHex(st === 'sus' ? 0xffd23a : 0x39d98a);
     const grow = (s, target) => { const v = s.scale.x + (target - s.scale.x) * Math.min(1, dt * 14); s.scale.setScalar(v); s.visible = v > 0.05; };
     grow(this.mark, st === 'sus' ? 0.9 + pulse * 0.12 : 0.01);
-    grow(this.eye, st === 'away' ? 0.8 + 0.08 * Math.sin(now / 200) : 0.01);
+    grow(this.eye, !this.keyart && st === 'away' ? 0.8 + 0.08 * Math.sin(now / 200) : 0.01);
     return ev;
   }
 }

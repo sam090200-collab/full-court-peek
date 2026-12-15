@@ -9,9 +9,15 @@ export const el = {
   cards: $('cards'), card: [...document.querySelectorAll('.card[data-lane]')], pw: $('pw'), pwT: $('pwT'), pwN: $('pwN'), pwS: $('pwS'), pct: [...document.querySelectorAll('.card .pct')], scout: $('scout'), peek: $('peek'), pop: $('pop'),
   clip: $('clip'), clipC: $('clipC'), vig: $('vig'), pip: $('pip'), pipT: $('pipT'),
   timing: $('timing'), timingNeedle: $('timingNeedle'),
-  attract: $('attract'), start: $('start'), loading: $('loading'), lbMini: $('lbMini'),
+  attract: $('attract'), start: $('start'), loading: $('loading'), progress: $('loadProgress'), lbMini: $('lbMini'),
   over: $('over'), ovT: $('ovT'), ovS: $('ovS'), ovR: $('ovR'), ovK: $('ovK'), nmUs: $('nmUs'), nmThem: $('nmThem'), demoTag: $('demoTag'), entry: $('entry'), name: [...$('name').children], lbFull: $('lbFull'), again: $('again'),
 };
+
+export function setStartWarming(warming) { el.start.textContent = warming ? 'Warming up…' : 'PRESS SPACE TO START'; }
+export function setLoadingProgress(done, total, label = 'Loading…') {
+  el.progress.max = total; el.progress.value = done;
+  el.loading.textContent = `${label} ${done}/${total}`;
+}
 
 export function setMusicMuted(m) {
   el.music.textContent = m ? '♪ OFF' : '♪ ON';
@@ -130,7 +136,9 @@ export function saveScore(row) {
   return lb;
 }
 export function renderBoard(box, lb, me, max) {
-  box.innerHTML = ''; const h = document.createElement('h3'); h.textContent = lb.length ? "TODAY'S TOP COACHES" : ''; box.append(h);
+  box.innerHTML = '';
+  if (!lb.length) { const empty = document.createElement('p'); empty.className = 'empty'; empty.textContent = 'No scores yet — be the first!'; box.append(empty); return; }
+  const h = document.createElement('h3'); h.textContent = "TODAY'S TOP COACHES"; box.append(h);
   lb.slice(0, max || 10).forEach((r, i) => {
     const d = document.createElement('div'); if (me && r.t === me.t) d.className = 'me';
     const m = r.us - r.them;

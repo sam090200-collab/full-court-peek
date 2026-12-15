@@ -8,10 +8,12 @@ import * as ui from './ui.js';
 import { sfx, unlock, setMuted, setMusicTrack, setMusicMuted, musicMuted, ambience, swell } from './audio.js';
 import { qualityFromSearch, SustainedLowFpsMonitor } from './postprocessing.js';
 import { demoPassLane, demoShootDecision, SHOT_WINDOW, shotPoints, shotResult } from './offense.js';
+import { DeferredStart } from './startup.js';
 
 window.__fcpBooted = true;   // index.html 用這個判斷程式有沒有跑起來
 const Q = new URLSearchParams(location.search);
 const QUALITY = qualityFromSearch(location.search);
+const KEYART = Q.has('keyart');
 // 外觀：比賽版的場邊看板把主辦方當「贊助商」用文字列出來（不放標誌）；網址加 ?plain 就完全不帶品牌（之後放進心宅用）
 const PLAIN = Q.has('plain');
 const TH = { us: 'HOME', them: 'RIVALS', usColor: 0x2f7bff, themColor: 0xff5a1f, boardFg: '#ffffff', boardBg: '#0a2540',
@@ -46,9 +48,12 @@ const hex = (n) => '#' + n.toString(16).padStart(6, '0');
 const G = { mode: 'load' };
 let world = null, coach = null, me = null, peekK = 0, lastT = 0, saved = null, idleT = 0;
 const lowFpsMonitor = new SustainedLowFpsMonitor();
+const startGate = new DeferredStart(() => newGame(false));
 
 // ---------- 一局的狀態 ----------
 function newGame(demo) {
+  if (KEYART) return;
+  if (world.keyartActive) { world.setKeyart(false); coach.setKeyart(false); me.actor.root.visible = true; }
   Object.assign(G, { mode: 'play', demo: !!demo, t: 0, us: 0, them: 0, r: 0, phase: 'call', pt: 0, plays: [], intel: [], pick: -1, techs: 0, peeks: 0, good: 0, rounds: 0, reads: 0, perfects: 0,
     power: { off: 2, def: 2 }, pw: false, pwUsed: 0, lockT: 0, hold: false, watchT: 0, ejected: false, endT: 0, lastBeat: 0, peekCounted: false, hints: 0, tellAt: -1, react: [], offenseStage: null, shotStart: -1, shotResult: null, shotLane: -1, finishPlay: null, bot: { on: 0, off: 0, shotDecision: null } });
   G.scout = pickScout(); play(0); play(1);
@@ -184,6 +189,7 @@ function saveName() {
 }
 function toAttract() {
   G.mode = 'attract'; G.demo = false; idleT = 0; setMuted(false); setMusicTrack('title'); ambience(false);
+  world.setKeyart(true); coach.setKeyart(true); me.actor.root.visible = false;
   ui.el.over.hidden = true; ui.el.hud.hidden = true; ui.el.attract.hidden = false;
   ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 5);
 }
@@ -244,7 +250,7 @@ function tick(dt) {
     peekK += (0 - peekK) * Math.min(1, dt * 7);
     idleT += dt;
     if (G.mode === 'over' && idleT > (saved ? 14 : 30)) { if (!saved) saveName(); toAttract(); }
-    else if (G.mode === 'attract' && idleT > CFG.attract && !Q.has('nodemo')) newGame(true);
+    else if (G.mode === 'attract' && idleT > CFG.attract && !Q.has('nodemo') && !KEYART) newGame(true);
   }
   world.setPeek(peekK); world.update(dt * world.ts * (G.demo ? DEMO_RATE : 1), dt);
 }
@@ -277,6 +283,8 @@ function frame(now) {
 /** 在開始畫面、示範中、或結算存好名字之後：任何按鍵或點擊都開始新的一局 */
 function anyKeyStart() {
   unlock();
+  if (KEYART) return false;
+  if (G.mode === 'load') { startGate.request(); ui.setStartWarming(true); return true; }
   if (G.mode === 'attract' || (G.mode === 'play' && G.demo) || (G.mode === 'over' && saved)) { newGame(false); return true; }
   return false;
 }
@@ -325,19 +333,22 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 
 // ---------- 開機 ----------
 async function boot() {
+  if (KEYART) document.body.classList.add('keyart');
   document.documentElement.style.setProperty('--us', hex(TH.usColor)); document.documentElement.style.setProperty('--them', hex(TH.themColor));
   ui.setMusicMuted(musicMuted);
   ui.el.nmUs.textContent = TH.us; ui.el.nmThem.textContent = TH.them;
   if (Q.has('board')) {   // 第二個螢幕：只顯示排行榜，同一台電腦有人破紀錄就自動更新
-    document.body.classList.add('board'); ui.el.loading.hidden = true;
+    document.body.classList.add('board'); ui.el.loading.hidden = true; ui.el.progress.hidden = true;
     const draw = () => ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 10); draw(); addEventListener('storage', draw); setInterval(draw, 3000); return;
   }
-  ui.el.start.disabled = true; ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 5);
+  ui.setStartWarming(false); ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 5);
   world = new World(document.getElementById('gl'), QUALITY);
   const fit = () => world.resize(innerWidth, innerHeight); fit(); addEventListener('resize', fit);
   world.usColor = new THREE.Color(TH.usColor); world.themColor = new THREE.Color(TH.themColor);
   world.setBoards(TH.boards, TH.boardFg, TH.boardBg);
-  let done = 0; const total = CFG.usModels.length + CFG.themModels.length + 2, prog = (p) => p.then((x) => { ui.el.loading.textContent = `Loading… ${++done}/${total}`; return x; });
+  let done = 0; const total = CFG.usModels.length + CFG.themModels.length + 4;
+  ui.el.progress.hidden = false; ui.setLoadingProgress(done, total, 'Loading models…');
+  const prog = (p) => p.then((x) => { ui.setLoadingProgress(++done, total, 'Loading models…'); return x; });
   // 對手情報檔是選用的（不進 repo），找不到就算了
   if (!PLAIN) await new Promise((ok) => { const s = document.createElement('script'); s.src = 'scouting.local.js'; s.onload = s.onerror = ok; document.head.append(s); });
   if (location.protocol === 'file:' || Q.has('embedded')) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'assets/embedded.js'; s.onload = ok; s.onerror = () => no(new Error('assets/embedded.js is missing')); document.head.append(s); });
@@ -346,10 +357,17 @@ async function boot() {
   world.addTeams(usP, themP, TH.usColor, TH.themColor);
   coach = new Coach(world, cp, [themP[0], themP[2]]);
   me = new UserCoach(world, mp);
-  ui.el.loading.hidden = true; ui.el.start.disabled = false; G.mode = 'attract';
-  window.__fcp = { G, CFG, world, coach, me, newGame, pick, shoot, togglePower, setHold, tick, paint, step(dt, n) { for (let i = 0; i < (n || 1); i++) tick(dt); paint(); } };
-  if (Q.has('auto')) { unlock(); newGame(false); }
+  ui.setLoadingProgress(++done, total, 'Preparing scene…');
+  await new Promise((ok) => requestAnimationFrame(ok));
+  world.renderer.compile(world.scene, world.cam);
+  ui.setLoadingProgress(++done, total, 'Warming up…');
+  await new Promise((ok) => requestAnimationFrame(ok));
+  ui.el.loading.hidden = true; ui.el.progress.hidden = true; G.mode = 'attract';
+  world.setKeyart(true); coach.setKeyart(true); me.actor.root.visible = false;
+  window.__fcp = { G, CFG, world, coach, me, startGate, newGame, pick, shoot, togglePower, setHold, tick, paint, step(dt, n) { for (let i = 0; i < (n || 1); i++) tick(dt); paint(); } };
+  startGate.markReady();
+  if (Q.has('auto') && !KEYART && G.mode === 'attract') { unlock(); newGame(false); }
   document.title = 'Full-Court Peek';
   if (Q.has('test')) { tick(0.016); paint(); document.title = 'ready'; } else { lastT = performance.now(); requestAnimationFrame(frame); }
 }
-boot().catch((e) => { console.error(e); ui.el.loading.textContent = 'Could not load the game: ' + e.message; });
+boot().catch((e) => { console.error(e); G.mode = 'error'; ui.el.start.disabled = true; ui.el.progress.hidden = true; ui.el.loading.hidden = false; ui.el.loading.textContent = 'Could not load the game: ' + e.message; });

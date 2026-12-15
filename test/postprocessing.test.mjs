@@ -118,11 +118,12 @@ test('character texture hook boosts saturation after map sampling while a separa
   const gradedShader = shaderFor(graded), plainShader = shaderFor(plain);
   assert.ok(gradedShader.fragmentShader.indexOf('diffuseColor.rgb=mix') > gradedShader.fragmentShader.indexOf('diffuseColor *= sampledDiffuseColor'));
   assert.match(gradedShader.fragmentShader, /texture2D\( map, vUv, 1\.4 \)/);
-  assert.match(gradedShader.fragmentShader, /diffuseColor\.rgb\s*=\s*mix\(vec3\(fcpLuma\),\s*diffuseColor\.rgb,\s*1\.3\)/);
+  assert.match(gradedShader.fragmentShader, /fcpGrade/);
+  assert.equal(gradedShader.uniforms.fcpGrade.value, 1);
   assert.match(plainShader.fragmentShader, /texture2D\( map, vUv, 1\.4 \)/, 'mip bias applies even when color grading is disabled');
-  assert.doesNotMatch(plainShader.fragmentShader, /fcpLuma/);
-  assert.match(graded.customProgramCacheKey(), /grade/);
-  assert.match(plain.customProgramCacheKey(), /plain/);
+  assert.match(plainShader.fragmentShader, /fcpLuma/);
+  assert.equal(plainShader.uniforms.fcpGrade.value, 0);
+  assert.equal(graded.customProgramCacheKey(), plain.customProgramCacheKey());
 
   const vestMaterial = new THREE.MeshStandardMaterial({ map: new THREE.Texture() });
   const vestShader = shaderFor(vestMaterial);

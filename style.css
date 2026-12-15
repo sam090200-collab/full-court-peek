@@ -3,6 +3,7 @@
 html,body{height:100%;overflow:hidden;background:#070b16;color:#fff;user-select:none;-webkit-user-select:none;touch-action:none}
 #gl{position:fixed;inset:0;width:100%;height:100%;display:block}
 [hidden]{display:none!important}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 button{font:inherit;color:inherit;border:0;cursor:pointer}
 #music{position:fixed;z-index:10;left:1.6vw;bottom:1.5vh;padding:.55vh 1vw;border:1px solid rgba(255,255,255,.35);border-radius:1vh;background:rgba(11,16,32,.82);font-size:clamp(11px,1.8vh,16px);font-weight:800;letter-spacing:.08em;pointer-events:auto}
 #music:focus-visible{outline:2px solid #fff;outline-offset:2px}
@@ -70,6 +71,7 @@ h1 span{color:var(--us)}
 .lb div{display:grid;grid-template-columns:2.2em 1fr 5.5em 4em;gap:1vw;padding:.35vh 1vw;border-radius:.8vh}
 .lb div.me{background:var(--us);color:#fff;font-weight:800}
 .lb div span:nth-child(3),.lb div span:nth-child(4){text-align:right}
+.lb .empty{padding:.5vh 0;font-weight:750}
 #loading{font-size:clamp(11px,1.8vh,16px);opacity:.6}
 h2{font-size:clamp(30px,8vh,90px);font-weight:900}
 #ovS{font-size:clamp(34px,10vh,110px);font-weight:900;font-variant-numeric:tabular-nums}
@@ -82,49 +84,33 @@ h2{font-size:clamp(30px,8vh,90px);font-weight:900}
 #entry small{opacity:.6;font-size:clamp(11px,1.7vh,15px)}
 body.board #attract .how,body.board #start,body.board .tag{display:none}
 body.board #music{display:none}
+body.board #loadProgress{display:none}
 body.board .lb{font-size:clamp(18px,4.4vh,44px);min-width:min(900px,92vw)}
 @media (max-aspect-ratio:1/1){.how{grid-template-columns:1fr}#call{top:12vh;left:50%;transform:translateX(-50%);min-width:92vw}#cards{bottom:calc(5vh + clamp(110px,22vh,210px) + var(--music-clearance))}#peek{right:50%;bottom:calc(3vh + var(--music-clearance));transform:translateX(50%)}#peek.held{transform:translateX(50%) scale(.93)}}
 @media (max-aspect-ratio:1/1){#timing{bottom:calc(5vh + clamp(110px,22vh,210px) + var(--music-clearance) + clamp(86px,16vh,150px));width:min(88vw,620px)}}
 
-/* ---------- 封面（開始畫面）：扁平色塊＋剪影，會動 ---------- */
-#attract{align-items:flex-start;text-align:left;padding:4vh 5vw 11vh;background:#ffb02e;color:#0b1e4a;--cyc:6s}
-#attract>*{position:relative;z-index:1}
-#cover{position:absolute;inset:0;width:100%;height:100%;z-index:0}
-#cover *{transform-box:fill-box;transform-origin:center}
-#attract h1{color:#fff;text-shadow:.07em .07em 0 #0b1e4a;font-size:clamp(40px,15vh,170px);line-height:.9}
-#attract h1 span{display:inline-block;color:#0b1e4a;text-shadow:.06em .06em 0 #fff;animation:cvTilt var(--cyc) infinite;transform-origin:20% 80%}
-#attract .tag{font-weight:800;max-width:46vw}
-#attract .how{grid-template-columns:1fr;gap:1vh;max-width:min(46vw,620px)}
-#attract .how li{background:rgba(11,30,74,.9);color:#fff;padding:1.2vh 1.4vw}
-#attract .how b{display:inline;margin-right:.6em;color:#ffb02e}
-#attract .big{background:#0b1e4a}
-#attract .lb{min-width:min(46vw,520px)}#attract .lb h3{opacity:.8}
-#attract #loading{opacity:.8;font-weight:700}
-.cv-spin{animation:cvSpin 50s linear infinite}.cv-rev{animation-duration:36s;animation-direction:reverse}
-.cv-stripes{animation:cvStripe 1.6s linear infinite}
-.cv-peek{animation:cvPeek var(--cyc) cubic-bezier(.3,1.3,.5,1) infinite}
-.cv-pupil{animation:cvPupil var(--cyc) ease-in-out infinite}
-.cv-bang{animation:cvBang var(--cyc) cubic-bezier(.3,1.6,.5,1) infinite}
-.cv-head{animation:cvHead var(--cyc) ease-in-out infinite;transform-origin:50% 90%!important}
-.cv-board{animation:cvBoard 2.2s ease-in-out infinite alternate;transform-origin:50% 10%!important}
-.cv-arm{animation:cvArm 1.1s ease-in-out infinite alternate;transform-origin:0% 100%!important}
-.cv-ball{animation:cvBounce .62s cubic-bezier(.3,0,.7,1) infinite alternate}
-.cv-roll{animation:cvSpin 2.4s linear infinite}
-.cv-shadow{animation:cvShadow .62s cubic-bezier(.3,0,.7,1) infinite alternate}
-@keyframes cvSpin{to{transform:rotate(360deg)}}
-@keyframes cvStripe{0%{transform:translate(60px,-60px);opacity:0}30%{opacity:1}100%{transform:translate(-90px,90px);opacity:0}}
-@keyframes cvPeek{0%,4%{transform:translateY(190px)}16%,56%{transform:translateY(0)}64%,100%{transform:translateY(190px)}}
-@keyframes cvPupil{0%,20%{transform:translate(0,0)}28%,56%{transform:translate(17px,-6px)}60%,100%{transform:translate(0,8px)}}
-@keyframes cvBang{0%,50%{transform:scale(0)}56%,80%{transform:scale(1)}86%,100%{transform:scale(0)}}
-@keyframes cvHead{0%,50%{transform:rotate(0)}58%,80%{transform:rotate(-16deg) translateX(-8px)}88%,100%{transform:rotate(0)}}
-@keyframes cvBoard{from{transform:rotate(-13deg)}to{transform:rotate(-7deg)}}
-@keyframes cvArm{from{transform:rotate(-8deg)}to{transform:rotate(10deg)}}
-@keyframes cvBounce{from{transform:translateY(0) scale(1.08,.9)}12%{transform:translateY(-20px) scale(1,1)}to{transform:translateY(-230px) scale(1,1)}}
-@keyframes cvShadow{from{transform:scale(1);opacity:1}to{transform:scale(.45);opacity:.35}}
-@keyframes cvTilt{0%,14%{transform:rotate(0)}22%,56%{transform:rotate(-5deg)}64%,100%{transform:rotate(0)}}
+/* ---------- 封面：以球場 3D 場景作為角色主視覺 ---------- */
+#attract{align-items:flex-start;justify-content:flex-start;gap:.8vh;overflow-y:auto;text-align:left;padding:4vh 4.5vw 5vh;background:linear-gradient(90deg,rgba(7,11,22,.96) 0%,rgba(7,11,22,.82) 23%,rgba(7,11,22,.42) 32%,transparent 38%);color:#fff;pointer-events:none}
+#attract>*:not(.sr-only){position:relative;z-index:1}
+#attract .title-logo{display:block;width:40vw;height:auto;max-width:768px;margin:0 0 0 -4.5vw;filter:drop-shadow(0 .8vh 1.2vh rgba(0,0,0,.72))}
+#attract .tag{font-size:clamp(14px,2.4vh,24px);font-weight:750;line-height:1.2;max-width:min(35vw,680px);text-shadow:0 .15vh .5vh rgba(0,0,0,.8)}
+#attract .how{display:flex;flex-direction:column;align-items:flex-start;gap:.55vh;width:100%;max-width:min(35vw,680px)}
+#attract .how li{padding:.55vh .8vw;border-radius:.8vh;background:rgba(11,16,32,.38);font-size:clamp(10px,1.55vh,16px);line-height:1.3;text-shadow:0 .1vh .3vh #000}
+#attract .how b{display:block;margin-bottom:.1vh;color:#ffd23a;font-size:1.04em;letter-spacing:.04em}
+#attract .big{position:relative;left:auto;bottom:auto;align-self:flex-start;margin-top:.3vh;background:#0b1e4a;pointer-events:auto}
+#attract .big:focus-visible{outline:3px solid #ffd23a;outline-offset:4px}
+#attract .lb{position:relative;left:auto;bottom:auto;width:min(380px,32vw);min-width:0;padding:.6vh 1.1vw;border-radius:1.2vh;background:rgba(11,16,32,.76);font-size:clamp(11px,1.7vh,17px);text-shadow:0 .1vh .3vh #000}
+#attract .lb h3{opacity:.9}
+#attract #loading{position:relative;left:auto;bottom:auto;opacity:.9;font-size:clamp(11px,1.7vh,16px);font-weight:750}
+#loadProgress{position:relative;left:auto;bottom:auto;align-self:flex-start;width:min(340px,30vw);height:1.2vh;min-height:7px;accent-color:#ffd23a;border:0;border-radius:2vh;background:rgba(255,255,255,.2);overflow:hidden}
+#loadProgress::-webkit-progress-bar{border-radius:2vh;background:rgba(255,255,255,.2)}
+#loadProgress::-webkit-progress-value{border-radius:2vh;background:#ffd23a;transition:width .18s ease}
+#loadProgress::-moz-progress-bar{border-radius:2vh;background:#ffd23a}
+body.keyart #music,body.keyart #attract .how,body.keyart #attract #start,body.keyart #attract .lb,body.keyart #attract #loading,body.keyart #loadProgress{display:none}
+body.keyart #attract{background:linear-gradient(90deg,rgba(7,11,22,.96) 0%,rgba(7,11,22,.82) 23%,rgba(7,11,22,.42) 32%,transparent 38%)}
 body.board #attract{align-items:center;text-align:center}
-@media (max-aspect-ratio:1/1){#attract{align-items:center;text-align:center}#cover{opacity:.4}#attract .tag,#attract .how,#attract .lb{max-width:92vw}}
-@media (prefers-reduced-motion:reduce){#cover *,#attract h1 span{animation:none!important}}
+body.board #attract .lb{position:relative;left:auto;bottom:auto;width:min(900px,92vw);min-width:min(900px,92vw);padding:0;background:transparent;text-shadow:none}
+@media (max-aspect-ratio:1/1){#attract{gap:.7vh;padding:3vh 5vw 4vh;background:linear-gradient(90deg,rgba(7,11,22,.96) 0%,rgba(7,11,22,.82) 23%,rgba(7,11,22,.42) 32%,transparent 38%)}#attract .title-logo{width:min(80vw,560px);max-width:80vw;margin-left:0}#attract .tag{max-width:88vw}#attract .how{max-width:88vw}#attract .lb{width:min(420px,90vw)}#loadProgress{width:min(350px,80vw)}}
 
 /* ---------- 對手教練特寫（右上角子畫面） ---------- */
 #pip{position:absolute;left:1.6vw;top:13.5vh;width:min(24vw,38vh);aspect-ratio:1/1.02;border:.7vh solid var(--bad);border-radius:1.2vh;box-shadow:0 0 0 .3vh rgba(0,0,0,.5),0 1vh 2vh rgba(0,0,0,.5);transition:border-color .12s}
