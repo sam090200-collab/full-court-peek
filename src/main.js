@@ -13,7 +13,7 @@ const Q = new URLSearchParams(location.search);
 const QUALITY = qualityFromSearch(location.search);
 // 外觀：比賽版的場邊看板把主辦方當「贊助商」用文字列出來（不放標誌）；網址加 ?plain 就完全不帶品牌（之後放進心宅用）
 const PLAIN = Q.has('plain');
-const TH = { us: 'HOME', them: 'RIVALS', usColor: 0x19b5fe, themColor: 0xff6a3d, boardFg: '#ffffff', boardBg: '#0a2540',
+const TH = { us: 'HOME', them: 'RIVALS', usColor: 0x19b5fe, themColor: 0xff5a1f, boardFg: '#ffffff', boardBg: '#0a2540',
   boards: PLAIN ? ['FULL-COURT PEEK', 'PEEK  ·  CALL  ·  SCORE', "DON'T GET CAUGHT"] : ['CLOUD9', 'FULL-COURT PEEK', 'JETBRAINS', "SKY'S THE LIMIT"] };
 // 對手情報：對手三路的習慣（進攻打哪一路、防守時漏哪一路）。
 // 有 scouting.local.js（tools/grid-scout.mjs 從 GRID 官方電競資料算出來的真實職業隊比例）就用它，沒有就用下面這幾組虛構的。

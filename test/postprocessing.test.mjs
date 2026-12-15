@@ -16,7 +16,7 @@ const worldBundle = await esbuild.build({
   bundle: true, format: 'esm', platform: 'browser', write: false,
   alias: { three: fileURLToPath(new URL('../vendor/three.module.js', import.meta.url)) },
 });
-const { World } = await import('data:text/javascript;base64,' + Buffer.from(worldBundle.outputFiles[0].text).toString('base64'));
+const { World, look } = await import('data:text/javascript;base64,' + Buffer.from(worldBundle.outputFiles[0].text).toString('base64'));
 const postSource = readFileSync(new URL('../src/postprocessing.js', import.meta.url), 'utf8');
 const worldSource = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
 const coachSource = readFileSync(new URL('../src/coach.js', import.meta.url), 'utf8');
@@ -27,6 +27,13 @@ test('URL quality defaults to high and accepts low explicitly', () => {
   assert.equal(post.qualityFromSearch('?q=high'), 'high');
   assert.equal(post.qualityFromSearch('?q=low'), 'low');
   assert.equal(post.qualityFromSearch('?q=unknown'), 'high');
+});
+
+test('color grading is enabled by default and ?grade=0 disables it', () => {
+  assert.deepEqual(post.COLOR_GRADE, { saturation: 1.35, contrast: 1.12, brightness: 1.03 });
+  assert.equal(post.gradeEnabledFromSearch(''), true);
+  assert.equal(post.gradeEnabledFromSearch('?grade=1'), true);
+  assert.equal(post.gradeEnabledFromSearch('?grade=0'), false);
 });
 
 test('high quality uses 4x MSAA when supported and otherwise falls back to FXAA', () => {
@@ -67,7 +74,7 @@ test('recovering above 40 fps resets the sustained slow interval', () => {
   for (let now = 1500; now <= 6000; now += 1000 / 60) assert.equal(monitor.update(now, true, true), false);
 });
 
-test('bloom is restricted to tagged emitters and postprocessing keeps linear values until one sRGB output', () => {
+test('bloom stays restricted to tagged emitters and grading is the only sRGB output', () => {
   assert.equal(post.POSTPROCESSING_SETTINGS.samples, 4);
   assert.equal(post.POSTPROCESSING_SETTINGS.bloomStrength, 0.16);
   assert.equal(post.POSTPROCESSING_SETTINGS.vignetteStrength, 0.15);
@@ -76,6 +83,7 @@ test('bloom is restricted to tagged emitters and postprocessing keeps linear val
   assert.match(postSource, /bloomThreshold: 0\.6/);
   assert.match(postSource, /target\.texture\.encoding = THREE\.LinearEncoding/);
   assert.match(postSource, /#include <encodings_fragment>/);
+  assert.match(postSource, /color = clamp\(color \* brightness, 0\.0, 1\.0\)/);
   assert.match(worldSource, /r\.outputEncoding = THREE\.sRGBEncoding; r\.toneMapping = THREE\.NoToneMapping/);
   const ledFactory = worldSource.match(/const led = .*;/)[0];
   assert.doesNotMatch(ledFactory, /layers\.enable\(BLOOM_LAYER\)/);
@@ -83,14 +91,61 @@ test('bloom is restricted to tagged emitters and postprocessing keeps linear val
   assert.match(coachSource, /this\.glow\.layers\.enable\(BLOOM_LAYER\)/);
 });
 
-test('resize updates postprocessing targets and PIP stays a direct scissored render after effects', () => {
+test('resize updates postprocessing targets and PiP is composited before the final grade pass', () => {
   assert.match(worldSource, /this\.post\.resize\(w, h\)/);
   const renderBody = worldSource.match(/render\(\) \{\s*const r = this\.renderer, p = this\.pipRect;([\s\S]*?)\n  \}/)[1];
-  assert.ok(renderBody.indexOf('this.post.render()') < renderBody.indexOf('r.render(this.scene, this.pipCam)'));
-  assert.match(renderBody, /r\.setScissorTest\(true\)/);
-  assert.match(renderBody, /r\.render\(this\.scene, this\.pipCam\)/);
+  assert.match(renderBody, /this\.post\.render\(this\.pipCam, p\)/);
+  assert.doesNotMatch(renderBody, /r\.render\(this\.scene, this\.pipCam\)/);
+  assert.match(postSource, /pipTarget\.scissor\.set\(x, y, width, height\);\s*pipTarget\.viewport\.set\(x, y, width, height\);\s*pipTarget\.scissorTest = true;\s*r\.setRenderTarget\(pipTarget\)/);
+  assert.ok(postSource.indexOf('this.composer.addPass(this.pipCompositePass)') < postSource.indexOf('this.composer.addPass(this.gradePass)'));
   assert.match(mainSource, /lowFpsMonitor\.update\(now, G\.mode === 'play' && !G\.demo, document\.visibilityState === 'visible'\)/);
   assert.match(mainSource, /new World\(document\.getElementById\('gl'\), QUALITY\)/);
+});
+
+test('character texture hook boosts saturation after map sampling while a separate vest stays untouched', () => {
+  const scene = new THREE.Scene(), characterMaterial = new THREE.MeshStandardMaterial({ map: new THREE.Texture() });
+  scene.add(new THREE.Mesh(new THREE.BoxGeometry(), characterMaterial));
+  const proto = { scene };
+  const graded = look(proto, true).get(characterMaterial), plain = look(proto, false).get(characterMaterial);
+  const shaderFor = (material) => {
+    const shader = { uniforms: {}, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
+    material.onBeforeCompile(shader);
+    return shader;
+  };
+  const gradedShader = shaderFor(graded), plainShader = shaderFor(plain);
+  assert.ok(gradedShader.fragmentShader.indexOf('diffuseColor.rgb=mix') > gradedShader.fragmentShader.indexOf('#include <map_fragment>'));
+  assert.match(gradedShader.fragmentShader, /diffuseColor\.rgb\s*=\s*mix\(vec3\(fcpLuma\),\s*diffuseColor\.rgb,\s*1\.6\)/);
+  assert.doesNotMatch(plainShader.fragmentShader, /fcpLuma/);
+  assert.match(graded.customProgramCacheKey(), /grade/);
+  assert.match(plain.customProgramCacheKey(), /plain/);
+
+  const vestMaterial = new THREE.MeshStandardMaterial({ map: new THREE.Texture() });
+  const vestShader = shaderFor(vestMaterial);
+  assert.doesNotMatch(vestShader.fragmentShader, /fcpLuma/);
+  assert.ok(worldSource.indexOf('const map = look(proto)') < worldSource.indexOf('if (number != null) createTrainingVest'));
+});
+
+test('both quality pipelines keep the grade pass last and quality changes preserve grade settings', () => {
+  for (const quality of ['high', 'low']) {
+    const processing = new post.PostProcessing(makeRenderer(), new THREE.Scene(), new THREE.PerspectiveCamera(), quality);
+    assert.equal(processing.composer.passes.at(-1), processing.gradePass);
+    assert.ok(processing.composer.passes.includes(processing.pipCompositePass));
+    assert.deepEqual({ saturation: processing.gradePass.uniforms.saturation.value, contrast: processing.gradePass.uniforms.contrast.value,
+      brightness: processing.gradePass.uniforms.brightness.value }, post.COLOR_GRADE);
+    processing.setQuality(quality === 'high' ? 'low' : 'high');
+    assert.equal(processing.composer.passes.at(-1), processing.gradePass);
+    assert.deepEqual({ saturation: processing.gradePass.uniforms.saturation.value, contrast: processing.gradePass.uniforms.contrast.value,
+      brightness: processing.gradePass.uniforms.brightness.value }, post.COLOR_GRADE);
+  }
+});
+
+test('?grade=0 keeps grading off after a quality rebuild', () => {
+  const processing = new post.PostProcessing(makeRenderer(), new THREE.Scene(), new THREE.PerspectiveCamera(), 'high', post.gradeEnabledFromSearch('?grade=0'));
+  const assertUnchanged = () => assert.deepEqual([processing.gradePass.uniforms.saturation.value, processing.gradePass.uniforms.contrast.value,
+    processing.gradePass.uniforms.brightness.value], [1, 1, 1]);
+  assertUnchanged();
+  processing.setQuality('low');
+  assertUnchanged();
 });
 
 function makeRenderer({ webgl2 = true, depthTextureExtension = false, maxSamples = 4, pixelRatio = 1 } = {}) {
@@ -172,84 +227,116 @@ test('sustained low-FPS downgrade forwards through World to the real postprocess
 });
 
 function renderFixture(quality, pipRect = { x: 25, y: 30, w: 200, h: 150 }) {
-  const events = [], offscreen = {}, scene = {}, camera = {
-    updateProjectionMatrix() { events.push(['projection', this.aspect]); },
-  };
+  const events = [], scene = {}, camera = {};
   const renderer = {
-    target: offscreen, scissorTest: false, viewport: null, scissor: null,
-    autoClear: true, autoClearColor: true, autoClearDepth: true,
-    setRenderTarget(target) { this.target = target; events.push(['target', target]); },
-    setScissorTest(enabled) { this.scissorTest = enabled; events.push(['scissorTest', enabled]); },
-    setScissor(...rect) { this.scissor = rect; events.push(['scissor', ...rect]); },
-    setViewport(...rect) { this.viewport = rect; events.push(['viewport', ...rect]); },
-    clearDepth() {
-      assert.equal(this.target, null, 'depth clear targets the screen');
-      assert.equal(this.scissorTest, true, 'depth clear is confined to the PiP');
-      assert.deepEqual(this.scissor, [25, 420, 200, 150]);
-      events.push(['clearDepth']);
-    },
-    render(renderedScene, renderedCamera) {
-      assert.equal(renderedScene, scene);
-      assert.equal(renderedCamera, camera);
-      assert.equal(this.target, null, 'PiP is rendered to the screen');
-      assert.equal(this.scissorTest, true);
-      assert.deepEqual(this.scissor, [25, 420, 200, 150]);
-      assert.deepEqual(this.viewport, [25, 420, 200, 150]);
-      assert.equal(this.autoClear, true);
-      assert.equal(this.autoClearColor, true);
-      assert.equal(this.autoClearDepth, true);
-      events.push(['pip']);
-      if (this.failRender) throw new Error('render failed');
-    },
+    setScissorTest(enabled) { events.push(['scissorTest', enabled]); },
+    setViewport(...rect) { events.push(['viewport', ...rect]); },
   };
-  const processing = {
-    quality, renderer, mergePass: { uniforms: { bloomStrength: { value: 1 } } },
-    _renderBloom() { events.push(['bloom']); },
-    composer: { render() {
-      events.push(['composer', quality]);
-      // Simulate post-processing leaving a target and disabled clear settings behind.
-      renderer.target = offscreen;
-      renderer.autoClear = renderer.autoClearColor = renderer.autoClearDepth = false;
-    } },
-  };
-  const world = { renderer, scene, pipCam: camera, pipRect, W: 800, H: 600,
-    post: { render: () => post.PostProcessing.prototype.render.call(processing) } };
-  return { world, renderer, events };
+  const world = { renderer, pipCam: camera, pipRect, W: 800, H: 600,
+    post: { render: (pipCamera, rect) => events.push(['post', quality, pipCamera, rect]) } };
+  return { world, events, camera };
 }
 
 for (const quality of ['high', 'low']) {
-  test(`${quality} quality draws a cleared, scissored PiP to the screen after effects`, () => {
-    const { world, renderer, events } = renderFixture(quality);
+  test(`${quality} quality sends the coach PiP through the shared grading pipeline`, () => {
+    const pipRect = { x: 25, y: 30, w: 200, h: 150 };
+    const { world, events, camera } = renderFixture(quality, pipRect);
     World.prototype.render.call(world);
-    assert.deepEqual(events, [
-      ['scissorTest', false], ['viewport', 0, 0, 800, 600],
-      ...(quality === 'high' ? [['bloom']] : []), ['target', null], ['composer', quality],
-      ['projection', 200 / 150], ['target', null], ['scissorTest', true],
-      ['scissor', 25, 420, 200, 150], ['viewport', 25, 420, 200, 150],
-      ['clearDepth'], ['pip'], ['scissorTest', false], ['viewport', 0, 0, 800, 600],
-    ]);
-    assert.equal(renderer.autoClear, false);
-    assert.equal(renderer.autoClearColor, false);
-    assert.equal(renderer.autoClearDepth, false);
+    assert.deepEqual(events, [['scissorTest', false], ['viewport', 0, 0, 800, 600], ['post', quality, camera, pipRect]]);
   });
 }
 
-test('absent or too-small PiP does not render or clear over the main frame', () => {
-  for (const pipRect of [null, { x: 25, y: 30, w: 8, h: 150 }]) {
-    const { world, events } = renderFixture('low', pipRect);
-    World.prototype.render.call(world);
-    assert.deepEqual(events, [
-      ['scissorTest', false], ['viewport', 0, 0, 800, 600], ['target', null], ['composer', 'low'],
-    ]);
-  }
-});
+function pipRendererFixture() {
+  const events = [], target = { width: 1600, height: 1200, viewport: new THREE.Vector4(0, 0, 1600, 1200),
+    scissor: new THREE.Vector4(0, 0, 1600, 1200), scissorTest: false }, initialTarget = {}, background = new THREE.Color(0x123456);
+  const renderer = {
+    target: initialTarget, viewport: new THREE.Vector4(1, 2, 800, 600), scissor: new THREE.Vector4(3, 4, 700, 500), scissorTest: false,
+    clearColor: new THREE.Color(0xabcdef), clearAlpha: 0.75,
+    autoClear: false, autoClearColor: false, autoClearDepth: false, autoClearStencil: false,
+    getRenderTarget() { return this.target; },
+    getViewport(out) { return out.copy(this.viewport); },
+    getScissor(out) { return out.copy(this.scissor); },
+    getScissorTest() { return this.scissorTest; },
+    getClearColor(out) { return out.copy(this.clearColor); },
+    getClearAlpha() { return this.clearAlpha; },
+    setRenderTarget(value) {
+      this.target = value;
+      if (value === target) {
+        this.viewport.copy(value.viewport);
+        this.scissor.copy(value.scissor);
+        this.scissorTest = value.scissorTest;
+      }
+      events.push(['target', value]);
+    },
+    setViewport(...values) { this.viewport = values.length === 1 ? values[0].clone() : new THREE.Vector4(...values); events.push(['viewport', ...this.viewport.toArray()]); },
+    setScissor(...values) { this.scissor = values.length === 1 ? values[0].clone() : new THREE.Vector4(...values); events.push(['scissor', ...this.scissor.toArray()]); },
+    setScissorTest(value) { this.scissorTest = value; events.push(['scissorTest', value]); },
+    setClearColor(value, alpha) { this.clearColor.set(value); this.clearAlpha = alpha; events.push(['clearColor', this.clearColor.getHex(), alpha]); },
+    clear() {
+      if (this.target === target) {
+        assert.deepEqual(target.viewport.toArray(), [0, 0, 1600, 1200]);
+        assert.deepEqual(target.scissor.toArray(), [0, 0, 1600, 1200]);
+        assert.equal(target.scissorTest, false);
+      }
+      events.push(['clear', this.target, this.scissorTest]);
+    },
+    render(scene, camera) {
+      assert.equal(scene.background, null);
+      assert.equal(this.target, target);
+      assert.equal(this.scissorTest, true);
+      assert.deepEqual(target.scissor.toArray(), [50, 840, 400, 300]);
+      assert.deepEqual(target.viewport.toArray(), [50, 840, 400, 300]);
+      assert.equal(target.scissorTest, true);
+      assert.deepEqual(this.scissor.toArray(), [50, 840, 400, 300]);
+      assert.deepEqual(this.viewport.toArray(), [50, 840, 400, 300]);
+      assert.equal(this.autoClear && this.autoClearColor && this.autoClearDepth && this.autoClearStencil, true);
+      events.push(['render', scene, camera]);
+      if (this.failRender) throw new Error('render failed');
+    },
+  };
+  const scene = { background };
+  const processing = { renderer, pipTarget: target, scene, width: 800, height: 600 };
+  const camera = { aspect: 1.4, updateProjectionMatrix() { events.push(['projection', this.aspect]); } };
+  return { processing, renderer, scene, camera, target, initialTarget, background, events };
+}
 
-test('PiP renderer settings are restored if rendering throws', () => {
-  const { world, renderer, events } = renderFixture('low');
-  renderer.failRender = true;
-  assert.throws(() => World.prototype.render.call(world), /render failed/);
-  assert.equal(renderer.autoClear, false);
-  assert.equal(renderer.autoClearColor, false);
-  assert.equal(renderer.autoClearDepth, false);
-  assert.deepEqual(events.slice(-2), [['scissorTest', false], ['viewport', 0, 0, 800, 600]]);
+for (const quality of ['high', 'low']) {
+  test(`${quality} PiP renders the coach into a transparent graded overlay and restores renderer state`, () => {
+    const f = pipRendererFixture(), rect = { x: 25, y: 30, w: 200, h: 150 };
+    f.processing.quality = quality;
+    post.PostProcessing.prototype._renderPip.call(f.processing, f.camera, rect);
+    assert.ok(f.events.some(([name]) => name === 'render'), 'coach remains visible in the PiP target');
+    assert.ok(f.events.some(([name, value, alpha]) => name === 'clearColor' && value === 0 && alpha === 0));
+    assert.equal(f.renderer.target, f.initialTarget);
+    assert.deepEqual(f.target.viewport.toArray(), [0, 0, 1600, 1200]);
+    assert.deepEqual(f.target.scissor.toArray(), [0, 0, 1600, 1200]);
+    assert.equal(f.target.scissorTest, false);
+    assert.equal(f.renderer.scissorTest, false);
+    assert.deepEqual(f.renderer.viewport.toArray(), [1, 2, 800, 600]);
+    assert.deepEqual(f.renderer.scissor.toArray(), [3, 4, 700, 500]);
+    assert.equal(f.renderer.clearAlpha, 0.75);
+    assert.equal(f.camera.aspect, 1.4);
+    assert.equal(f.scene.background, f.background);
+  });
+}
+
+test('missing PiP clears stale overlay content without drawing and restores state after render errors', () => {
+  const absent = pipRendererFixture();
+  post.PostProcessing.prototype._renderPip.call(absent.processing, absent.camera, null);
+  assert.equal(absent.events.some(([name]) => name === 'render'), false);
+  assert.equal(absent.events.some(([name, target]) => name === 'clear' && target === absent.target), true);
+  assert.deepEqual(absent.target.viewport.toArray(), [0, 0, 1600, 1200]);
+  assert.deepEqual(absent.target.scissor.toArray(), [0, 0, 1600, 1200]);
+  assert.equal(absent.target.scissorTest, false);
+
+  const failed = pipRendererFixture();
+  failed.renderer.failRender = true;
+  assert.throws(() => post.PostProcessing.prototype._renderPip.call(failed.processing, failed.camera, { x: 25, y: 30, w: 200, h: 150 }), /render failed/);
+  assert.equal(failed.renderer.target, failed.initialTarget);
+  assert.deepEqual(failed.target.viewport.toArray(), [0, 0, 1600, 1200]);
+  assert.deepEqual(failed.target.scissor.toArray(), [0, 0, 1600, 1200]);
+  assert.equal(failed.target.scissorTest, false);
+  assert.equal(failed.renderer.scissorTest, false);
+  assert.equal(failed.camera.aspect, 1.4);
+  assert.equal(failed.scene.background, failed.background);
 });

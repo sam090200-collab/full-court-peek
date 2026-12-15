@@ -18,6 +18,12 @@ export const POSTPROCESSING_SETTINGS = Object.freeze({
   slowDurationMs: 3000,
 });
 
+export const COLOR_GRADE = Object.freeze({ saturation: 1.35, contrast: 1.12, brightness: 1.03 });
+
+export function gradeEnabledFromSearch(search) {
+  return new URLSearchParams(search).get('grade') !== '0';
+}
+
 export function qualityFromSearch(search) {
   return new URLSearchParams(search).get('q') === 'low' ? 'low' : 'high';
 }
@@ -127,6 +133,58 @@ const VignetteShader = {
       vec4 color = texture2D(tDiffuse, vUv);
       float corner = smoothstep(0.55, 1.35, length((vUv - 0.5) * 2.0));
       gl_FragColor = vec4(color.rgb * (1.0 - corner * ${POSTPROCESSING_SETTINGS.vignetteStrength.toFixed(2)}), color.a);
+    }
+  `,
+};
+
+const PipCompositeShader = {
+  uniforms: { tDiffuse: { value: null }, tPip: { value: null } },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform sampler2D tPip;
+    varying vec2 vUv;
+    void main() {
+      vec4 base = texture2D(tDiffuse, vUv);
+      vec4 pip = texture2D(tPip, vUv);
+      gl_FragColor = vec4(mix(base.rgb, pip.rgb, clamp(pip.a, 0.0, 1.0)), base.a);
+    }
+  `,
+};
+
+const ColorGradeShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    saturation: { value: COLOR_GRADE.saturation },
+    contrast: { value: COLOR_GRADE.contrast },
+    brightness: { value: COLOR_GRADE.brightness },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float saturation;
+    uniform float contrast;
+    uniform float brightness;
+    varying vec2 vUv;
+    void main() {
+      vec4 base = texture2D(tDiffuse, vUv);
+      float luminance = dot(base.rgb, vec3(0.2126, 0.7152, 0.0722));
+      vec3 color = mix(vec3(luminance), base.rgb, saturation);
+      color = (color - 0.5) * contrast + 0.5;
+      color = clamp(color * brightness, 0.0, 1.0);
+      gl_FragColor = vec4(color, base.a);
       #include <encodings_fragment>
     }
   `,
@@ -149,10 +207,11 @@ function renderTarget(samples = 0, depthBuffer = true, depthTextureSupported = f
 }
 
 export class PostProcessing {
-  constructor(renderer, scene, camera, quality = 'high') {
+  constructor(renderer, scene, camera, quality = 'high', gradeEnabled = gradeEnabledFromSearch(typeof location === 'undefined' ? '' : location.search)) {
     this.renderer = renderer;
     this.scene = scene;
     this.camera = camera;
+    this.gradeEnabled = gradeEnabled;
     const gl = renderer.getContext();
     const webgl2 = !!renderer.capabilities.isWebGL2;
     this.maxSamples = webgl2 ? gl.getParameter(gl.MAX_SAMPLES) : 0;
@@ -181,11 +240,20 @@ export class PostProcessing {
     this.composer.addPass(this.fxaaPass);
     this.outputPass = new ShaderPass(VignetteShader);
     this.composer.addPass(this.outputPass);
+    this.pipCompositePass = new ShaderPass(PipCompositeShader);
+    this.composer.addPass(this.pipCompositePass);
+    this.gradePass = new ShaderPass(ColorGradeShader);
+    this.gradePass.uniforms.saturation.value = this.gradeEnabled ? COLOR_GRADE.saturation : 1;
+    this.gradePass.uniforms.contrast.value = this.gradeEnabled ? COLOR_GRADE.contrast : 1;
+    this.gradePass.uniforms.brightness.value = this.gradeEnabled ? COLOR_GRADE.brightness : 1;
+    this.composer.addPass(this.gradePass);
 
     this.sourceComposer = new EffectComposer(this.renderer, renderTarget(0, true, this.depthTextureSupported, this.webgl2));
     this.sourceComposer.renderToScreen = false;
     this.sourceComposer.addPass(new RenderPass(this.scene, this.camera, null, new THREE.Color(0x000000), 0));
     this.sourceOriginal = renderTarget(0, false);
+    this.pipTarget = renderTarget(0, true, this.depthTextureSupported, this.webgl2);
+    this.pipCompositePass.uniforms.tPip.value = this.pipTarget.texture;
     this.copyPass = new ShaderPass(CopyShader);
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(1, 1), POSTPROCESSING_SETTINGS.bloomStrength,
       POSTPROCESSING_SETTINGS.bloomRadius, POSTPROCESSING_SETTINGS.bloomThreshold);
@@ -200,9 +268,9 @@ export class PostProcessing {
     for (const material of this.depthMaterials?.values() || []) material.dispose();
     this.bloomMaterials?.clear(); this.depthMaterials?.clear();
     if (this.composer) {
-      this.mergePass.dispose(); this.fxaaPass.dispose(); this.outputPass.dispose();
+      this.mergePass.dispose(); this.fxaaPass.dispose(); this.outputPass.dispose(); this.pipCompositePass.dispose(); this.gradePass.dispose();
       this.composer.dispose(); this.sourceComposer.dispose(); this.copyPass.dispose(); this.bloomPass.dispose();
-      this.sourceOriginal.dispose();
+      this.sourceOriginal.dispose(); this.pipTarget.dispose();
     }
   }
   _captureMaterial(material, isBloomSource) {
@@ -227,6 +295,7 @@ export class PostProcessing {
     this.composer.setSize(pixelWidth, pixelHeight);
     this.sourceComposer.setSize(pixelWidth, pixelHeight);
     this.sourceOriginal.setSize(pixelWidth, pixelHeight);
+    this.pipTarget.setSize(pixelWidth, pixelHeight);
     this.bloomPass.setSize(pixelWidth, pixelHeight);
     this.fxaaPass.uniforms.resolution.value.set(1 / pixelWidth, 1 / pixelHeight);
   }
@@ -255,9 +324,51 @@ export class PostProcessing {
     this.mergePass.uniforms.tBloomSource.value = this.sourceOriginal.texture;
     this.mergePass.uniforms.bloomStrength.value = 1;
   }
-  render() {
+  _renderPip(camera, rect) {
+    const r = this.renderer;
+    const target = r.getRenderTarget(), viewport = r.getViewport(new THREE.Vector4()), scissor = r.getScissor(new THREE.Vector4());
+    const scissorTest = r.getScissorTest(), clearColor = r.getClearColor(new THREE.Color()), clearAlpha = r.getClearAlpha();
+    const background = this.scene.background, aspect = camera?.aspect;
+    const autoClear = r.autoClear, autoClearColor = r.autoClearColor, autoClearDepth = r.autoClearDepth, autoClearStencil = r.autoClearStencil;
+    const pipTarget = this.pipTarget;
+    try {
+      pipTarget.viewport.set(0, 0, pipTarget.width, pipTarget.height);
+      pipTarget.scissor.set(0, 0, pipTarget.width, pipTarget.height);
+      pipTarget.scissorTest = false;
+      r.setRenderTarget(pipTarget);
+      r.setClearColor(0x000000, 0);
+      r.clear(true, true, true);
+      if (!camera || !rect || rect.w <= 8 || rect.h <= 8) return;
+      const scaleX = pipTarget.width / this.width, scaleY = pipTarget.height / this.height;
+      const x = Math.round(rect.x * scaleX), y = Math.round((this.height - rect.y - rect.h) * scaleY);
+      const width = Math.round(rect.w * scaleX), height = Math.round(rect.h * scaleY);
+      camera.aspect = rect.w / rect.h;
+      camera.updateProjectionMatrix();
+      this.scene.background = null;
+      pipTarget.scissor.set(x, y, width, height);
+      pipTarget.viewport.set(x, y, width, height);
+      pipTarget.scissorTest = true;
+      r.setRenderTarget(pipTarget);
+      r.autoClear = r.autoClearColor = r.autoClearDepth = r.autoClearStencil = true;
+      r.render(this.scene, camera);
+    } finally {
+      this.scene.background = background;
+      if (camera) { camera.aspect = aspect; camera.updateProjectionMatrix(); }
+      r.autoClear = autoClear; r.autoClearColor = autoClearColor; r.autoClearDepth = autoClearDepth; r.autoClearStencil = autoClearStencil;
+      pipTarget.viewport.set(0, 0, pipTarget.width, pipTarget.height);
+      pipTarget.scissor.set(0, 0, pipTarget.width, pipTarget.height);
+      pipTarget.scissorTest = false;
+      r.setRenderTarget(target);
+      r.setViewport(viewport);
+      r.setScissor(scissor);
+      r.setScissorTest(scissorTest);
+      r.setClearColor(clearColor, clearAlpha);
+    }
+  }
+  render(pipCamera, pipRect) {
     if (this.quality === 'high') this._renderBloom();
     else this.mergePass.uniforms.bloomStrength.value = 0;
+    this._renderPip(pipCamera, pipRect);
     this.renderer.setRenderTarget(null);
     this.composer.render();
   }

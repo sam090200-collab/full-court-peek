@@ -4,7 +4,7 @@ import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
 import * as SkeletonUtils from '../vendor/utils/SkeletonUtils.js';
 import { retarget } from './retarget.js';
 import { RoomEnvironment } from '../vendor/environments/RoomEnvironment.js';
-import { BLOOM_LAYER, PostProcessing } from './postprocessing.js';
+import { BLOOM_LAYER, gradeEnabledFromSearch, PostProcessing } from './postprocessing.js';
 import { createTrainingVest } from './vest.js';
 
 export const LANE_X = [-4.6, 0, 4.6];
@@ -12,6 +12,7 @@ export const HOOP = new THREE.Vector3(0, 3.0, -11.6);
 const BALL_R = 0.23, TAU = Math.PI * 2;
 const ease = (k) => (k < 0 ? 0 : k > 1 ? 1 : k * k * (3 - 2 * k));
 const loader = new GLTFLoader();
+const GRADE_ENABLED = gradeEnabledFromSearch(typeof location === 'undefined' ? '' : location.search);
 
 /** 載入一個角色模型，並把所有動作套上去。之後用 Actor 複製出多個。 */
 export async function loadProto(name) {
@@ -31,8 +32,8 @@ export async function loadProto(name) {
 /**
  * 角色材質：保留原本貼圖並加「輪廓光」（邊緣一圈亮光，讓角色從背景跳出來）。
  */
-function look(proto) {
-  if (proto.look) return proto.look;
+export function look(proto, gradeEnabled = GRADE_ENABLED) {
+  if (proto.look?.has(gradeEnabled)) return proto.look.get(gradeEnabled);
   const map = new Map();
   proto.scene.traverse((o) => {
     if (!o.isMesh) return;
@@ -40,17 +41,19 @@ function look(proto) {
       if (map.has(src)) continue;
       const m = src.clone();
       if (m.map) { m.map.anisotropy = 8; m.map.needsUpdate = true; }
-      if ('metalness' in m) { m.metalness = 0; m.roughness = 0.72; m.envMapIntensity = 0.35; }
+      if ('envMapIntensity' in m) m.envMapIntensity = 0.2;
+      if ('metalness' in m) { m.metalness = 0; m.roughness = 0.72; }
       m.onBeforeCompile = (sh) => {
         sh.uniforms.fcpRim = { value: new THREE.Color(0xcfe6ff) };
+        if (gradeEnabled) sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\nfloat fcpLuma=dot(diffuseColor.rgb,vec3(0.2126,0.7152,0.0722));diffuseColor.rgb=mix(vec3(fcpLuma),diffuseColor.rgb,1.6);');
         // 輪廓光：越接近側面（法線跟視線垂直）越亮
         sh.fragmentShader = ('uniform vec3 fcpRim;\n' + sh.fragmentShader).replace('#include <output_fragment>', 'float fr=1.-clamp(dot(normalize(normal),normalize(vViewPosition)),0.,1.);outgoingLight+=fcpRim*pow(fr,3.)*.42;\n#include <output_fragment>');
       };
-      m.customProgramCacheKey = () => 'fcp-char';
+      m.customProgramCacheKey = () => `fcp-char-${gradeEnabled ? 'grade' : 'plain'}`;
       map.set(src, m);
     }
   });
-  proto.look = map;
+  proto.look ||= new Map(); proto.look.set(gradeEnabled, map);
   return map;
 }
 
@@ -353,7 +356,7 @@ function courtTexture() {
 }
 
 const FAN_SKIN = ['#f7d7bf', '#efc4a2', '#e2ad86', '#f9e1cf', '#d79b74'], FAN_HAIR = ['#2b2730', '#5a3b2a', '#8a5a3b', '#d9b26a', '#c1cfd0', '#e98ea0', '#3b4a6b'];
-const FAN_TOP = ['#ff6a3d', '#19b5fe', '#faf8f3', '#ffd678', '#ec9a9a', '#9fd4c8', '#b9a3e3', '#19b5fe', '#ff6a3d'];
+const FAN_TOP = ['#ff5a1f', '#19b5fe', '#faf8f3', '#ffd678', '#ec9a9a', '#9fd4c8', '#b9a3e3', '#19b5fe', '#ff5a1f'];
 const FAN_VARIANTS = 12, FAN_CELL = 128, SIGN_CELL_W = 256, SIGN_CELL_H = 128;
 const SIGN_TEXT = ['GO HOME!', 'PEEK!', 'D-FENSE', '♥', 'SPLASH!', "LET'S GO", 'MVP', 'OPEN!', '★★★'];
 const CROWD_MAP_FRAGMENT = `#ifdef USE_MAP
@@ -371,7 +374,7 @@ function fanAtlas() {
   for (let i = 0; i < FAN_VARIANTS; i++) {
     const ox = i * FAN_CELL, top = FAN_TOP[Math.floor(R() * FAN_TOP.length)], skin = FAN_SKIN[Math.floor(R() * FAN_SKIN.length)], hair = FAN_HAIR[Math.floor(R() * FAN_HAIR.length)];
     const bun = R() < 0.35, bunSide = R() < 0.5 ? -1 : 1, blush = R() < 0.5;
-    teams.push(top === '#19b5fe' ? 0 : top === '#ff6a3d' ? 1 : 2);
+    teams.push(top === '#19b5fe' ? 0 : top === '#ff5a1f' ? 1 : 2);
     for (let pose = 0; pose < 2; pose++) {
       const oy = pose * FAN_CELL, hr = 22, headY = oy + 42, bodyY = oy + 83;
       x.save(); x.globalAlpha = 1;
@@ -408,7 +411,7 @@ function signAtlas() {
     x.save(); x.translate(ox + SIGN_CELL_W / 2, oy + SIGN_CELL_H / 2); x.rotate((R() - 0.5) * 0.08);
     x.fillStyle = PAPER; x.fillRect(-w / 2, -42, w, 84);
     sketchLine(x, [[-w / 2 - 4, -42], [w / 2 + 4, -42], [w / 2, 42], [-w / 2, 42], [-w / 2, -46]], R, 4.4, INK, 2);
-    x.fillStyle = i % 2 ? '#19b5fe' : '#e86a6a'; x.font = '900 40px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(SIGN_TEXT[i], 0, 3);
+    x.fillStyle = i % 2 ? '#19b5fe' : '#ff5a1f'; x.font = '900 40px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(SIGN_TEXT[i], 0, 3);
     x.restore();
   }
   x.globalCompositeOperation = 'source-atop';
@@ -526,11 +529,11 @@ export class World {
     const sc = this.scene = new THREE.Scene(); sc.background = new THREE.Color(0x2f3a52); sc.fog = new THREE.Fog(0x2f3a52, 30, 60);
     // 環境光：用一個虛擬的室內當反射來源，角色的明暗會比較柔和、有立體感
     const pm = new THREE.PMREMGenerator(r); sc.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; pm.dispose();
-    sc.add(new THREE.HemisphereLight(0xffffff, 0x54483c, 0.75));
-    const d = new THREE.DirectionalLight(0xfff2dd, 1.0); d.position.set(-5, 14, 4); d.target.position.set(0, 0, -6); sc.add(d, d.target);
+    sc.add(new THREE.HemisphereLight(0xffffff, 0x54483c, 0.3));
+    const d = new THREE.DirectionalLight(0xfff6ee, 1.9); d.position.set(-8, 12, 0); d.target.position.set(0, 0, -7); sc.add(d, d.target);
     d.castShadow = true; d.shadow.mapSize.set(2048, 2048); d.shadow.bias = -0.0004; d.shadow.normalBias = 0.03;
     Object.assign(d.shadow.camera, { left: -13, right: 13, top: 13, bottom: -13, near: 2, far: 40 }); d.shadow.camera.updateProjectionMatrix();
-    const back = new THREE.DirectionalLight(0x9fc4ff, 0.55); back.position.set(3, 7, -16); sc.add(back);   // 背光：從籃框那邊打過來，勾出角色輪廓
+    const back = new THREE.DirectionalLight(0x9fc4ff, 0.8); back.position.set(3, 7, -16); sc.add(back);   // 背光：從籃框那邊打過來，勾出角色輪廓
     this.cam = new THREE.PerspectiveCamera(42, 16 / 9, 0.1, 100);
     this.cam.layers.enable(BLOOM_LAYER);
     this.camBase = { pos: new THREE.Vector3(0.4, 6.4, 6.0), at: new THREE.Vector3(0.9, 1.3, -7.6), fov: 46 };
@@ -803,22 +806,6 @@ export class World {
   /** 主畫面，加上右上角的「對手教練特寫」子畫面（pipRect：{x, y, w, h}，y 從畫面上緣算） */
   render() {
     const r = this.renderer, p = this.pipRect;
-    r.setScissorTest(false); r.setViewport(0, 0, this.W, this.H); this.post.render();
-    if (p && p.w > 8) {
-      const y = this.H - p.y - p.h;
-      this.pipCam.aspect = p.w / p.h; this.pipCam.updateProjectionMatrix();
-      r.setRenderTarget(null);
-      r.setScissorTest(true); r.setScissor(p.x, y, p.w, p.h); r.setViewport(p.x, y, p.w, p.h);
-      const autoClear = r.autoClear, autoClearColor = r.autoClearColor, autoClearDepth = r.autoClearDepth;
-      try {
-        // The composer's fullscreen quad can leave depth on screen; clear only the PiP.
-        r.clearDepth();
-        r.autoClear = r.autoClearColor = r.autoClearDepth = true;
-        r.render(this.scene, this.pipCam);
-      } finally {
-        r.autoClear = autoClear; r.autoClearColor = autoClearColor; r.autoClearDepth = autoClearDepth;
-        r.setScissorTest(false); r.setViewport(0, 0, this.W, this.H);
-      }
-    }
+    r.setScissorTest(false); r.setViewport(0, 0, this.W, this.H); this.post.render(this.pipCam, p);
   }
 }

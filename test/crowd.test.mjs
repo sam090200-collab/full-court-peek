@@ -67,11 +67,11 @@ test('scoring burst cheers the color-matched team and defensive hooks create sma
   const cheerCalls = [];
   const world = {
     fx: { geometry: { attributes: { position: { count: 0, needsUpdate: false } } }, material: { color: { set() {} } } },
-    fxV: [], usColor: { getHex: () => 0x19b5fe }, themColor: { getHex: () => 0xff6a3d },
+    fxV: [], usColor: { getHex: () => 0x19b5fe }, themColor: { getHex: () => 0xff5a1f },
     crowdCheer: (...args) => cheerCalls.push(args),
   };
   World.prototype.burst.call(world, 0x19b5fe);
-  World.prototype.burst.call(world, 0xff6a3d);
+  World.prototype.burst.call(world, 0xff5a1f);
   assert.deepEqual(cheerCalls, [['us', 1], ['them', 1]]);
   assert.match(mainSource, /if \(!mine && pw\) world\.crowdCheer\('us', 0\.95\)/);
   assert.match(mainSource, /how === 'steal' \|\| how === 'block'\) world\.crowdCheer\(mine \? 'them' : 'us', 0\.32\)/);
@@ -85,6 +85,10 @@ test('fans and nine signs use instanced meshes and shader attributes over a stat
   assert.match(worldSource, /attribute float crowdPhase;attribute float crowdSpeed;attribute float crowdTeamId/);
   assert.match(worldSource, /crowdIdle \* 0\.014/);
   assert.match(worldSource, /crowdReaction \* 0\.18/);
+  assert.match(worldSource, /FAN_TOP = \['#ff5a1f', '#19b5fe'/);
+  assert.match(worldSource, /i % 2 \? '#19b5fe' : '#ff5a1f'/);
+  assert.match(mainSource, /themColor: 0xff5a1f/);
+  assert.match(worldSource, /marker\(usColor, 'HOME', true\)/);
   const staticTexture = worldSource.match(/function crowdTexture\(\) \{([\s\S]*?)\n\}/)[1];
   assert.doesNotMatch(staticTexture, /fillText|ellipse\(/, 'static wall texture contains stands but no painted fans or signs');
 });
