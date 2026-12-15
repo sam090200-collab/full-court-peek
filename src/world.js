@@ -61,7 +61,7 @@ export function look(proto, gradeEnabled = GRADE_ENABLED) {
 /** 描邊：用同一個骨架再畫一次模型，往法線方向撐開一點、只畫背面＝一圈深色線（呼應心宅標誌的素描線） */
 function outlineMat(thick) {
   const m = new THREE.MeshBasicMaterial({ color: 0x161b2e, side: THREE.BackSide });
-  m.onBeforeCompile = (sh) => { sh.uniforms.fcpOl = { value: thick }; sh.vertexShader = 'uniform float fcpOl;\n' + sh.vertexShader.replace('#include <project_vertex>', 'transformed+=normalize(objectNormal)*fcpOl;\n#include <project_vertex>'); };
+  m.onBeforeCompile = (sh) => { sh.uniforms.fcpOl = { value: thick }; sh.vertexShader = 'uniform float fcpOl;\n' + sh.vertexShader.replace('#include <project_vertex>', '{vec4 fcpMv=modelViewMatrix*vec4(transformed,1.0);float fcpK=clamp(-fcpMv.z/7.0,0.3,1.0);transformed+=normalize(objectNormal)*fcpOl*fcpK;}\n#include <project_vertex>'); };
   m.customProgramCacheKey = () => 'fcp-ol' + thick.toFixed(5);
   return m;
 }
@@ -89,7 +89,7 @@ export class Actor {
     model.traverse((o) => { if (o.isMesh) { o.material = Array.isArray(o.material) ? o.material.map((m) => map.get(m) || m) : map.get(o.material) || o.material; o.frustumCulled = false; o.castShadow = true; } });
     if (number != null) createTrainingVest(model, { color, number });
     const fit = new THREE.Group(); fit.scale.setScalar(s); fit.position.y = -proto.R.minY * s; fit.add(model);
-    // 描邊：粗細固定約 1.4 公分（換算成模型自己的單位）
+    // 描邊：基準粗細約 1.4 公分，近距離會依視線距離變細
     fit.updateMatrixWorld(true); const ws = new THREE.Vector3(), skinned = []; model.traverse((o) => { if (o.isSkinnedMesh) skinned.push(o); });
     for (const o of skinned) { o.getWorldScale(ws); const ol = new THREE.SkinnedMesh(o.geometry, outlineMat(0.014 / (ws.x || 1))); ol.frustumCulled = false; ol.position.copy(o.position); ol.quaternion.copy(o.quaternion); ol.scale.copy(o.scale); o.parent.add(ol); ol.bind(o.skeleton, o.bindMatrix); }
     // 手指：動作資料沒有手指，維持靜止姿勢會整隻手僵直張開 → 每格讓手指自然微彎
@@ -357,7 +357,7 @@ function courtTexture() {
 }
 
 const FAN_SKIN = ['#f7d7bf', '#d9a06a', '#8a5132', '#633b2a'], FAN_HAIR = ['#211d24', '#211d24', '#211d24', '#3b2b25', '#3b2b25', '#68432f', '#68432f', '#d9b26a', '#aab4be'];
-const FAN_TOP = ['#ff5a1f', '#19b5fe', '#f5c400', '#e63946', '#21c55d', '#a855f7', '#ff2e63', '#19b5fe', '#ff5a1f'];
+const FAN_TOP = ['#ff5a1f', '#2f7bff', '#f5c400', '#e63946', '#21c55d', '#a855f7', '#ff2e63', '#2f7bff', '#ff5a1f'];
 const SIGN_CELL_W = 256, SIGN_CELL_H = 128;
 const SIGN_TEXT = ['GO HOME!', 'PEEK!', 'D-FENSE', '♥', 'SPLASH!', "LET'S GO", 'MVP', 'OPEN!', '★★★'];
 /** 九款獨立的手繪加油牌，同樣放進一張透明圖集。 */
@@ -369,7 +369,7 @@ function signAtlas() {
     x.save(); x.translate(ox + SIGN_CELL_W / 2, oy + SIGN_CELL_H / 2); x.rotate((R() - 0.5) * 0.08);
     x.fillStyle = PAPER; x.fillRect(-w / 2, -42, w, 84);
     sketchLine(x, [[-w / 2 - 4, -42], [w / 2 + 4, -42], [w / 2, 42], [-w / 2, 42], [-w / 2, -46]], R, 4.4, INK, 2);
-    x.fillStyle = i % 2 ? '#19b5fe' : '#ff5a1f'; x.font = '900 40px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(SIGN_TEXT[i], 0, 3);
+    x.fillStyle = i % 2 ? '#2f7bff' : '#ff5a1f'; x.font = '900 40px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(SIGN_TEXT[i], 0, 3);
     x.restore();
   }
   x.globalCompositeOperation = 'source-atop';
@@ -402,7 +402,7 @@ function crowdTexture() {
       if (R() < 0.025) continue;
       const hy = y + (R() - 0.5) * 6, top = FAN_TOP[Math.floor(F() * FAN_TOP.length)], skin = FAN_SKIN[Math.floor(F() * FAN_SKIN.length)];
       const hair = F() < 0.18 ? null : FAN_HAIR[Math.floor(F() * FAN_HAIR.length)];
-      fans.push({ x: px, y: hy + 10.5 * sc, scale: sc, row, top, skin, hair, team: top === '#19b5fe' ? 0 : top === '#ff5a1f' ? 1 : 2,
+      fans.push({ x: px, y: hy + 10.5 * sc, scale: sc, row, top, skin, hair, team: top === '#2f7bff' ? 0 : top === '#ff5a1f' ? 1 : 2,
         low: row % 2 === 0, sign: -1, raised: F() < 0.18, phase: F() * TAU, speed: 0.65 + F() * 0.8 });
     }
   }

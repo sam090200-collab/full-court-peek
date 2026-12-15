@@ -30,11 +30,27 @@ function actor() {
       bone(side + '_' + finger + 'Distal', intermediate, 0, 0, 0.05);
     }
   }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1], 3));
+  geometry.setAttribute('skinIndex', new THREE.Uint16BufferAttribute([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 4));
+  geometry.setAttribute('skinWeight', new THREE.Float32BufferAttribute([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0], 4));
+  const mesh = new THREE.SkinnedMesh(geometry, new THREE.MeshBasicMaterial()); scene.add(mesh);
+  mesh.bind(new THREE.Skeleton(Object.values(bones)));
   const byKey = { Hips: bones.Hips, LeftArm: bones.LeftArm, LeftForeArm: bones.LeftForeArm, LeftHand: bones.LeftHand,
     RightArm: bones.RightArm, RightForeArm: bones.RightForeArm, RightHand: bones.RightHand };
   const proto = { scene, tints: new Map(), R: { bones: byKey, height: 1.75, minY: 0, restP: { Hips: new THREE.Vector3(0, 0.9, 0) }, clips: {} } };
   return new Actor(proto);
 }
+
+test('actor outline shader scales thickness by view distance', () => {
+  const character = actor(); let material = null;
+  character.root.traverse((o) => { if (o.isSkinnedMesh && o.material.side === THREE.BackSide) material = o.material; });
+  assert.ok(material, 'actor creates a back-side outline material for its skinned mesh');
+  const shader = { uniforms: {}, vertexShader: '#include <project_vertex>' };
+  material.onBeforeCompile(shader);
+  assert.match(shader.vertexShader, /vec4 fcpMv=modelViewMatrix\*vec4\(transformed,1\.0\);float fcpK=clamp\(-fcpMv\.z\/7\.0,0\.3,1\.0\);transformed\+=normalize\(objectNormal\)\*fcpOl\*fcpK;/);
+});
 
 test('procedural pass and catch poses extend toward chest-level targets; steals reach toward the live ball', () => {
   const passer = actor(), receiver = actor();

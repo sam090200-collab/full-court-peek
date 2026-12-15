@@ -13,6 +13,7 @@ const bundle = await esbuild.build({
 const { World, crowdMaterial, crowdInstances } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const worldSource = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
 const mainSource = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+const styleSource = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
 const r150MapChunk = THREE.ShaderChunk.map_fragment;
 
 function crowdState() {
@@ -67,10 +68,10 @@ test('scoring burst cheers the color-matched team and defensive hooks create sma
   const cheerCalls = [];
   const world = {
     fx: { geometry: { attributes: { position: { count: 0, needsUpdate: false } } }, material: { color: { set() {} } } },
-    fxV: [], usColor: { getHex: () => 0x19b5fe }, themColor: { getHex: () => 0xff5a1f },
+    fxV: [], usColor: { getHex: () => 0x2f7bff }, themColor: { getHex: () => 0xff5a1f },
     crowdCheer: (...args) => cheerCalls.push(args),
   };
-  World.prototype.burst.call(world, 0x19b5fe);
+  World.prototype.burst.call(world, 0x2f7bff);
   World.prototype.burst.call(world, 0xff5a1f);
   assert.deepEqual(cheerCalls, [['us', 1], ['them', 1]]);
   assert.match(mainSource, /if \(!mine && pw\) world\.crowdCheer\('us', 0\.95\)/);
@@ -82,7 +83,7 @@ test('3D crowd parts use shared instanced meshes over a static seeded stands tex
   assert.match(worldSource, /crowd\.parts = \[crowd\.body, crowd\.head, crowd\.hair, crowd\.arms, crowd\.face, crowd\.signs\]/);
   assert.match(worldSource, /R = rng\(7\), F = rng\(37\), fans = \[\], signs = \[\]/);
   assert.match(worldSource, /SIGN_TEXT = \['GO HOME!', 'PEEK!', 'D-FENSE', '♥', 'SPLASH!', "LET'S GO", 'MVP', 'OPEN!', '★★★'\]/);
-  assert.match(worldSource, /FAN_TOP = \['#ff5a1f', '#19b5fe', '#f5c400', '#e63946', '#21c55d', '#a855f7', '#ff2e63', '#19b5fe', '#ff5a1f'\]/);
+  assert.match(worldSource, /FAN_TOP = \['#ff5a1f', '#2f7bff', '#f5c400', '#e63946', '#21c55d', '#a855f7', '#ff2e63', '#2f7bff', '#ff5a1f'\]/);
   assert.match(worldSource, /FAN_SKIN = \['#f7d7bf', '#d9a06a', '#8a5132'/);
   assert.match(worldSource, /FAN_HAIR = \['#211d24', '#211d24', '#211d24', '#3b2b25', '#3b2b25', '#68432f'/);
   assert.match(worldSource, /x\.arc\(21, 26, 4\.4, 0, TAU\); x\.arc\(43, 26, 4\.4, 0, TAU\)/);
@@ -90,19 +91,22 @@ test('3D crowd parts use shared instanced meshes over a static seeded stands tex
   assert.match(worldSource, /if \(R\(\) < 0\.025\) continue/);
   assert.match(worldSource, /scale\.setScalar\(fanScale\)/);
   assert.match(worldSource, /new THREE\.PlaneGeometry\(1, 0\.5\)/);
-  assert.match(worldSource, /i % 2 \? '#19b5fe' : '#ff5a1f'/);
+  assert.match(worldSource, /i % 2 \? '#2f7bff' : '#ff5a1f'/);
+  assert.match(mainSource, /usColor: 0x2f7bff/);
+  assert.match(styleSource, /:root\{--us:#2f7bff;/);
   assert.match(mainSource, /themColor: 0xff5a1f/);
   assert.match(worldSource, /marker\(usColor, 'HOME', true\)/);
+  assert.match(worldSource, /ring: color/);
   const staticTexture = worldSource.match(/function crowdTexture\(\) \{([\s\S]*?)\n\}/)[1];
   assert.doesNotMatch(staticTexture, /fillText|ellipse\(/, 'static wall texture contains stands but no painted fans or signs');
 });
 
 function crowdAssets() {
   const fans = [
-    { x: 180, y: 170, scale: 0.72, row: 0, team: 0, top: '#19b5fe', skin: '#f7d7bf', hair: '#2b2730', low: true, sign: 0, raised: true, phase: 0, speed: 1 },
+    { x: 180, y: 170, scale: 0.72, row: 0, team: 0, top: '#2f7bff', skin: '#f7d7bf', hair: '#2b2730', low: true, sign: 0, raised: true, phase: 0, speed: 1 },
     { x: 520, y: 235, scale: 0.79, row: 1, team: 1, top: '#ff5a1f', skin: '#d9a06a', hair: '#3b2b25', low: true, sign: -1, phase: 1, speed: 1.2 },
     { x: 860, y: 300, scale: 0.86, row: 2, team: 2, top: '#ffd400', skin: '#8a5132', hair: null, low: false, sign: 1, raised: false, phase: 2, speed: 0.8 },
-    { x: 1200, y: 365, scale: 0.93, row: 3, team: 0, top: '#19b5fe', skin: '#f7d7bf', hair: '#d9b26a', low: false, sign: -1, phase: 3, speed: 1.1 },
+    { x: 1200, y: 365, scale: 0.93, row: 3, team: 0, top: '#2f7bff', skin: '#f7d7bf', hair: '#d9b26a', low: false, sign: -1, phase: 3, speed: 1.1 },
   ];
   return { fans, fanTexture: new THREE.Texture(), faceTexture: new THREE.Texture(), signTexture: new THREE.Texture(), width: 2048, height: 512 };
 }
@@ -136,7 +140,7 @@ test('crowd has one instanced mesh per part, preserves team colors, and prioriti
   assert.deepEqual([0, 1, 2].map((team) => Array.from(teamIds).filter((value) => value === team).length), [6, 3, 3]);
   const color = new THREE.Color();
   crowd.body.getColorAt(0, color);
-  assert.equal(color.getHex(), 0x19b5fe, 'blue-team tops use FAN_TOP blue');
+  assert.equal(color.getHex(), 0x2f7bff, 'blue-team tops use FAN_TOP blue');
   crowd.body.getColorAt(1, color);
   assert.equal(color.getHex(), 0xff5a1f, 'opponent tops use FAN_TOP orange');
   crowd.head.getColorAt(0, color);

@@ -178,7 +178,7 @@ test('vest triangle closure includes two-of-three faces and smooths their expose
   const context = { fillRect() {}, save() {}, restore() {}, translate() {}, scale() {}, strokeText() {}, fillText() {} };
   globalThis.document = { createElement: () => ({ getContext: () => context }) };
   try {
-    const vest = createTrainingVest(f.root, { color: 0x19b5fe, number: 4 });
+    const vest = createTrainingVest(f.root, { color: 0x2f7bff, number: 4 });
     assert.ok(vest.geometry.userData.vestSourceTriangles.includes(f.groups.partial / 3), 'two selected vertices close the triangle');
     assert.ok(vest.geometry.userData.vestTriangleCount >= 4, 'disconnected torso/strap pieces survive alongside the connected region');
     assert.ok(vest.geometry.userData.vestSmoothedBoundaryCount > 0, 'boundary vertices are Laplacian-smoothed');
@@ -222,7 +222,7 @@ test('generated vest is offset over the clothes and shares the source skeleton a
   try {
     f.root.scale.setScalar(1.7);
     f.root.updateMatrixWorld(true);
-    const vest = createTrainingVest(f.root, { color: 0x19b5fe, number: 4 });
+    const vest = createTrainingVest(f.root, { color: 0x2f7bff, number: 4 });
     assert.ok(vest, 'selected torso triangles produce a vest');
     assert.equal(vest.skeleton, f.mesh.skeleton);
     assert.equal(vest.geometry.getAttribute('skinIndex').count, vest.geometry.getAttribute('position').count);
@@ -284,7 +284,7 @@ test('all six real player GLBs produce a substantial vest sharing their skeleton
           }
         }
       }
-      const vest = createTrainingVest(gltf.scene, { color: 0x19b5fe, number: i });
+      const vest = createTrainingVest(gltf.scene, { color: 0x2f7bff, number: i });
       assert.ok(vest, `class ${i} produces a vest`);
       assert.equal(vest.skeleton, source.skeleton, `class ${i} vest shares its skeleton`);
       assert.ok(vest.geometry.userData.vestTriangleCount >= 100, `class ${i} vest has enough triangles (${vest.geometry.userData.vestTriangleCount})`);
