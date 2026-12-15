@@ -1,13 +1,83 @@
 // 所有聲音都是程式合成的（不用音檔）。第一次按鍵或點擊後才能出聲（瀏覽器規定）。
-let ac = null, master = null, noiseBuf = null;
-export let muted = false;
+let ac = null, master = null, noiseBuf = null, crowd = null;
+let musicLevel = null, musicDuck = null, musicTimer = null, selectedMusic = 'title';
+let musicStep = 0, nextMusicStep = 0;
+const musicVoices = [];
+export let muted = false, musicMuted = false;
+const TRACKS = {
+  title: { bpm: 74, melody: [null, 64, null, 67, null, 71, null, 67, null, 64, null, 67, 69, null, 67, null], bass: [40, null, null, null, 47, null, null, null, 43, null, null, null, 35, null, null, null], chord: [52, null, null, null, null, null, null, null, 55, null, null, null, null, null, null, null], kick: [0, 8], snare: [], hat: [2, 6, 10, 14] },
+  match: { bpm: 112, melody: [null, 67, 71, null, 74, null, 71, 67, null, 69, 72, null, 76, null, 72, 69], bass: [36, null, 36, null, 43, null, 43, null, 40, null, 40, null, 35, null, 35, null], chord: [48, null, null, null, 55, null, null, null, 52, null, null, null, 47, null, null, null], kick: [0, 6, 8, 14], snare: [4, 12], hat: [2, 6, 10, 14] },
+};
+
+function stopMusicVoices() {
+  if (!ac) return;
+  for (const voice of musicVoices.splice(0)) { try { voice.stop(ac.currentTime); } catch (_) { /* already stopped */ } }
+}
+function musicNote(type, midi, when, dur, vol) {
+  if (!ac || musicMuted) return;
+  const o = ac.createOscillator(), g = ac.createGain(), f = 440 * Math.pow(2, (midi - 69) / 12);
+  o.type = type; o.frequency.setValueAtTime(f, when);
+  g.gain.setValueAtTime(0.0001, when); g.gain.exponentialRampToValueAtTime(vol, when + Math.min(0.025, dur / 4)); g.gain.exponentialRampToValueAtTime(0.0001, when + dur);
+  o.connect(g); g.connect(musicLevel); o.start(when); o.stop(when + dur + 0.03); musicVoices.push(o);
+  o.onended = () => { const i = musicVoices.indexOf(o); if (i >= 0) musicVoices.splice(i, 1); };
+}
+function musicHat(when, vol) {
+  if (!ac || musicMuted || !noiseBuf) return;
+  const s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+  s.buffer = noiseBuf; f.type = 'highpass'; f.frequency.value = 6500;
+  g.gain.setValueAtTime(vol, when); g.gain.exponentialRampToValueAtTime(0.0001, when + 0.045);
+  s.connect(f); f.connect(g); g.connect(musicLevel); s.start(when); s.stop(when + 0.05); musicVoices.push(s);
+  s.onended = () => { const i = musicVoices.indexOf(s); if (i >= 0) musicVoices.splice(i, 1); };
+}
+function playJingle() {
+  const t = ac.currentTime + 0.04;
+  [76, 79, 83, 88].forEach((n, i) => musicNote('sine', n, t + i * 0.16, 0.42, 0.2));
+  musicNote('triangle', 64, t, 0.72, 0.09);
+}
+function scheduleMusic() {
+  const track = TRACKS[selectedMusic];
+  if (!ac || !track || !musicLevel) return;
+  const stepDur = 60 / track.bpm / 4, horizon = ac.currentTime + 0.14;
+  while (nextMusicStep < horizon) {
+    const step = musicStep, at = nextMusicStep;
+    if (track.melody[step] != null) musicNote('triangle', track.melody[step], at, stepDur * 1.7, selectedMusic === 'title' ? 0.095 : 0.12);
+    if (track.bass[step] != null) musicNote('sine', track.bass[step], at, stepDur * 3.5, 0.2);
+    if (track.chord[step] != null) for (const interval of [0, 4, 7]) musicNote('sine', track.chord[step] + interval, at, stepDur * 7.5, selectedMusic === 'title' ? 0.035 : 0.045);
+    if (track.kick.includes(step)) musicNote('sine', 36, at, 0.16, selectedMusic === 'title' ? 0.18 : 0.3);
+    if (track.snare.includes(step)) musicNote('triangle', 48, at, 0.1, 0.055);
+    if (track.hat.includes(step)) musicHat(at, selectedMusic === 'title' ? 0.025 : 0.04);
+    nextMusicStep += stepDur; musicStep = (musicStep + 1) % 16;
+  }
+}
+
 export function unlock() {
   if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
   const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
   ac = new AC(); master = ac.createGain(); master.gain.value = 0.5; master.connect(ac.destination);
+  musicLevel = ac.createGain(); musicDuck = ac.createGain(); musicLevel.gain.value = musicMuted ? 0 : 0.14; musicDuck.gain.value = 1;
+  musicLevel.connect(musicDuck); musicDuck.connect(ac.destination);
   noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  if (selectedMusic === 'result') playJingle();
+  else if (selectedMusic) { nextMusicStep = ac.currentTime + 0.04; musicStep = 0; scheduleMusic(); musicTimer = setInterval(scheduleMusic, 50); }
 }
 export function setMuted(m) { muted = m; if (master) master.gain.value = m ? 0 : 0.5; }
+export function getMusicTrack() { return selectedMusic; }
+export function setMusicTrack(track) {
+  if (track !== null && !TRACKS[track] && track !== 'result') throw new Error('Unknown music track: ' + track);
+  if (track === selectedMusic) return;
+  selectedMusic = track;
+  if (musicTimer) { clearInterval(musicTimer); musicTimer = null; }
+  stopMusicVoices(); musicStep = 0;
+  if (!ac) return;
+  const t = ac.currentTime;
+  musicLevel.gain.cancelScheduledValues(t); musicLevel.gain.setTargetAtTime(musicMuted || !track ? 0 : 0.14, t, 0.04);
+  if (track === 'result') playJingle();
+  else if (track) { nextMusicStep = t + 0.04; scheduleMusic(); musicTimer = setInterval(scheduleMusic, 50); }
+}
+export function setMusicMuted(m) {
+  musicMuted = !!m;
+  if (musicLevel && ac) { musicLevel.gain.cancelScheduledValues(ac.currentTime); musicLevel.gain.setTargetAtTime(musicMuted || !selectedMusic ? 0 : 0.14, ac.currentTime, 0.025); }
+}
 function tone(type, f0, f1, dur, vol, when = 0) {
   if (!ac || muted) return; const t = ac.currentTime + when, o = ac.createOscillator(), g = ac.createGain();
   o.type = type; o.frequency.setValueAtTime(f0, t); if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
@@ -21,13 +91,18 @@ function noise(freq, q, dur, vol, when = 0, type = 'bandpass', f1 = 0) {
   s.connect(f); f.connect(g); g.connect(master); s.start(t); s.stop(t + dur + 0.02);
 }
 // 觀眾的底噪：一直很小聲，得分時會衝高一下
-let crowd = null;
 export function ambience(on) {
   if (!ac) return;
   if (!crowd) { const src = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain(); src.buffer = noiseBuf; src.loop = true; f.type = 'bandpass'; f.frequency.value = 850; f.Q.value = 0.35; g.gain.value = 0; src.connect(f); f.connect(g); g.connect(master); src.start(); crowd = g; }
   crowd.gain.cancelScheduledValues(ac.currentTime); crowd.gain.setTargetAtTime(on ? 0.07 : 0, ac.currentTime, 0.4);
+  if (!on && musicDuck) { musicDuck.gain.cancelScheduledValues(ac.currentTime); musicDuck.gain.setTargetAtTime(1, ac.currentTime, 0.25); }
 }
-export function swell(v = 0.3) { if (!crowd) return; const t = ac.currentTime; crowd.gain.cancelScheduledValues(t); crowd.gain.setTargetAtTime(v, t, 0.08); crowd.gain.setTargetAtTime(0.07, t + 0.7, 0.6); }
+export function swell(v = 0.3) {
+  if (!ac) return;
+  const t = ac.currentTime;
+  if (crowd) { crowd.gain.cancelScheduledValues(t); crowd.gain.setTargetAtTime(v, t, 0.08); crowd.gain.setTargetAtTime(0.07, t + 0.7, 0.6); }
+  if (musicDuck) { musicDuck.gain.cancelScheduledValues(t); musicDuck.gain.setTargetAtTime(0.42, t, 0.08); musicDuck.gain.setTargetAtTime(1, t + 0.7, 0.55); }
+}
 export const sfx = {
   bounce() { tone('sine', 150, 60, 0.11, 0.5); noise(900, 1, 0.04, 0.08); },
   pass() { noise(1800, 0.8, 0.14, 0.12, 0, 'bandpass', 600); },

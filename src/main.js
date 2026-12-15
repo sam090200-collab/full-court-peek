@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { World, loadProto } from './world.js';
 import { Coach, UserCoach } from './coach.js';
 import * as ui from './ui.js';
-import { sfx, unlock, setMuted, ambience, swell } from './audio.js';
+import { sfx, unlock, setMuted, setMusicTrack, setMusicMuted, musicMuted, ambience, swell } from './audio.js';
 
 window.__fcpBooted = true;   // index.html 用這個判斷程式有沒有跑起來
 const Q = new URLSearchParams(location.search);
@@ -51,7 +51,7 @@ function newGame(demo) {
   ui.setScore(0, 0); ui.setTechs(0); ui.setClock(CFG.secs);
   world.formation(play(0).type === 'off' ? 'us' : 'them', 0); coach.reset();
   ui.setCall(play(0).type, 'call', false);
-  setMuted(!!demo); ambience(!demo);
+  setMuted(!!demo); setMusicTrack(demo ? null : 'match'); ambience(!demo);
   if (!demo) { ui.pop('TIP-OFF!', 'peek · call · score'); sfx.start(); }
 }
 function play(r) { if (G.plays[r]) return G.plays[r]; const type = r % 2 ? 'def' : 'off'; return (G.plays[r] = { type, lane: draw(dist(type)) }); }
@@ -125,7 +125,7 @@ function report() {
 }
 function end() {
   if (G.demo) return toAttract();
-  G.mode = 'over'; G.hold = false; idleT = 0; saved = null; sfx.buzzer(); ambience(false);
+  G.mode = 'over'; G.hold = false; idleT = 0; saved = null; sfx.buzzer(); ambience(false); setMusicTrack('result');
   ui.el.hud.hidden = true; ui.el.over.hidden = false; ui.el.entry.hidden = false; ui.el.again.hidden = true;
   const m = G.us - G.them;
   ui.el.ovT.textContent = G.ejected ? 'EJECTED!' : m > 0 ? 'YOU WIN!' : m < 0 ? TH.them + ' WIN' : 'TIE GAME';
@@ -142,7 +142,7 @@ function saveName() {
   ui.el.entry.hidden = true; ui.el.again.hidden = false; idleT = 0; sfx.reveal();
 }
 function toAttract() {
-  G.mode = 'attract'; G.demo = false; idleT = 0; setMuted(false); ambience(false);
+  G.mode = 'attract'; G.demo = false; idleT = 0; setMuted(false); setMusicTrack('title'); ambience(false);
   ui.el.over.hidden = true; ui.el.hud.hidden = true; ui.el.attract.hidden = false;
   ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 5);
 }
@@ -225,6 +225,7 @@ function anyKeyStart() {
   if (G.mode === 'attract' || (G.mode === 'play' && G.demo) || (G.mode === 'over' && saved)) { newGame(false); return true; }
   return false;
 }
+function toggleMusic() { setMusicMuted(!musicMuted); ui.setMusicMuted(musicMuted); }
 function setHold(on) { if (G.mode === 'play' && !G.demo) G.hold = on; }
 addEventListener('keydown', (e) => {
   if (e.repeat) { if (e.code === 'Space') e.preventDefault(); return; }
@@ -239,6 +240,7 @@ addEventListener('keydown', (e) => {
     else if (e.key === 'Enter') saveName();
     drawName(); e.preventDefault(); return;
   }
+  if (e.code === 'KeyM') { toggleMusic(); return; }
   if (G.mode === 'play' && G.demo) { e.preventDefault(); anyKeyStart(); return; }
   if (e.code === 'Space' || e.key === 'Enter') { e.preventDefault(); if (!anyKeyStart() && e.code === 'Space') setHold(true); return; }
   if (e.code === 'Digit4' || e.code === 'Numpad4' || e.code === 'ArrowDown' || e.code === 'KeyS') { e.preventDefault(); togglePower(); return; }
@@ -255,12 +257,14 @@ for (const t of [ui.el.peek, document.getElementById('gl')]) {
 }
 ui.el.start.addEventListener('click', anyKeyStart);
 ui.el.again.addEventListener('click', anyKeyStart);
+ui.el.music.addEventListener('click', () => { unlock(); toggleMusic(); });
 ui.el.name.forEach((b, i) => b.addEventListener('click', () => { if (saved) return; G.ni = i; const c = G.name[i].charCodeAt(0) - 65; G.name[i] = String.fromCharCode(65 + ((c < 0 || c > 25 ? 0 : c) + 1) % 26); drawName(); }));
 addEventListener('contextmenu', (e) => e.preventDefault());
 
 // ---------- 開機 ----------
 async function boot() {
   document.documentElement.style.setProperty('--us', hex(TH.usColor)); document.documentElement.style.setProperty('--them', hex(TH.themColor));
+  ui.setMusicMuted(musicMuted);
   ui.el.nmUs.textContent = TH.us; ui.el.nmThem.textContent = TH.them;
   if (Q.has('board')) {   // 第二個螢幕：只顯示排行榜，同一台電腦有人破紀錄就自動更新
     document.body.classList.add('board'); ui.el.loading.hidden = true;
