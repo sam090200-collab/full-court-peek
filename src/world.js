@@ -4,6 +4,7 @@ import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
 import * as SkeletonUtils from '../vendor/utils/SkeletonUtils.js';
 import { retarget } from './retarget.js';
 import { RoomEnvironment } from '../vendor/environments/RoomEnvironment.js';
+import { BLOOM_LAYER, PostProcessing } from './postprocessing.js';
 
 export const LANE_X = [-4.6, 0, 4.6];
 export const HOOP = new THREE.Vector3(0, 3.0, -11.6);
@@ -419,9 +420,9 @@ function crowdTexture() {
 }
 
 export class World {
-  constructor(canvas) {
+  constructor(canvas, quality = 'high') {
     const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    r.outputEncoding = THREE.sRGBEncoding; r.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    r.outputEncoding = THREE.sRGBEncoding; r.toneMapping = THREE.NoToneMapping; r.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
     r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
     const sc = this.scene = new THREE.Scene(); sc.background = new THREE.Color(0x2f3a52); sc.fog = new THREE.Fog(0x2f3a52, 30, 60);
     // 環境光：用一個虛擬的室內當反射來源，角色的明暗會比較柔和、有立體感
@@ -432,6 +433,7 @@ export class World {
     Object.assign(d.shadow.camera, { left: -13, right: 13, top: 13, bottom: -13, near: 2, far: 40 }); d.shadow.camera.updateProjectionMatrix();
     const back = new THREE.DirectionalLight(0x9fc4ff, 0.55); back.position.set(3, 7, -16); sc.add(back);   // 背光：從籃框那邊打過來，勾出角色輪廓
     this.cam = new THREE.PerspectiveCamera(42, 16 / 9, 0.1, 100);
+    this.cam.layers.enable(BLOOM_LAYER);
     this.camBase = { pos: new THREE.Vector3(0.4, 6.4, 6.0), at: new THREE.Vector3(0.9, 1.3, -7.6), fov: 46 };
     this.camPeek = { pos: new THREE.Vector3(5.9, 3.1, -3.6), at: new THREE.Vector3(7.9, 1.15, -7.0), fov: 36 };
     this.peekK = 0; this.shake = 0; this._at = new THREE.Vector3();
@@ -443,6 +445,7 @@ export class World {
     this.ball = new Ball(sc);
     this.us = []; this.them = []; this.actors = []; this.events = []; this.playT = 0; this.playing = false;
     this._v = new THREE.Vector3();
+    this.post = new PostProcessing(r, sc, this.cam, quality);
   }
   buildCourt() {
     const sc = this.scene;
@@ -469,7 +472,7 @@ export class World {
     this.setBoards(['FULL-COURT PEEK'], '#ffffff', '#0b1020');
     // 進球時籃框噴出的彩帶
     const N = 60, fg = new THREE.BufferGeometry(); fg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
-    this.fx = new THREE.Points(fg, new THREE.PointsMaterial({ size: 0.16, color: 0xffffff, transparent: true, opacity: 0, depthWrite: false })); this.fx.frustumCulled = false;
+    this.fx = new THREE.Points(fg, new THREE.PointsMaterial({ size: 0.16, color: 0xffffff, transparent: true, opacity: 0, depthWrite: false })); this.fx.frustumCulled = false; this.fx.layers.enable(BLOOM_LAYER);
     this.fxV = new Float32Array(N * 3); this.fxLife = 0; sc.add(this.fx);
     // 對手板凳
     const bench = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.45, 5), white); bench.position.set(10.0, 0.22, -7.0); sc.add(bench);
@@ -508,9 +511,11 @@ export class World {
   }
   resize(w, h) {
     this.renderer.setSize(w, h, false); this.cam.aspect = w / h; this.W = w; this.H = h;
+    this.post.resize(w, h);
     this.camZoom = Math.max(1, 1.7 / (w / h));   // 比較窄的螢幕把鏡頭拉遠
     this.cam.updateProjectionMatrix();
   }
+  setQuality(quality) { this.post.setQuality(quality); }
   spots(offense) {
     const off = [[-5.4, -7.2], [0, -4.6], [5.4, -7.2]], def = [[-4.3, -8.6], [0, -6.5], [4.3, -8.6]];
     return offense ? off : def;
@@ -670,7 +675,7 @@ export class World {
   /** 主畫面，加上右上角的「對手教練特寫」子畫面（pipRect：{x, y, w, h}，y 從畫面上緣算） */
   render() {
     const r = this.renderer, p = this.pipRect;
-    r.setScissorTest(false); r.setViewport(0, 0, this.W, this.H); r.render(this.scene, this.cam);
+    r.setScissorTest(false); r.setViewport(0, 0, this.W, this.H); this.post.render();
     if (p && p.w > 8) {
       const y = this.H - p.y - p.h;
       this.pipCam.aspect = p.w / p.h; this.pipCam.updateProjectionMatrix();

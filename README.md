@@ -21,6 +21,7 @@ It also works from any static web server (for example `run.bat`, which starts `t
 - **Second screen leaderboard:** open `index.html?board` in another window on the same PC. It updates by itself whenever a score is saved (scores live in the browser's local storage).
 - **Between players:** nothing to do. After a game the result screen saves the name, returns to the title after a few seconds, and plays a self-running demo until someone presses a key.
 - **Game length:** `?secs=120` … `?secs=180` (default 150).
+- **Rendering quality:** `?q=high` is the default (4x multisampling when supported, otherwise FXAA, with subtle selective bloom); use `?q=low` to skip bloom and use FXAA. A match automatically switches to low after its average frame rate stays below 40 fps for 3 seconds.
 
 ## The skill it trains
 "Peeking" is a core FPS skill: take information for a split second, and get out before you are punished for it.

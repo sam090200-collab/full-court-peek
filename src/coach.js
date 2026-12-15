@@ -3,6 +3,7 @@
 // 讓人一眼看懂的訊號：地上的視線範圍（紅＝在看、綠＝背對）、右手拿的戰術板會發綠光、頭上的眼睛／驚嘆號。
 import * as THREE from 'three';
 import { Actor, aimBone } from './world.js';
+import { BLOOM_LAYER } from './postprocessing.js';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
 export const POS = new THREE.Vector3(7.9, 0, -7.0);
@@ -38,6 +39,7 @@ export class Coach {
     const brown = new THREE.MeshLambertMaterial({ color: 0x8a5a2b }), edge = new THREE.MeshLambertMaterial({ color: 0x5c3b1c });
     const board = this.board = new THREE.Mesh(new THREE.BoxGeometry(0.62, BOARD_H, 0.035), [edge, edge, edge, edge, new THREE.MeshBasicMaterial({ map: paper }), brown]);
     this.glow = new THREE.Mesh(new THREE.PlaneGeometry(0.84, 1.02), new THREE.MeshBasicMaterial({ color: 0x39d98a, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }));
+    this.glow.layers.enable(BLOOM_LAYER);
     board.add(this.glow); a.root.add(board);
     this.bk = 0; this.qa = new THREE.Quaternion(); this.qb = new THREE.Quaternion();
     const m = new THREE.Matrix4();

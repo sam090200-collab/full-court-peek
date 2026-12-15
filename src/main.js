@@ -6,9 +6,11 @@ import { World, loadProto } from './world.js';
 import { Coach, UserCoach } from './coach.js';
 import * as ui from './ui.js';
 import { sfx, unlock, setMuted, setMusicTrack, setMusicMuted, musicMuted, ambience, swell } from './audio.js';
+import { qualityFromSearch, SustainedLowFpsMonitor } from './postprocessing.js';
 
 window.__fcpBooted = true;   // index.html 用這個判斷程式有沒有跑起來
 const Q = new URLSearchParams(location.search);
+const QUALITY = qualityFromSearch(location.search);
 // 外觀：比賽版的場邊看板把主辦方當「贊助商」用文字列出來（不放標誌）；網址加 ?plain 就完全不帶品牌（之後放進心宅用）
 const PLAIN = Q.has('plain');
 const TH = { us: 'HOME', them: 'RIVALS', usColor: 0x19b5fe, themColor: 0xff6a3d, boardFg: '#ffffff', boardBg: '#0a2540',
@@ -41,6 +43,7 @@ const hex = (n) => '#' + n.toString(16).padStart(6, '0');
 
 const G = { mode: 'load' };
 let world = null, coach = null, me = null, peekK = 0, lastT = 0, saved = null, idleT = 0;
+const lowFpsMonitor = new SustainedLowFpsMonitor();
 
 // ---------- 一局的狀態 ----------
 function newGame(demo) {
@@ -214,6 +217,7 @@ function paint() {
   world.render();
 }
 function frame(now) {
+  if (lowFpsMonitor.update(now, G.mode === 'play' && !G.demo, document.visibilityState === 'visible')) world.setQuality('low');
   const dt = Math.min(0.05, (now - lastT) / 1000 || 0.016); lastT = now;
   tick(dt); paint(); requestAnimationFrame(frame);
 }
@@ -271,7 +275,7 @@ async function boot() {
     const draw = () => ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 10); draw(); addEventListener('storage', draw); setInterval(draw, 3000); return;
   }
   ui.el.start.disabled = true; ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 5);
-  world = new World(document.getElementById('gl'));
+  world = new World(document.getElementById('gl'), QUALITY);
   const fit = () => world.resize(innerWidth, innerHeight); fit(); addEventListener('resize', fit);
   world.usColor = new THREE.Color(TH.usColor); world.themColor = new THREE.Color(TH.themColor);
   world.setBoards(TH.boards, TH.boardFg, TH.boardBg);
