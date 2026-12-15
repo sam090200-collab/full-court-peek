@@ -6,6 +6,7 @@ import { retarget } from './retarget.js';
 import { RoomEnvironment } from '../vendor/environments/RoomEnvironment.js';
 import { BLOOM_LAYER, gradeEnabledFromSearch, PostProcessing } from './postprocessing.js';
 import { createTrainingVest } from './vest.js';
+import { automaticPassLane, openWindow, PASS_DEADLINE, passIsOpen } from './offense.js';
 
 export const LANE_X = [-4.6, 0, 4.6];
 export const HOOP = new THREE.Vector3(0, 3.0, -11.6);
@@ -552,7 +553,7 @@ export class World {
     this.crowdCheerLife = 0; this.crowdCheerDuration = 1.5; this.crowdQuality = quality;
     this.buildCourt();
     this.ball = new Ball(sc);
-    this.us = []; this.them = []; this.actors = []; this.events = []; this.playT = 0; this.playing = false;
+    this.us = []; this.them = []; this.actors = []; this.events = []; this.playT = 0; this.playing = false; this.offensePlay = null; this.openLane = -1;
     this._v = new THREE.Vector3();
     this.post = new PostProcessing(r, sc, this.cam, quality);
   }
@@ -624,7 +625,19 @@ export class World {
       const t = new THREE.CanvasTexture(cv); t.encoding = THREE.sRGBEncoding;
       const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true })); sp.renderOrder = 9; return sp;
     };
-    for (const a of this.us) { const m = marker(usColor, 'HOME', true); m.position.y = a.height + 0.55; m.scale.setScalar(0.7); a.root.add(m); }
+    const openCv = document.createElement('canvas'); openCv.width = 256; openCv.height = 96;
+    const openCtx = openCv.getContext('2d');
+    openCtx.fillStyle = '#39d98a'; openCtx.strokeStyle = INK; openCtx.lineWidth = 7;
+    openCtx.beginPath(); openCtx.roundRect(8, 8, 240, 80, 20); openCtx.fill(); openCtx.stroke();
+    openCtx.fillStyle = '#03200f'; openCtx.font = '900 54px system-ui,sans-serif'; openCtx.textAlign = 'center'; openCtx.textBaseline = 'middle'; openCtx.fillText('OPEN!', 128, 49);
+    const openTexture = new THREE.CanvasTexture(openCv); openTexture.encoding = THREE.sRGBEncoding;
+    for (const a of this.us) {
+      const m = marker(usColor, 'HOME', true); m.position.y = a.height + 0.55; m.scale.setScalar(0.7); a.root.add(m);
+      a.openMark = new THREE.Sprite(new THREE.SpriteMaterial({ map: openTexture, depthTest: false, transparent: true }));
+      a.openMark.renderOrder = 10; a.openMark.position.y = a.height + 1.45; a.openMark.scale.set(1.35, 0.52, 1); a.openMark.visible = false; a.root.add(a.openMark);
+      a.openRing = new THREE.Mesh(new THREE.RingGeometry(0.58, 0.78, 48), new THREE.MeshBasicMaterial({ color: 0x39d98a, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false }));
+      a.openRing.rotation.x = -Math.PI / 2; a.openRing.position.y = 0.045; a.openRing.renderOrder = 3; a.openRing.visible = false; a.root.add(a.openRing);
+    }
     for (const a of this.them) { const m = marker(themColor, '', false); m.position.y = a.height + 0.4; m.scale.setScalar(0.42); a.root.add(m); }
     this.formation('us', 0);
     this.ball.hold(this.us[1], true);
@@ -659,7 +672,7 @@ export class World {
   /** 讓兩隊跑到開球位置。off：'us' 或 'them' 進攻；dur：幾秒內到位 */
   formation(off, dur) {
     const O = off === 'us' ? this.us : this.them, D = off === 'us' ? this.them : this.us, so = this.spots(true), sd = this.spots(false);
-    this.events.length = 0; this.playing = false; this.camMode = 'wide'; this.slow = 0;
+    this.events.length = 0; this.playing = false; this.offensePlay = null; this.setOpenLane(-1); this.camMode = 'wide'; this.slow = 0;
     for (let i = 0; i < 3; i++) {
       const o = O[i], g = D[i];
       o.clearPassPose(); g.clearPassPose();
@@ -672,19 +685,126 @@ export class World {
     if (dur > 0 && this.ball.owner !== h) this.ball.fly(() => h.handPos(this._v), Math.min(0.7, dur), 1.2, () => this.ball.hold(h, true)); else this.ball.hold(h, true);
   }
   at(t, fn) { this.events.push({ t, fn }); this.events.sort((a, b) => a.t - b.t); }
+  setOpenLane(lane) {
+    this.openLane = lane;
+    this.us.forEach((a, i) => {
+      const active = i === lane;
+      if (a.openMark) a.openMark.visible = active;
+      if (a.openRing) { a.openRing.visible = active; a.openRing.scale.setScalar(1); a.openRing.material.opacity = 0.8; }
+    });
+  }
+  laneAtScreen(clientX, clientY) {
+    if (!this.us.length) return -1;
+    const rect = this.renderer.domElement.getBoundingClientRect(), point = new THREE.Vector3(), max = Math.max(54, rect.width * 0.055);
+    let lane = -1, nearest = max;
+    this.cam.updateMatrixWorld(true);
+    this.us.forEach((a, i) => {
+      a.root.getWorldPosition(point); point.y += a.height * 0.55; point.project(this.cam);
+      const x = rect.left + (point.x + 1) * rect.width / 2, y = rect.top + (1 - point.y) * rect.height / 2, d = Math.hypot(clientX - x, clientY - y);
+      if (point.z >= -1 && point.z <= 1 && d < nearest) { nearest = d; lane = i; }
+    });
+    return lane;
+  }
+  runOffense(plannedLane, openLane, on, three = false) {
+    this.events.length = 0; this.playT = 0; this.playing = true; this.offensePlay = null; this.setOpenLane(-1); this.camMode = 'follow'; this.slow = 0;
+    for (const p of this.actors) p.clearPassPose();
+    const window = openWindow(plannedLane, openLane);
+    this.openStart = window.start; this.openEnd = window.end;
+    const state = this.offensePlay = { plannedLane, openLane, window, on, three, stage: 'pass', passRequested: false };
+    const receiver = this.us[openLane], defender = this.them[openLane], ax = LANE_X[openLane];
+    this.us.forEach((a, i) => {
+      a.idle = i === 1 ? 'dribble' : 'ready'; a.faceTo(HOOP);
+      if (i !== 1) a.play('ready');
+    });
+    this.them.forEach((a, i) => { a.idle = 'ready'; a.faceTo(this.us[i].pos); });
+    this.ball.hold(this.us[1], true);
+    this.at(0.2, () => {
+      this.us.forEach((a, i) => { if (i !== 1 && i !== plannedLane) a.moveTo(i === 1 ? -2.4 : LANE_X[i] * 1.2, i === 1 ? -5.6 : -9.0, 1.1, { face: HOOP }); });
+      this.them.forEach((a, i) => { if (i !== openLane) a.slideTo(this.us[i].pos.x * 0.9, this.us[i].pos.z - 0.4, 0.75, this.us[i].pos); });
+    });
+    if (plannedLane === openLane && plannedLane !== 1) this.at(0.32, () => receiver.moveTo(ax * 0.88, -8.7, 0.55, { face: HOOP }));
+    this.at(window.start, () => {
+      if (!state.passRequested) {
+        this.setOpenLane(openLane);
+        if (plannedLane !== openLane && openLane !== 1) receiver.moveTo(ax * 0.88, -8.7, 0.5, { face: HOOP });
+        defender.slideTo(ax * 1.45, -7.5, 0.48, receiver.pos);
+        on('open', openLane);
+      }
+    });
+    this.at(window.end, () => { this.setOpenLane(-1); if (!state.passRequested) on('closed', openLane); });
+    this.at(PASS_DEADLINE, () => { if (!state.passRequested) this.passOffense(automaticPassLane(plannedLane), PASS_DEADLINE); });
+  }
+  passOffense(lane, passTime = this.playT) {
+    const state = this.offensePlay;
+    if (!state || state.passRequested || state.stage !== 'pass' || lane < 0 || lane > 2) return false;
+    state.passRequested = true; state.stage = 'travel'; this.setOpenLane(-1);
+    const { on, three, openLane, window } = state, valid = passIsOpen(lane, openLane, passTime, window);
+    on('pass', lane);
+    if (!valid) {
+      this.runPlay('us', lane, false, (ev, how) => { this.offensePlay = null; this.setOpenLane(-1); on(ev, how); }, three, 'block');
+      return true;
+    }
+    const from = this.us[1], to = this.us[lane], ball = this.ball, v = this._v, start = this.playT;
+    const caught = () => {
+      if (this.offensePlay !== state) return;
+      to.setPassExtension(0.38); ball.hold(to, false); state.stage = 'shoot'; on('catch', lane);
+      this.at(this.playT + 0.16, () => to.clearPassPose());
+    };
+    if (lane === 1) {
+      this.at(start + 0.12, caught);
+      return true;
+    }
+    this.at(start + 0.02, () => {
+      from.faceTo(to.pos); to.faceTo(from.pos); from.setPassPose(to, 'pass'); to.setPassPose(from, 'receive', 1); ball.gather(from, 0.06);
+      this.at(this.playT + 0.055, () => from.setPassExtension(1));
+      this.at(this.playT + 0.14, () => {
+        from.setPassExtension(1); from.applyPassPose(); ball.pos.copy(from.passBallPos(v));
+        ball.fly(() => to.passPose ? to.passBallPos(v) : to.handPos(v), 0.38, 0.55, caught);
+      });
+      this.at(this.playT + 0.26, () => from.clearPassPose());
+    });
+    return true;
+  }
+  shootOffense(lane, made, on, three = false) {
+    const state = this.offensePlay;
+    if (!state || state.stage !== 'shoot') return false;
+    state.stage = 'shot'; this.setOpenLane(-1);
+    const shooter = this.us[lane], guard = this.them[lane], ball = this.ball, ax = LANE_X[lane], wing = lane !== 1;
+    const rim = new THREE.Vector3(HOOP.x, HOOP.y + 0.3, HOOP.z), miss = new THREE.Vector3(HOOP.x + (ax >= 0 ? 0.75 : -0.75), HOOP.y + 0.05, HOOP.z + 0.35);
+    const start = this.playT, flight = three ? 0.8 : 0.68;
+    this.at(start + 0.06, () => {
+      shooter.clearPassPose(); shooter.faceTo(HOOP); shooter.play(wing ? 'jump' : 'runjump', { once: true, fade: 0.08, ts: 1.2 }); shooter.armsT = 1;
+      if (three) shooter.moveTo(ax * 0.95, -7.5, 0.34, { face: HOOP });
+      else shooter.moveTo(ax * 0.32, -10.0, 0.34, { face: HOOP });
+      this.camMode = 'shot'; this.slow = 0.18; ball.hold(shooter, false);
+    });
+    this.at(start + 0.34, () => {
+      shooter.armsT = 0;
+      ball.fly(made ? rim : miss, flight, three ? 2.2 : 1.15, () => {
+        if (made) { ball.free(0, -2.5, 0); this.netKick = 1; this.burst(this.usColor); on('score'); }
+        else { ball.free(wing ? ax * 2.2 : 0.8, 3.2, 2.4); this.shake = 0.18; on('stop', 'miss'); }
+      });
+    });
+    this.at(start + 0.34 + flight + 0.24, () => {
+      (made ? this.us : this.them).forEach((a) => { a.armsT = 0; a.play(made ? 'cheer' : 'defeated', { once: true }); });
+      (made ? this.them : this.us).forEach((a) => { a.armsT = 0; a.play(made ? 'defeated' : 'ready', { once: true }); });
+      this.celebrate(made ? shooter : guard); this.offensePlay = null;
+    });
+    return true;
+  }
   /**
    * 演一波進攻。off：誰進攻；lane：打哪一路（0 左 1 中 2 右）；scored：有沒有進；three：這波是不是三分球
    * on(type, how)：'pass'、'score'、'stop'（how＝'block' 被蓋、'steal' 被抄、'miss' 沒進）發生時通知外面
    * 每次會隨機挑一種打法：切入上籃、急停跳投、空切接高吊球、三分球；守住的方式也有三種。
    */
-  runPlay(off, lane, scored, on, three) {
+  runPlay(off, lane, scored, on, three, forcedHow) {
     const O = off === 'us' ? this.us : this.them, D = off === 'us' ? this.them : this.us, ball = this.ball;
     const A = O[lane], H = O[1], G = D[lane], ax = LANE_X[lane], v = this._v, side = ax > 0 ? 1 : ax < 0 ? -1 : (Math.random() < 0.5 ? 1 : -1), R = Math.random();
     this.events.length = 0; this.playT = 0; this.playing = true; this.camMode = 'follow';
     for (const p of this.actors) p.clearPassPose();
     const wing = lane !== 1;
     const kind = three ? 'three' : !wing ? (R < 0.5 ? 'drive' : 'pullup') : R < 0.38 ? 'drive' : R < 0.68 ? 'pullup' : 'cut';
-    const how = scored ? '' : kind === 'drive' ? (wing && Math.random() < 0.4 ? 'steal' : 'block') : kind === 'cut' ? (Math.random() < 0.6 ? 'steal' : 'block') : Math.random() < 0.5 ? 'block' : 'miss';
+    const how = scored ? '' : forcedHow || (kind === 'drive' ? (wing && Math.random() < 0.4 ? 'steal' : 'block') : kind === 'cut' ? (Math.random() < 0.6 ? 'steal' : 'block') : Math.random() < 0.5 ? 'block' : 'miss');
     const rim = new THREE.Vector3(HOOP.x, HOOP.y + 0.3, HOOP.z);
     const cheer = (p) => { p.look = null; p.armsT = 0; p.clearPassPose(); p.play('cheer', { once: true }); }, sad = (p) => { p.look = null; p.armsT = 0; p.clearPassPose(); p.play('defeated', { once: true, ts: 1.6 }); };
     const done = (t, offWon) => this.at(t, () => { (offWon ? O : D).forEach(cheer); (offWon ? D : O).forEach(sad); this.celebrate(offWon ? A : G); });
@@ -775,6 +895,10 @@ export class World {
   update(dt, rdt = dt) {
     if (this.playing) { this.playT += dt; while (this.events.length && this.events[0].t <= this.playT) this.events.shift().fn(); }
     for (const a of this.actors) a.update(dt);
+    if (this.openLane >= 0) {
+      const ring = this.us[this.openLane]?.openRing;
+      if (ring) { const pulse = (Math.sin(this.playT * 8) + 1) / 2; ring.scale.setScalar(0.92 + pulse * 0.2); ring.material.opacity = 0.55 + pulse * 0.4; }
+    }
     this.ball.update(dt);
     if (this.netKick > 0) { this.netKick = Math.max(0, this.netKick - dt * 2.5); this.net.scale.set(1 - this.netKick * 0.25, 1 + this.netKick * 0.5, 1 - this.netKick * 0.25); }
     this.boardTex.offset.x = (this.boardTex.offset.x + rdt * 0.03) % 1;

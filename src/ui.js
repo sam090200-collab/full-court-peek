@@ -8,6 +8,7 @@ export const el = {
   call: $('call'), callT: $('callT'), callS: $('callS'), bar: $('bar').firstElementChild,
   cards: $('cards'), card: [...document.querySelectorAll('.card[data-lane]')], pw: $('pw'), pwT: $('pwT'), pwN: $('pwN'), pwS: $('pwS'), pct: [...document.querySelectorAll('.card .pct')], scout: $('scout'), peek: $('peek'), pop: $('pop'),
   clip: $('clip'), clipC: $('clipC'), vig: $('vig'), pip: $('pip'), pipT: $('pipT'),
+  timing: $('timing'), timingNeedle: $('timingNeedle'),
   attract: $('attract'), start: $('start'), loading: $('loading'), lbMini: $('lbMini'),
   over: $('over'), ovT: $('ovT'), ovS: $('ovS'), ovR: $('ovR'), ovK: $('ovK'), nmUs: $('nmUs'), nmThem: $('nmThem'), demoTag: $('demoTag'), entry: $('entry'), name: [...$('name').children], lbFull: $('lbFull'), again: $('again'),
 };
@@ -30,24 +31,40 @@ export function setTechs(n) { el.techs.forEach((t, i) => t.classList.toggle('on'
 /** 每回合上方的提示。type：'off' 我方進攻、'def' 對手進攻 */
 export function setCall(type, phase, power) {
   el.call.classList.toggle('def', type === 'def'); el.call.classList.toggle('three', !!power); el.cards.className = type + (phase === 'play' ? ' locked' : '');
+  setOffenseMode(null);
   el.callT.textContent = (type === 'off' ? 'YOUR BALL' : 'DEFENSE') + (power ? (type === 'off' ? ' · 3-POINTER' : ' · DOUBLE TEAM') : '');
   el.callS.textContent = type === 'off' ? 'Attack the lane they left OPEN' : 'Guard the lane they will ATTACK';
+}
+export function setOffenseMode(stage, openLane = -1) {
+  const pass = stage === 'pass' || stage === 'travel', shoot = stage === 'shoot';
+  el.cards.classList.toggle('passing', pass); el.cards.classList.toggle('shooting', shoot);
+  if (stage === 'pass' || stage === 'shoot') el.cards.classList.remove('locked');
+  if (stage === 'travel' || stage === 'shot') el.cards.classList.add('locked');
+  el.card.forEach((c, i) => { c.querySelector('span').textContent = pass ? 'PASS' : shoot ? 'SHOOT' : LANES[i]; c.classList.toggle('open', stage === 'pass' && i === openLane); });
+}
+export function setShotTiming(progress, visible) {
+  el.timing.hidden = !visible;
+  if (visible) el.timingNeedle.style.left = Math.max(0, Math.min(1, progress)) * 100 + '%';
 }
 export function setBar(k) { el.bar.style.transform = `scaleX(${Math.max(0, Math.min(1, k))})`; }
 /** sel：選了哪一路（-1 沒選）；intel：偷看到的正確答案（-1 不知道）；ruledOut：已經知道不是的那幾路 */
 export function setCards(sel, intel, ruledOut) {
   el.card.forEach((c, i) => { c.classList.toggle('sel', i === sel); c.classList.toggle('intel', i === intel); c.classList.toggle('no', !!(ruledOut && ruledOut[i]) && i !== sel); });
 }
-export function setPeek(state, held, locked) {
+export function setPeek(state, held, locked, showHint = true) {
   el.peek.className = (state === 'away' ? 'safe' : state === 'sus' ? 'sus' : '') + (held ? ' held' : '') + (locked ? ' lock' : '');
   el.peek.lastElementChild.textContent = locked ? 'ref is watching you' : state === 'away' ? 'coast is clear!' : state === 'sus' ? 'LET GO!' : "he's watching";
   el.vig.className = held && state === 'sus' ? 'sus' : '';
   el.pip.className = state === 'away' ? 'safe' : state === 'sus' ? 'sus' : '';
-  el.pipT.textContent = state === 'away' ? 'BACK TURNED — PEEK NOW!' : state === 'sus' ? 'TURNING BACK!' : 'WATCHING YOU';
+  el.pipT.textContent = state === 'away' ? (showHint ? 'BACK TURNED — PEEK NOW!' : 'BACK TURNED') : state === 'sus' ? 'TURNING BACK!' : 'WATCHING YOU';
 }
 export function pop(text, sub, color) {
   el.pop.innerHTML = ''; el.pop.append(text); if (sub) { const s = document.createElement('small'); s.textContent = sub; el.pop.append(s); }
   el.pop.style.color = color || '#fff'; el.pop.classList.remove('show'); void el.pop.offsetWidth; el.pop.classList.add('show');
+}
+export function clearPeekHint() {
+  if (!el.pop.textContent.startsWith('PEEK NOW!')) return;
+  el.pop.classList.remove('show'); el.pop.textContent = '';
 }
 export function flashBad() { el.vig.className = 'bad'; setTimeout(() => { el.vig.className = ''; }, 600); }
 

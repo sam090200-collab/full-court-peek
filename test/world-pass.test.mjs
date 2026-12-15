@@ -134,6 +134,13 @@ test('ball gathers from its current dribble position and releases from the paire
   }
 });
 
+test('open-lane marker is a large green OPEN! banner above HOME with a pulsing green foot ring', () => {
+  assert.match(source, /openCtx\.fillText\('OPEN!', 128, 49\)/);
+  assert.match(source, /a\.openMark\.position\.y = a\.height \+ 1\.45/);
+  assert.match(source, /new THREE\.RingGeometry\(0\.58, 0\.78, 48\)/);
+  assert.match(source, /this\.openLane >= 0[\s\S]*ring\.material\.opacity = 0\.55 \+ pulse \* 0\.4/);
+});
+
 test('pass timeline releases at extension, preserves catch timing, and keeps shot/finger handling intact', () => {
   assert.match(source, /const start = this\.playT, release = 0\.14/);
   assert.match(source, /ball\.gather\(from, 0\.06\)/, 'passer gathers the dribble to the chest before extending');
