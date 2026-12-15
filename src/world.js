@@ -5,6 +5,7 @@ import * as SkeletonUtils from '../vendor/utils/SkeletonUtils.js';
 import { retarget } from './retarget.js';
 import { RoomEnvironment } from '../vendor/environments/RoomEnvironment.js';
 import { BLOOM_LAYER, PostProcessing } from './postprocessing.js';
+import { createTrainingVest } from './vest.js';
 
 export const LANE_X = [-4.6, 0, 4.6];
 export const HOOP = new THREE.Vector3(0, 3.0, -11.6);
@@ -22,37 +23,17 @@ export async function loadProto(name) {
     g = await new Promise((ok, no) => loader.parse(u8.buffer, '', ok, no));
   } else g = await loader.loadAsync('assets/' + name + '.glb');
   const R = retarget(g.scene);
-  // 「球衣」要用靜止姿勢的高度來上色：算出 geometry 座標 → 身高 的那個平面
-  let plane = new THREE.Vector4(0, 1, 0, 0);
-  g.scene.traverse((o) => {
-    if (o.isSkinnedMesh && plane.w === 0 && plane.y === 1) {
-      const m = new THREE.Matrix4().multiplyMatrices(o.skeleton.bones[0].matrixWorld, o.skeleton.boneInverses[0]).multiply(o.bindMatrix), e = m.elements;
-      plane = new THREE.Vector4(e[1], e[5], e[9], e[13] + 1e-6);
-    }
-  });
-  // 球衣只染衣服：手掌和手指（Hand 以下的骨頭）不染。每個頂點算出「綁在手上的比重」存成 fcpHand
-  const handB = new Set();
-  for (const k of ['LeftHand', 'RightHand']) if (R.bones[k]) R.bones[k].traverse((b) => handB.add(b));
-  g.scene.traverse((o) => {
-    if (!o.isSkinnedMesh || o.geometry.attributes.fcpHand) return;
-    const gi = o.geometry, si = gi.attributes.skinIndex, sw = gi.attributes.skinWeight, n = si.count, a = new Float32Array(n);
-    const isH = o.skeleton.bones.map((b) => handB.has(b));
-    for (let i = 0; i < n; i++) a[i] = (isH[si.getX(i)] ? sw.getX(i) : 0) + (isH[si.getY(i)] ? sw.getY(i) : 0) + (isH[si.getZ(i)] ? sw.getZ(i) : 0) + (isH[si.getW(i)] ? sw.getW(i) : 0);
-    gi.setAttribute('fcpHand', new THREE.BufferAttribute(a, 1));
-  });
   // Tripo 的材質帶金屬感，沒有環境貼圖時會整個變黑 → 一律改成不反光
   g.scene.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material)) if ('metalness' in m) { m.metalness = 0; m.roughness = 0.85; } });
-  return { scene: g.scene, R, plane, tints: new Map() };
+  return { scene: g.scene, R };
 }
 
 /**
- * 角色材質：在原本的貼圖上加「輪廓光」（邊緣一圈亮光，讓角色從背景跳出來）；
- * color 有給的話再把腰到脖子之間染成球衣顏色。同一個模型、同一個顏色只做一次。
+ * 角色材質：保留原本貼圖並加「輪廓光」（邊緣一圈亮光，讓角色從背景跳出來）。
  */
-function look(proto, color) {
-  const key = color ? color.getHexString() : 'none';
-  if (proto.tints.has(key)) return proto.tints.get(key);
-  const map = new Map(), y0 = proto.R.restP.Hips.y * 0.93, y1 = proto.R.restP.Neck ? proto.R.restP.Neck.y : proto.R.restP.Hips.y * 1.5;
+function look(proto) {
+  if (proto.look) return proto.look;
+  const map = new Map();
   proto.scene.traverse((o) => {
     if (!o.isMesh) return;
     for (const src of [].concat(o.material)) {
@@ -62,21 +43,14 @@ function look(proto, color) {
       if ('metalness' in m) { m.metalness = 0; m.roughness = 0.72; m.envMapIntensity = 0.35; }
       m.onBeforeCompile = (sh) => {
         sh.uniforms.fcpRim = { value: new THREE.Color(0xcfe6ff) };
-        let fs = 'uniform vec3 fcpRim;\n' + sh.fragmentShader;
-        if (color) {
-          sh.uniforms.fcpPlane = { value: proto.plane }; sh.uniforms.fcpBand = { value: new THREE.Vector2(y0, y1) }; sh.uniforms.fcpColor = { value: color };
-          sh.vertexShader = 'uniform vec4 fcpPlane;attribute float fcpHand;varying float vFcpY;varying float vFcpH;\n' + sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvFcpY=dot(fcpPlane.xyz,position)+fcpPlane.w;vFcpH=fcpHand;');
-          fs = 'uniform vec2 fcpBand;uniform vec3 fcpColor;varying float vFcpY;varying float vFcpH;\n' + fs.replace('#include <map_fragment>',
-            '#include <map_fragment>\nfloat fj=smoothstep(fcpBand.x-.004,fcpBand.x+.004,vFcpY)*(1.-smoothstep(fcpBand.y-.004,fcpBand.y+.004,vFcpY));vec3 fc=diffuseColor.rgb;float fsk=step(fc.b,fc.g)*step(fc.g,fc.r)*smoothstep(.07,.14,fc.r-fc.b)*smoothstep(.38,.5,fc.r)*(1.-smoothstep(.85,.95,(fc.g-fc.b)/max(fc.r-fc.b,.001)));fj*=(1.-smoothstep(.15,.5,vFcpH))*(1.-fsk);diffuseColor.rgb=mix(diffuseColor.rgb,fcpColor*(.75+.25*dot(diffuseColor.rgb,vec3(.33))),fj*.9);');
-        }
         // 輪廓光：越接近側面（法線跟視線垂直）越亮
-        sh.fragmentShader = fs.replace('#include <output_fragment>', 'float fr=1.-clamp(dot(normalize(normal),normalize(vViewPosition)),0.,1.);outgoingLight+=fcpRim*pow(fr,3.)*.42;\n#include <output_fragment>');
+        sh.fragmentShader = ('uniform vec3 fcpRim;\n' + sh.fragmentShader).replace('#include <output_fragment>', 'float fr=1.-clamp(dot(normalize(normal),normalize(vViewPosition)),0.,1.);outgoingLight+=fcpRim*pow(fr,3.)*.42;\n#include <output_fragment>');
       };
-      m.customProgramCacheKey = () => (color ? 'fcp-jersey' : 'fcp-char');
+      m.customProgramCacheKey = () => 'fcp-char';
       map.set(src, m);
     }
   });
-  proto.tints.set(key, map);
+  proto.look = map;
   return map;
 }
 
@@ -104,11 +78,12 @@ export function aimBone(bone, child, dir, w = 1) {
 const ARMS_UP = [['LeftArm', 'LeftForeArm', 'LeftHand', new THREE.Vector3(0.22, 0.8, 0.55), new THREE.Vector3(-0.06, 0.92, 0.38)], ['RightArm', 'RightForeArm', 'RightHand', new THREE.Vector3(-0.22, 0.8, 0.55), new THREE.Vector3(0.06, 0.92, 0.38)]];
 
 export class Actor {
-  constructor(proto, { height = 1.75, color = null, ring = null, idle = 'ready' } = {}) {
+  constructor(proto, { height = 1.75, color = null, ring = null, number = null, idle = 'ready' } = {}) {
     this.proto = proto;
     const model = SkeletonUtils.clone(proto.scene), s = height / proto.R.height;
-    const map = look(proto, color);
+    const map = look(proto);
     model.traverse((o) => { if (o.isMesh) { o.material = Array.isArray(o.material) ? o.material.map((m) => map.get(m) || m) : map.get(o.material) || o.material; o.frustumCulled = false; o.castShadow = true; } });
+    if (number != null) createTrainingVest(model, { color, number });
     const fit = new THREE.Group(); fit.scale.setScalar(s); fit.position.y = -proto.R.minY * s; fit.add(model);
     // 描邊：粗細固定約 1.4 公分（換算成模型自己的單位）
     fit.updateMatrixWorld(true); const ws = new THREE.Vector3(), skinned = []; model.traverse((o) => { if (o.isSkinnedMesh) skinned.push(o); });
@@ -625,7 +600,11 @@ export class World {
   }
   /** 建立兩隊各 3 人（兩隊用不同的角色） */
   addTeams(usProtos, themProtos, usColor, themColor) {
-    const mk = (team, color, i) => { const a = new Actor((team ? themProtos : usProtos)[i], { height: 1.95, color: new THREE.Color(color), ring: color }); a.team = team; this.scene.add(a.root); this.actors.push(a); return a; };
+    const mk = (team, color, i) => {
+      const numbers = team ? [3, 8, 23] : [4, 7, 11];
+      const a = new Actor((team ? themProtos : usProtos)[i], { height: 1.95, color: new THREE.Color(color), ring: color, number: numbers[i] });
+      a.team = team; this.scene.add(a.root); this.actors.push(a); return a;
+    };
     for (let i = 0; i < 3; i++) { this.us.push(mk(0, usColor, i)); this.them.push(mk(1, themColor, i)); }
     // 頭上的標記：我方＝大的藍色箭頭寫 HOME；對手＝小的橘色箭頭。一眼分得出哪些是自己的隊員
     const marker = (color, text, big) => {
