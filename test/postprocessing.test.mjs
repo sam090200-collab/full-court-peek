@@ -170,3 +170,86 @@ test('sustained low-FPS downgrade forwards through World to the real postprocess
   assert.equal(processing.quality, 'low');
   assert.equal(processing.antialias.fxaa, true);
 });
+
+function renderFixture(quality, pipRect = { x: 25, y: 30, w: 200, h: 150 }) {
+  const events = [], offscreen = {}, scene = {}, camera = {
+    updateProjectionMatrix() { events.push(['projection', this.aspect]); },
+  };
+  const renderer = {
+    target: offscreen, scissorTest: false, viewport: null, scissor: null,
+    autoClear: true, autoClearColor: true, autoClearDepth: true,
+    setRenderTarget(target) { this.target = target; events.push(['target', target]); },
+    setScissorTest(enabled) { this.scissorTest = enabled; events.push(['scissorTest', enabled]); },
+    setScissor(...rect) { this.scissor = rect; events.push(['scissor', ...rect]); },
+    setViewport(...rect) { this.viewport = rect; events.push(['viewport', ...rect]); },
+    clearDepth() {
+      assert.equal(this.target, null, 'depth clear targets the screen');
+      assert.equal(this.scissorTest, true, 'depth clear is confined to the PiP');
+      assert.deepEqual(this.scissor, [25, 420, 200, 150]);
+      events.push(['clearDepth']);
+    },
+    render(renderedScene, renderedCamera) {
+      assert.equal(renderedScene, scene);
+      assert.equal(renderedCamera, camera);
+      assert.equal(this.target, null, 'PiP is rendered to the screen');
+      assert.equal(this.scissorTest, true);
+      assert.deepEqual(this.scissor, [25, 420, 200, 150]);
+      assert.deepEqual(this.viewport, [25, 420, 200, 150]);
+      assert.equal(this.autoClear, true);
+      assert.equal(this.autoClearColor, true);
+      assert.equal(this.autoClearDepth, true);
+      events.push(['pip']);
+      if (this.failRender) throw new Error('render failed');
+    },
+  };
+  const processing = {
+    quality, renderer, mergePass: { uniforms: { bloomStrength: { value: 1 } } },
+    _renderBloom() { events.push(['bloom']); },
+    composer: { render() {
+      events.push(['composer', quality]);
+      // Simulate post-processing leaving a target and disabled clear settings behind.
+      renderer.target = offscreen;
+      renderer.autoClear = renderer.autoClearColor = renderer.autoClearDepth = false;
+    } },
+  };
+  const world = { renderer, scene, pipCam: camera, pipRect, W: 800, H: 600,
+    post: { render: () => post.PostProcessing.prototype.render.call(processing) } };
+  return { world, renderer, events };
+}
+
+for (const quality of ['high', 'low']) {
+  test(`${quality} quality draws a cleared, scissored PiP to the screen after effects`, () => {
+    const { world, renderer, events } = renderFixture(quality);
+    World.prototype.render.call(world);
+    assert.deepEqual(events, [
+      ['scissorTest', false], ['viewport', 0, 0, 800, 600],
+      ...(quality === 'high' ? [['bloom']] : []), ['target', null], ['composer', quality],
+      ['projection', 200 / 150], ['target', null], ['scissorTest', true],
+      ['scissor', 25, 420, 200, 150], ['viewport', 25, 420, 200, 150],
+      ['clearDepth'], ['pip'], ['scissorTest', false], ['viewport', 0, 0, 800, 600],
+    ]);
+    assert.equal(renderer.autoClear, false);
+    assert.equal(renderer.autoClearColor, false);
+    assert.equal(renderer.autoClearDepth, false);
+  });
+}
+
+test('absent or too-small PiP does not render or clear over the main frame', () => {
+  for (const pipRect of [null, { x: 25, y: 30, w: 8, h: 150 }]) {
+    const { world, events } = renderFixture('low', pipRect);
+    World.prototype.render.call(world);
+    assert.deepEqual(events, [
+      ['scissorTest', false], ['viewport', 0, 0, 800, 600], ['target', null], ['composer', 'low'],
+    ]);
+  }
+});
+
+test('PiP renderer settings are restored if rendering throws', () => {
+  const { world, renderer, events } = renderFixture('low');
+  renderer.failRender = true;
+  assert.throws(() => World.prototype.render.call(world), /render failed/);
+  assert.equal(renderer.autoClear, false);
+  assert.equal(renderer.autoClearColor, false);
+  assert.equal(renderer.autoClearDepth, false);
+  assert.deepEqual(events.slice(-2), [['scissorTest', false], ['viewport', 0, 0, 800, 600]]);
+});

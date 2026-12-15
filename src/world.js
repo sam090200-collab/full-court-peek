@@ -807,8 +807,18 @@ export class World {
     if (p && p.w > 8) {
       const y = this.H - p.y - p.h;
       this.pipCam.aspect = p.w / p.h; this.pipCam.updateProjectionMatrix();
-      r.setScissorTest(true); r.setScissor(p.x, y, p.w, p.h); r.setViewport(p.x, y, p.w, p.h); r.render(this.scene, this.pipCam);
-      r.setScissorTest(false); r.setViewport(0, 0, this.W, this.H);
+      r.setRenderTarget(null);
+      r.setScissorTest(true); r.setScissor(p.x, y, p.w, p.h); r.setViewport(p.x, y, p.w, p.h);
+      const autoClear = r.autoClear, autoClearColor = r.autoClearColor, autoClearDepth = r.autoClearDepth;
+      try {
+        // The composer's fullscreen quad can leave depth on screen; clear only the PiP.
+        r.clearDepth();
+        r.autoClear = r.autoClearColor = r.autoClearDepth = true;
+        r.render(this.scene, this.pipCam);
+      } finally {
+        r.autoClear = autoClear; r.autoClearColor = autoClearColor; r.autoClearDepth = autoClearDepth;
+        r.setScissorTest(false); r.setViewport(0, 0, this.W, this.H);
+      }
     }
   }
 }
