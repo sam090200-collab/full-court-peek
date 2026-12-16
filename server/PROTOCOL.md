@@ -49,7 +49,7 @@ The first frame on `/room/<CODE>` must be `{ "type": "join", "ticket": "..." }`.
 
 Within each round, attack and defense alternate by round, beginning with seat `0` on offense. The server sends `round_call` with `round`, `roles`, `deadline`, and `callMs`. The first call window is 7.5 seconds; later call windows are 5.6 seconds. Each player selects a lane `1`, `2`, or `3` with `{ "type": "pick", "lane": 1 }`; a player can change it until `{ "type": "lock" }`. A lane is acknowledged privately with `card`; `card_locked` announces only the seat and whether the lock was automatic, not its lane. If no lane is selected by the call deadline, the server chooses a random lane.
 
-Once both cards are locked, `round_play` reveals both `picks`, the `roles`, power-card flags, and a 5.3-second deadline. One `round_result` follows with correctness, reported timing, points, outcome, and cumulative scores, then the next `round_call` begins. If the play window expires, missing reports use the neutral timeout defaults. The whole game clock takes precedence over a later phase deadline.
+Once both cards are locked, `round_play` reveals both `picks`, the `roles`, power-card flags, and a 5.3-second deadline. That deadline remains the client-visible play deadline. If either seat has not reported when it expires, the server waits up to 1,500ms for the missing report(s); reports received during this grace period are used, and only still-missing reports receive the neutral timeout defaults when the grace expires. One `round_result` follows with correctness, reported timing, points, outcome, and cumulative scores, then the next `round_call` begins. The whole game clock takes precedence over a later phase or report-grace deadline.
 
 ## Room client actions
 
@@ -68,16 +68,16 @@ Once both cards are locked, `round_play` reveals both `picks`, the `roles`, powe
 
 ### Play timing reports
 
-During `play`, each seat may submit one `report`, and only for its current role. The offense reports whether its client-side pass fell inside the open window and the shot timing:
+During `play`, each seat may submit one `report`, and only for its current role. Include the 1-based `round` from the latest `round_play`; reports for older rounds are silently ignored, and reports for a future or otherwise mismatched round are rejected. The offense reports whether its client-side pass fell inside the open window and the shot timing:
 
 ```json
-{ "type": "report", "passOpen": true, "shotProgress": 0.5 }
+{ "type": "report", "round": 3, "passOpen": true, "shotProgress": 0.5 }
 ```
 
 `passOpen` is a boolean and gates an offense shot when the defense called a different lane; a closed pass produces no offense points. A correct defensive call still resolves through the defense timing rules. `shotProgress` is optional and ranges from `0` to `1`; the server applies the existing offense timing rule (`perfect`, `normal`, or `bad`). `shotTimedOut: true` selects the existing timeout timing. A client may instead report `shotTiming` as one of those three values. The defense reports:
 
 ```json
-{ "type": "report", "defenseTiming": "STUFF" }
+{ "type": "report", "round": 3, "defenseTiming": "STUFF" }
 ```
 
 Accepted defense values are `perfect`, `normal`, `bad`, `STUFF` (perfect block), and `FOUL` (bad/late block). The server uses the existing `defensePlayResult` and `shotPoints` functions; it does not duplicate their point tables. The server trusts these timing details from the client, so timing reports are not anti-cheat proof. Reports cannot change the seat's role, picks, or active ace card.
@@ -88,4 +88,4 @@ On socket close, the seat is marked disconnected. If it has not reconnected with
 
 For challenge rooms, a disconnected owner's public listing grace period is 60 seconds (independent of the room's 10-second AI takeover). The lobby's durable alarm removes an expired listing and notifies queued challengers with `challenge_closed`.
 
-Room errors use `{ "type": "error", "code": "..." }`. Relevant codes include `invalid_ticket`, `seat_in_use`, `game_ended`, `invalid_lane`, `huddle_locked`, `energy_not_full`, `power_limit`, `invalid_pass_report`, `invalid_shot_progress`, `invalid_defense_timing`, and `report_already_received`. A late report after `game_end` may receive `game_ended`; clients can safely ignore it as an expected end-of-match response.
+Room errors use `{ "type": "error", "code": "..." }`. Relevant codes include `invalid_ticket`, `seat_in_use`, `game_ended`, `invalid_lane`, `huddle_locked`, `energy_not_full`, `power_limit`, `invalid_report_round`, `invalid_pass_report`, `invalid_shot_progress`, `invalid_defense_timing`, and `report_already_received`. A late report after `game_end` may receive `game_ended`; clients can safely ignore it as an expected end-of-match response.

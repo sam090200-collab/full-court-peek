@@ -55,6 +55,20 @@ test('defensive timing accepts lane taps but leaves SPACE assigned to peek, and 
   assert.match(html, /PASS to the open man · tap on time for PERFECT · BLOCK on time on defense/);
 });
 
+test('online defense keeps selected lane icons and labels while adding only an outline', () => {
+  assert.match(ui, /const keepLaneNames = document\.body\.classList\.contains\('online-game'\) && el\.cards\.classList\.contains\('def'\)/);
+  assert.match(ui, /if \(!keepLaneNames\) c\.querySelector\('span'\)\.textContent/);
+  assert.match(css, /body\.online-game #cards\.def \.card\.sel:not\(\.power\)\{background:#fff;color:#06203d;outline:.4vh solid var\(--them\)/);
+});
+
+test('online call hints fit within two lines and BACK TO TITLE uses the secondary result-button style', () => {
+  assert.match(ui, /ROUND \$\{round\} · \$\{type === 'off' \? 'ATTACK' : 'DEFEND'\} · ENTER LOCK · H HUDDLE · F FAKE TURN/);
+  assert.match(css, /body\.online-game #call span\{[^}]*-webkit-line-clamp:2/);
+  assert.match(html, /id="onlineBackTitle" class="online-result-button"/);
+  assert.match(css, /#onlineRematch,#onlineBackTitle\{width:min\(360px,76vw\)\}/);
+  assert.match(css, /#onlineBackTitle\{[^}]*border-radius:10vh[^}]*background:#0b1020;color:#fff/);
+});
+
 test('demo defense sometimes hits green and sometimes lets the timing window expire while a full game clock advances', () => {
   assert.equal(demoShootDecision(0.5, () => 0.2), 'perfect');
   assert.equal(demoShootDecision(0.5, () => 0.8), 'wait');

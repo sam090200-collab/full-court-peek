@@ -30,12 +30,13 @@ function validPlayerName(value) {
     && !/[\u0000-\u001f\u007f]/.test(value.trim());
 }
 
-function validTimingResult(result) {
+export function validTimingResult(result) {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
   const keys = Object.keys(result);
   const offenseKeys = ['passOpen', 'shotProgress', 'shotTimedOut', 'shotTiming'];
   const defenseKeys = ['defenseTiming'];
-  if (!keys.length || keys.some((key) => !offenseKeys.includes(key) && !defenseKeys.includes(key))) return false;
+  if (!Number.isInteger(result.round) || result.round < 1) return false;
+  if (!keys.length || keys.some((key) => key !== 'round' && !offenseKeys.includes(key) && !defenseKeys.includes(key))) return false;
   const hasOffense = keys.some((key) => offenseKeys.includes(key));
   const hasDefense = Object.hasOwn(result, 'defenseTiming');
   if (hasOffense === hasDefense) return false;

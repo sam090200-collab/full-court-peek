@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { DuelClient } from '../src/net.js';
+import { DuelClient, validTimingResult } from '../src/net.js';
 import { applyOnlineMessage, canPickOnlineCard, createOnlineGame, onlineEnergy, onlineReadRate } from '../src/online-game.js';
 import { advanceLobby, createLobby, disconnectLobby, lobbyAction, verifyTicket } from '../server/lobby.js';
 import { advanceRoom, createRoom, nextRoomDeadline, roomAction } from '../server/room.js';
@@ -271,6 +271,12 @@ test('two clients quick-match, receive private tickets, and join the same server
   second.close();
 });
 
+test('valid timing results accept a positive round field and reject an invalid round', () => {
+  assert.equal(validTimingResult({ round: 1, passOpen: true, shotProgress: 0.5 }), true);
+  assert.equal(validTimingResult({ round: 1, defenseTiming: 'normal' }), true);
+  assert.equal(validTimingResult({ round: 0, passOpen: true, shotProgress: 0.5 }), false);
+});
+
 test('quick match emits fallback_ai at 15 seconds using the fake clock', async () => {
   const server = new LocalDuelServer();
   const client = clientFor(server);
@@ -443,8 +449,8 @@ test('peek hides an upright opponent route, reveals a turned route, and huddle r
   peeker.peek(false);
   peeker.pick(1);
   target.lock(); peeker.lock();
-  peeker.reportTiming({ passOpen: true, shotProgress: 0.5 });
-  target.reportTiming({ defenseTiming: 'normal' });
+  peeker.reportTiming({ round: 1, passOpen: true, shotProgress: 0.5 });
+  target.reportTiming({ round: 1, defenseTiming: 'normal' });
   assert.equal(states[0].readAttempts, 1);
   assert.equal(states[0].correctReads, 1);
   assert.equal(onlineReadRate(states[0]), 100);
@@ -521,8 +527,8 @@ test('both clients complete the full match and receive game_over', async () => {
         client.pick(client.ownSeat + 1);
         client.lock();
       } else if (state.type === 'round_play') {
-        if (state.roles.offense === client.ownSeat) client.reportTiming({ passOpen: true, shotProgress: 0.5 });
-        else client.reportTiming({ defenseTiming: 'normal' });
+        if (state.roles.offense === client.ownSeat) client.reportTiming({ round: state.round, passOpen: true, shotProgress: 0.5 });
+        else client.reportTiming({ round: state.round, defenseTiming: 'normal' });
       }
     });
   }

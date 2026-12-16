@@ -126,14 +126,17 @@ export function setCall(type, phase, power, round = 0) {
   el.call.classList.toggle('def', type === 'def'); el.call.classList.toggle('three', !!power); el.cards.className = type + (phase === 'play' ? ' locked' : '');
   setOffenseMode(null);
   el.callT.textContent = (type === 'off' ? 'YOUR BALL' : 'DEFENSE') + (power ? (type === 'off' ? ' · 3-POINTER' : ' · DOUBLE TEAM') : '');
-  el.callS.textContent = (round ? `ROUND ${round} · ` : '') + (type === 'off' ? 'Attack the lane they left OPEN' : 'Guard the lane they will ATTACK') + (round ? ' · ENTER LOCK · H HUDDLE · F FAKE TURN' : '');
+  el.callS.textContent = round
+    ? `ROUND ${round} · ${type === 'off' ? 'ATTACK' : 'DEFEND'} · ENTER LOCK · H HUDDLE · F FAKE TURN`
+    : type === 'off' ? 'Attack the lane they left OPEN' : 'Guard the lane they will ATTACK';
 }
 export function setOffenseMode(stage, openLane = -1) {
   const pass = stage === 'pass' || stage === 'travel', shoot = stage === 'shoot', block = stage === 'block' || stage === 'blocked';
   el.cards.classList.toggle('passing', pass); el.cards.classList.toggle('shooting', shoot); el.cards.classList.toggle('blocking', block);
   if (stage === 'pass' || stage === 'shoot' || stage === 'block') el.cards.classList.remove('locked');
   if (stage === 'travel' || stage === 'shot' || stage === 'blocked') el.cards.classList.add('locked');
-  el.card.forEach((c, i) => { c.querySelector('span').textContent = pass ? 'PASS' : shoot ? 'SHOOT' : block ? 'BLOCK' : LANES[i]; c.classList.toggle('open', stage === 'pass' && i === openLane); });
+  const keepLaneNames = document.body.classList.contains('online-game') && el.cards.classList.contains('def');
+  el.card.forEach((c, i) => { if (!keepLaneNames) c.querySelector('span').textContent = pass ? 'PASS' : shoot ? 'SHOOT' : block ? 'BLOCK' : LANES[i]; c.classList.toggle('open', stage === 'pass' && i === openLane); });
 }
 export function setShotTiming(progress, visible, defense = false) {
   el.timing.hidden = !visible;

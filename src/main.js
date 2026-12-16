@@ -325,6 +325,7 @@ function handleOnlineMessage(message) {
       break;
     case 'round_result':
       G.phase = 'result';
+      G.onlinePlay = null;
       renderOnlineScore();
       ui.pop((message.outcome || 'ROUND COMPLETE').replaceAll('-', ' ').toUpperCase(), `ROUND ${message.round}`, message.points?.[ownSeat] > 0 ? US : THEM);
       break;
@@ -374,7 +375,7 @@ function newOnlineGame() {
     power: { off: 2, def: 2 }, pw: false, pwUsed: 0, lockT: 0, hold: false, watchT: 0, ejected: false,
     endT: 0, lastBeat: 0, peekCounted: false, hints: 0, tellAt: -1, react: [], offenseStage: null,
     timingStage: null, shotStart: -1, shotResult: null, shotLane: -1, finishPlay: null,
-    bot: { on: 0, off: 0, shotDecision: null, blockDecision: null }, online,
+    bot: { on: 0, off: 0, shotDecision: null, blockDecision: null }, online, onlinePlay: null,
   });
   G.scout = null;
   ui.el.attract.hidden = true; ui.el.over.hidden = true; ui.el.hud.hidden = false; ui.el.demoTag.hidden = true;
@@ -433,7 +434,7 @@ function startOnlineCall(message) {
   if (!online) return;
   G.r = message.round - 1; G.rounds = Math.max(G.rounds, message.round - 1); G.phase = 'call'; G.pt = 0;
   G.pick = -1; G.pw = false; G.hold = false; G.timingStage = null; G.offenseStage = null;
-  G.onlinePassOpen = false; G.onlineReported = false;
+  G.onlinePassOpen = false; G.onlineReported = false; G.onlinePlay = null;
   if (message.callMs) online.callMs = message.callMs;
   const role = message.roles.offense === online.seat ? 'off' : 'def';
   ui.setCall(role, 'call', false, message.round);
@@ -444,9 +445,13 @@ function startOnlineCall(message) {
 }
 
 function reportOnlineTiming(result) {
-  if (G.onlineReported) return;
+  const online = G.online, play = G.onlinePlay;
+  if (!online || !play || online.phase !== 'play' || online.round !== play.round || G.onlineReported) return;
+  const offenseReport = Object.hasOwn(result, 'passOpen') || Object.hasOwn(result, 'shotProgress')
+    || Object.hasOwn(result, 'shotTimedOut') || Object.hasOwn(result, 'shotTiming');
+  if (offenseReport !== (play.roles.offense === online.seat)) return;
   G.onlineReported = true;
-  onlineClient?.reportTiming(result);
+  onlineClient?.reportTiming({ ...result, round: play.round });
 }
 
 function finishOnlinePlayEvent(event, how) {
@@ -463,11 +468,12 @@ function finishOnlinePlayEvent(event, how) {
   }
 }
 
-function startOnlinePlay(message) {
+function startOnlinePlay(message, reported = false) {
   const online = G.online;
   if (!online) return;
   G.r = message.round - 1; G.rounds = Math.max(G.rounds, message.round); G.phase = 'play'; G.pt = 0;
-  G.timingStage = null; G.offenseStage = null; G.shotStart = -1; G.onlineReported = false; G.onlinePassOpen = false;
+  G.timingStage = null; G.offenseStage = null; G.shotStart = -1; G.onlineReported = reported; G.onlinePassOpen = false;
+  G.onlinePlay = { round: message.round, roles: { ...message.roles } };
   const offenseSeat = message.roles.offense;
   const offenseLane = online.players[offenseSeat].lane - 1;
   const defenseLane = online.players[1 - offenseSeat].lane - 1;
@@ -503,8 +509,7 @@ function restoreOnlineSnapshot() {
     startOnlineCall({ round: online.round, roles: online.roles, deadline: online.deadline, callMs: online.callMs || (online.round === 1 ? CFG.call0 * 1000 : CFG.call * 1000) });
   } else if (online.phase === 'play') {
     const picks = online.players.map((player) => player.lane);
-    startOnlinePlay({ round: online.round, roles: online.roles, picks, powers: online.powers, deadline: online.deadline });
-    G.onlineReported = !!(online.snapshotReportsReceived?.[online.seat]);
+    startOnlinePlay({ round: online.round, roles: online.roles, picks, powers: online.powers, deadline: online.deadline }, !!online.snapshotReportsReceived?.[online.seat]);
   } else if (online.phase === 'ended') endOnlineMatch(online.result || {});
   if (opponent.ai) ui.setConnectionNotice(`AI is coaching for ${opponent.displayName}`);
   else if (!opponent.connected) ui.setConnectionNotice('Opponent disconnected — AI takes over in 10s');

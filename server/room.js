@@ -7,6 +7,7 @@ export const ROOM_RULES = Object.freeze({
   firstCallMs: 7_500,
   callMs: 5_600,
   playMs: 5_300,
+  reportGraceMs: 1_500,
   peekGraceMs: 250,
   fakeTurnMs: 400,
   disconnectMs: 10_000,
@@ -84,6 +85,7 @@ function roomSnapshot(room, seat) {
     gameDuration: room.gameDuration,
     phase: room.phase,
     deadline: room.deadline,
+    reportDeadline: room.reportDeadline,
     startedAt: room.startedAt,
     gameEndAt: room.gameEndAt,
     endedAt: room.endedAt,
@@ -161,6 +163,7 @@ function startCall(room, at, events) {
   room.roundIndex++;
   room.roles = { offense: (room.roundIndex - 1) % 2, defense: room.roundIndex % 2 };
   room.deadline = at + (room.roundIndex === 1 ? ROOM_RULES.firstCallMs : ROOM_RULES.callMs);
+  room.reportDeadline = null;
   room.round = { picks: [null, null], reports: [null, null], powers: { offense: false, defense: false } };
   for (const player of room.players) {
     if (!player) continue;
@@ -197,6 +200,7 @@ function startPlay(room, at, events) {
   }
   room.phase = 'play';
   room.deadline = at + ROOM_RULES.playMs;
+  room.reportDeadline = null;
   room.round.picks = room.players.map((player) => player.lane);
   const offense = room.roles.offense;
   const defense = room.roles.defense;
@@ -218,6 +222,7 @@ function startPlay(room, at, events) {
     picks: [...room.round.picks],
     powers: { ...room.round.powers },
     deadline: room.deadline,
+    reportDeadline: room.reportDeadline,
   });
 }
 
@@ -352,6 +357,7 @@ export function createRoom({ code = 'TEST', players = [], now = 0, gameDuration 
     lastNow: now,
     gameDuration,
     deadline: null,
+    reportDeadline: null,
     startedAt: null,
     gameEndAt: null,
     endedAt: null,
@@ -377,7 +383,8 @@ export function createRoom({ code = 'TEST', players = [], now = 0, gameDuration 
 export function nextRoomDeadline(room) {
   if (room.phase === 'ended') return null;
   const deadlines = [];
-  if (room.deadline !== null) deadlines.push(room.deadline);
+  const phaseDeadline = room.phase === 'play' && room.reportDeadline !== null ? room.reportDeadline : room.deadline;
+  if (phaseDeadline !== null) deadlines.push(phaseDeadline);
   if (room.gameEndAt !== null) deadlines.push(room.gameEndAt);
   for (const player of room.players) {
     if (!player) continue;
@@ -430,12 +437,16 @@ export function advanceRoom(room, now, { random = Math.random } = {}) {
       else if (room.phase === 'call') {
         for (let seat = 0; seat < 2; seat++) lockPlayer(room, seat, room.deadline, events, random, true);
       } else if (room.phase === 'play') {
-        for (let seat = 0; seat < 2; seat++) {
-          if (!room.round.reports[seat]) room.round.reports[seat] = seat === room.roles.offense
-            ? { passOpen: false, shotTiming: 'normal', timeout: true }
-            : { defenseTiming: 'normal', timeout: true };
+        if (room.reportDeadline === null && room.round.reports.some((report) => !report)) {
+          room.reportDeadline = room.deadline + ROOM_RULES.reportGraceMs;
+        } else {
+          for (let seat = 0; seat < 2; seat++) {
+            if (!room.round.reports[seat]) room.round.reports[seat] = seat === room.roles.offense
+              ? { passOpen: false, shotTiming: 'normal', timeout: true }
+              : { defenseTiming: 'normal', timeout: true };
+          }
+          resolvePlay(room, room.reportDeadline ?? room.deadline, events);
         }
-        resolvePlay(room, room.deadline, events);
       }
     }
   }
@@ -453,6 +464,7 @@ export function roomAction(room, seat, action, now, { random = Math.random } = {
   }
   const player = room.players[seat];
   const fail = (code) => emit(events, 'error', { code }, seat);
+  if (action.type === 'report' && Number.isInteger(action.round) && action.round < room.roundIndex) return events;
   if (room.phase === 'ended' && action.type !== 'reconnect') {
     fail('game_ended');
     return events;
@@ -575,6 +587,7 @@ export function roomAction(room, seat, action, now, { random = Math.random } = {
       return events;
     }
     case 'report': {
+      if (!Number.isInteger(action.round) || action.round < 1 || action.round !== room.roundIndex) return fail('invalid_report_round'), events;
       if (room.phase !== 'play') return fail('not_play_phase'), events;
       if (room.round.reports[seat]) return fail('report_already_received'), events;
       if (seat === room.roles.offense) {

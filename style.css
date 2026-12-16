@@ -158,6 +158,7 @@ body.board #attract .lb{position:relative;left:auto;bottom:auto;width:min(900px,
 #cards.shooting .card:not(.power){box-shadow:0 0 2.4vh rgba(57,217,138,.8);outline:.25vh solid var(--ok)}
 #cards.blocking .card:not(.power){background:var(--them);color:#fff;box-shadow:0 0 2.4vh rgba(255,90,31,.72);outline:.25vh solid var(--them)}
 #cards.blocking.locked .card:not(.power){opacity:1}
+body.online-game #cards.def .card.sel:not(.power){background:#fff;color:#06203d;outline:.4vh solid var(--them);outline-offset:.15vh;box-shadow:0 2.2vh 0 rgba(0,0,0,.4)}
 #cards.passing .card:not(.power) span,#cards.shooting .card:not(.power) span{font-size:clamp(12px,2vh,20px);letter-spacing:.1em}
 #cards.blocking .card:not(.power) span{font-size:clamp(12px,2vh,20px);letter-spacing:.1em}
 @keyframes passOpenPulse{to{filter:brightness(1.25);box-shadow:0 0 2.8vh rgba(57,217,138,.95)}}
@@ -255,7 +256,11 @@ body.paused #hud{pointer-events:none}
 #energy i #energyFill{display:block;width:100%;height:100%;background:var(--ok);transform:scaleX(0);transform-origin:left}
 #connectionNotice{position:absolute;z-index:5;left:50%;top:10vh;transform:translateX(-50%);max-width:90vw;padding:.8vh 1.4vw;border:1px solid rgba(255,255,255,.32);border-radius:1vh;background:rgba(11,16,32,.92);font-size:clamp(12px,2vh,19px);font-weight:850;text-align:center;pointer-events:none}
 body.online-game #scout,body.online-game .card .pct{display:none}
+body.online-game #call span{display:-webkit-box;max-height:2.4em;overflow:hidden;font-size:clamp(10px,1.5vh,14px);line-height:1.2;-webkit-box-orient:vertical;-webkit-line-clamp:2}
 body.online-available #onlineHow{display:inline}
+#onlineRematch,#onlineBackTitle{width:min(360px,76vw)}
+#onlineBackTitle{min-height:5.5vh;padding:1vh 1.6vw;border:1px solid rgba(255,255,255,.28);border-radius:10vh;background:#0b1020;color:#fff;font-size:clamp(15px,2.4vh,23px);font-weight:900;letter-spacing:.08em;box-shadow:0 .5vh 0 rgba(0,0,0,.45)}
+#onlineBackTitle:focus-visible{outline:2px solid #fff;outline-offset:3px}
 @media (max-aspect-ratio:1/1){
   #touchActions{right:50%;bottom:calc(3vh + var(--music-clearance));transform:translateX(50%);gap:2vw}
   #peek{transform:none}

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { advanceRoom, createRoom, ROOM_RULES, roomAction } from '../server/room.js';
+import { advanceRoom, createRoom, nextRoomDeadline, ROOM_RULES, roomAction } from '../server/room.js';
 
 const random = () => 0.4;
 
@@ -13,17 +13,22 @@ function readyRoom(options = {}) {
   return room;
 }
 
-function playRound(room, picks = [1, 2], reports = {}) {
+function enterPlay(room, picks = [1, 2]) {
   const at = room.lastNow;
   for (let seat = 0; seat < 2; seat++) {
     roomAction(room, seat, { type: 'pick', lane: picks[seat] }, at, { random });
     roomAction(room, seat, { type: 'lock' }, at, { random });
   }
   assert.equal(room.phase, 'play');
+  return { round: room.roundIndex, deadline: room.deadline, at };
+}
+
+function playRound(room, picks = [1, 2], reports = {}) {
+  const { round, at } = enterPlay(room, picks);
   const offense = room.roles.offense;
   const defense = room.roles.defense;
-  roomAction(room, offense, { type: 'report', passOpen: true, shotProgress: 0.5, ...reports.offense }, at, { random });
-  return roomAction(room, defense, { type: 'report', defenseTiming: 'normal', ...reports.defense }, at, { random });
+  roomAction(room, offense, { type: 'report', round, passOpen: true, shotProgress: 0.5, ...reports.offense }, at, { random });
+  return roomAction(room, defense, { type: 'report', round, defenseTiming: 'normal', ...reports.defense }, at, { random });
 }
 
 test('a complete two-player game advances through alternating call and play phases to the 150-second clock', () => {
@@ -32,7 +37,7 @@ test('a complete two-player game advances through alternating call and play phas
   roomAction(room, 1, { type: 'join', nickname: 'TWO' }, 1, { random });
   const events = advanceRoom(room, 3_001, { random });
   while (room.phase !== 'ended') {
-    const deadline = room.deadline;
+    const deadline = nextRoomDeadline(room);
     events.push(...advanceRoom(room, deadline, { random }));
   }
 
@@ -72,6 +77,49 @@ test('a closed pass does not score, while a client-reported foul awards the offe
   assert.equal(result.data.points[offenseSeat], 1);
 });
 
+test('reports received during the 1500ms play grace period count toward the round result', () => {
+  const room = readyRoom();
+  const { round, deadline } = enterPlay(room);
+  const offense = room.roles.offense, defense = room.roles.defense;
+
+  const atDeadline = advanceRoom(room, deadline, { random });
+  assert.equal(room.phase, 'play');
+  assert.equal(atDeadline.some((event) => event.type === 'round_result'), false);
+
+  roomAction(room, offense, { type: 'report', round, passOpen: true, shotProgress: 0.5 }, deadline + 1_000, { random });
+  const resultEvents = roomAction(room, defense, { type: 'report', round, defenseTiming: 'normal' }, deadline + 1_000, { random });
+  const result = resultEvents.find((event) => event.type === 'round_result');
+  assert.ok(result);
+  assert.ok(result.data.points[offense] > 0);
+});
+
+test('missing play reports use timeout defaults only after the full 1500ms grace period', () => {
+  const room = readyRoom();
+  const { deadline } = enterPlay(room);
+
+  const beforeGraceEnds = advanceRoom(room, deadline + ROOM_RULES.reportGraceMs - 1, { random });
+  assert.equal(room.phase, 'play');
+  assert.equal(beforeGraceEnds.some((event) => event.type === 'round_result'), false);
+
+  const atGraceEnd = advanceRoom(room, deadline + ROOM_RULES.reportGraceMs, { random });
+  assert.ok(atGraceEnd.some((event) => event.type === 'round_result'));
+  assert.equal(room.phase, 'call');
+});
+
+test('reports from an older round are silently ignored after the next round starts', () => {
+  const room = readyRoom();
+  const { round, at } = enterPlay(room);
+  const offense = room.roles.offense, defense = room.roles.defense;
+  roomAction(room, offense, { type: 'report', round, passOpen: true, shotProgress: 0.5 }, at, { random });
+  const events = roomAction(room, defense, { type: 'report', round, defenseTiming: 'normal' }, at, { random });
+  assert.ok(events.some((event) => event.type === 'round_result'));
+  assert.equal(room.phase, 'call');
+
+  const stale = roomAction(room, room.roles.offense, { type: 'report', round, passOpen: true, shotProgress: 0.5 }, room.lastNow, { random });
+  assert.equal(stale.some((event) => event.type === 'error'), false);
+  assert.deepEqual(room.round.reports, [null, null]);
+});
+
 test('HUDDLE blocks card changes, fills ace energy, and a 3-POINTER uses the existing perfect-shot score', () => {
   const room = readyRoom();
   const at = room.lastNow;
@@ -94,8 +142,8 @@ test('HUDDLE blocks card changes, fills ace energy, and a 3-POINTER uses the exi
   const playEvents = roomAction(room, defenseSeat, { type: 'lock' }, chargedAt, { random });
   assert.equal(room.round.powers.offense, true);
   assert.equal(room.players[offenseSeat].energy, 0);
-  roomAction(room, offenseSeat, { type: 'report', passOpen: true, shotProgress: 0.5 }, chargedAt, { random });
-  const resultEvents = roomAction(room, defenseSeat, { type: 'report', defenseTiming: 'normal' }, chargedAt, { random });
+  roomAction(room, offenseSeat, { type: 'report', round: room.roundIndex, passOpen: true, shotProgress: 0.5 }, chargedAt, { random });
+  const resultEvents = roomAction(room, defenseSeat, { type: 'report', round: room.roundIndex, defenseTiming: 'normal' }, chargedAt, { random });
   assert.ok(playEvents.some((event) => event.type === 'round_play'));
   assert.equal(resultEvents.find((event) => event.type === 'round_result').data.points[offenseSeat], 4);
   assert.equal(room.players[offenseSeat].powerUses.offense, 1);
@@ -178,8 +226,8 @@ test('offense and defense aces are each limited to two uses per match', () => {
     roomAction(room, defense, { type: 'pick', lane: 1 }, at, { random });
     roomAction(room, offense, { type: 'lock' }, at, { random });
     roomAction(room, defense, { type: 'lock' }, at, { random });
-    roomAction(room, offense, { type: 'report', passOpen: true, shotProgress: 0.5 }, at, { random });
-    const events = roomAction(room, defense, { type: 'report', defenseTiming: 'normal' }, at, { random });
+    roomAction(room, offense, { type: 'report', round: room.roundIndex, passOpen: true, shotProgress: 0.5 }, at, { random });
+    const events = roomAction(room, defense, { type: 'report', round: room.roundIndex, defenseTiming: 'normal' }, at, { random });
     outcomes.push(events.find((event) => event.type === 'round_result').data.points[defense]);
   }
 
