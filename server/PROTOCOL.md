@@ -5,7 +5,7 @@ This service runs the **Coach vs Coach** online mode. It is separate from the bo
 ## Common rules
 
 - Every client message is one JSON object with a `type` property. Binary frames, malformed JSON, non-object JSON, or messages larger than 2,048 UTF-8 bytes are rejected. Each WebSocket may send at most 20 messages in a rolling one-second window; an over-limit connection is closed.
-- `nickname` is one to three ASCII letters (`A`–`Z`, case-insensitive); the server returns it uppercase. Do not send email, account IDs, or other personal data. A challenge `playerName` is a public display label of at most 32 characters.
+- `nickname` is one to three ASCII letters (`A`–`Z`, case-insensitive); the server returns it uppercase. Do not send email, account IDs, or other personal data. A challenge `playerName` is a public display label of at most 32 characters and is never used as a match nickname.
 - Server-to-client messages are objects of the form `{ "type": "...", ...fields }`. A private event is sent only to its named seat/connection; clients must not expect hidden card values before `round_play`.
 - Room codes are four uppercase letters from `ABCDEFGHJKLMNPQRSTUVWXYZ` (no `0`, `O`, `1`, or `I`). Tickets are opaque capabilities: keep them private and use them only to join their room.
 
@@ -21,17 +21,23 @@ Connect `/lobby`, then send one of the following.
 
 The first player receives `{ "type": "quick_queued", "deadline": 1800000015000 }` (the value is an illustrative absolute server timestamp). If another player joins first, both receive `quick_matched` with the same `code`, their `seat` (`0` or `1`), a private `ticket`, their normalized nickname, and the opponent's nickname. Reconnect to `/room/<CODE>` and send `{ "type": "join", "ticket": "..." }` as the first room message. If no opponent is found within 15 seconds, the queued connection receives `{ "type": "fallback_ai", "nickname": "ACE" }`; the lobby does not silently convert the match into a two-human room.
 
+### Private room codes
+
+Create a private room with `{ "type": "room_create", "nickname": "ACE" }`. The creator receives `{ "type": "room_created", "code": "ABCD", "seat": 0, "ticket": "..." }` and may share the four-letter code with one friend. An unmatched code and its ticket expire ten minutes after creation; private rooms are never included in `challenge_list`.
+
+Join with `{ "type": "room_join", "code": "ABCD", "nickname": "BOB" }`. When the code is valid and unused, both players receive `room_matched` with the same `code`, their own `seat` and private `ticket`, and the opponent's nickname. The room then follows the normal `/room/<CODE>` ticket join flow. Invalid or expired codes return `room_not_found`; a second join after matching returns `room_full`. Sending `challenge_leave` or disconnecting the creator cancels an unmatched private room and revokes its ticket.
+
 ### Challenge rooms
 
 Create a player challenge room with:
 
 ```json
-{ "type": "challenge_create", "playerName": "Jordan", "managementCode": "at-least-8-characters" }
+{ "type": "challenge_create", "playerName": "Jordan", "nickname": "JRD", "managementCode": "at-least-8-characters" }
 ```
 
-The management code must be 8–128 characters. Only its SHA-256 digest is stored; the raw code is discarded. The creator receives `challenge_created` with the room `code`, seat `0`, and an owner `ticket`. The public room list is requested with `{ "type": "challenge_list" }`; its `challenge_list.rooms[]` entries contain `code`, `playerName`, `status`, `queued`, `games`, and the room leaderboard, but never management credentials.
+The creator's `nickname` is independently validated as one to three ASCII letters and used for the owner's room ticket; it is not derived from `playerName`. The management code must be 8–128 characters. Only its SHA-256 digest is stored; the raw code is discarded. The creator receives `challenge_created` with the room `code`, seat `0`, and an owner `ticket`. The public room list is requested with `{ "type": "challenge_list" }`; its `challenge_list.rooms[]` entries contain `code`, `playerName`, `status`, `queued`, `games`, and the room leaderboard, but never management credentials.
 
-Join a challenge queue with `{ "type": "challenge_join", "code": "ABCD", "nickname": "ACE" }`. The next available challenger receives `challenge_matched` (seat `1`, `code`, `ticket`, opponent name, and match ID); if a match is active, the challenger receives `challenge_queued` with their queue position. Send `{ "type": "challenge_leave" }` to leave waiting queues. At match end, the leaderboard is updated and the next challenger is automatically assigned; an empty queue leaves the challenge open for the next arrival. Rankings sort by wins, points scored, then name.
+Join a challenge queue with `{ "type": "challenge_join", "code": "ABCD", "nickname": "ACE" }`. The next available challenger receives `challenge_matched` (seat `1`, `code`, `ticket`, opponent name, and match ID); if a match is active, the challenger receives `challenge_queued` with their initial position. Whenever the queue changes, each waiting challenger also receives `challenge_queue_position` with the current `code` and one-based `position`, including after another challenger leaves or the next match is assigned. Send `{ "type": "challenge_leave" }` to leave waiting queues. At match end, the leaderboard is updated and the next challenger is automatically assigned; an empty queue leaves the challenge open for the next arrival. Rankings sort by wins, points scored, then name.
 
 Lobby errors use `{ "type": "error", "code": "..." }`. Common codes include `invalid_nickname`, `invalid_challenge`, `room_not_found`, `already_queued`, and `unknown_action`.
 
@@ -76,6 +82,6 @@ Accepted defense values are `perfect`, `normal`, `bad`, `STUFF` (perfect block),
 
 ## Disconnect and errors
 
-On socket close, the seat is marked disconnected. If it has not reconnected within 10 seconds, `ai_takeover` announces the seat and the room AI supplies its missing call/report actions. A valid pre-takeover reconnect uses the same private ticket and sends the normal `join` frame again.
+On socket close, the seat is marked disconnected. If it has not reconnected within 10 seconds, `ai_takeover` announces the seat and the room AI supplies its missing call/report actions. A valid pre-takeover reconnect uses the same private ticket and sends the normal `join` frame again. The server follows the `reconnected` event with a seat-private `snapshot` containing the current phase, timing, roles, scores, player state, and round state. During `call`, the snapshot includes only the recipient's selected lane; opponent lanes remain `null` until the normal `round_play` reveal. Private energy, power-use, and peek-grace fields are populated only for the recipient and `null` for the opponent.
 
-Room errors use `{ "type": "error", "code": "..." }`. Relevant codes include `invalid_ticket`, `seat_in_use`, `invalid_lane`, `huddle_locked`, `energy_not_full`, `power_limit`, `invalid_pass_report`, `invalid_shot_progress`, `invalid_defense_timing`, and `report_already_received`.
+Room errors use `{ "type": "error", "code": "..." }`. Relevant codes include `invalid_ticket`, `seat_in_use`, `game_ended`, `invalid_lane`, `huddle_locked`, `energy_not_full`, `power_limit`, `invalid_pass_report`, `invalid_shot_progress`, `invalid_defense_timing`, and `report_already_received`. A late report after `game_end` may receive `game_ended`; clients can safely ignore it as an expected end-of-match response.

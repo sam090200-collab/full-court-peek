@@ -23,13 +23,6 @@ function listen(socket, type, callback) {
   };
 }
 
-function randomManagementCode() {
-  const bytes = new Uint8Array(24);
-  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
-  else for (let index = 0; index < bytes.length; index++) bytes[index] = Math.floor(Math.random() * 256);
-  return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
 function validPlayerName(value) {
   return typeof value === 'string'
     && value.trim().length > 0
@@ -119,15 +112,15 @@ export class DuelClient {
     return this._sendLobby({ type: 'challenge_leave' });
   }
 
-  createRoom(name) {
-    if (!validPlayerName(name)) return this._invalid('invalid_challenge');
-    return this._createRoom(name.trim(), randomManagementCode());
+  createRoom(nickname) {
+    if (!this._validNickname(nickname)) return this._invalid('invalid_nickname');
+    return this._sendLobby({ type: 'room_create', nickname });
   }
 
-  joinRoom(code, name) {
+  joinRoom(code, nickname) {
     if (typeof code !== 'string' || !ROOM_CODE.test(code)) return this._invalid('room_not_found');
-    if (!this._validNickname(name)) return this._invalid('invalid_nickname');
-    const action = { type: 'challenge_join', code, nickname: name };
+    if (!this._validNickname(nickname)) return this._invalid('invalid_nickname');
+    const action = { type: 'room_join', code, nickname };
     this.lobbyIntent = action;
     return this._sendLobby(action);
   }
@@ -136,15 +129,20 @@ export class DuelClient {
     return this._sendLobby({ type: 'challenge_list' });
   }
 
-  hostProRoom(playerName, adminCode) {
+  hostProRoom(playerName, adminCode, nickname) {
     if (!validPlayerName(playerName) || typeof adminCode !== 'string' || adminCode.length < 8 || adminCode.length > 128) {
       return this._invalid('invalid_challenge');
     }
-    return this._createRoom(playerName.trim(), adminCode);
+    if (!this._validNickname(nickname)) return this._invalid('invalid_nickname');
+    return this._createProRoom(playerName.trim(), nickname, adminCode);
   }
 
   joinProQueue(roomId, name) {
-    return this.joinRoom(roomId, name);
+    if (typeof roomId !== 'string' || !ROOM_CODE.test(roomId)) return this._invalid('room_not_found');
+    if (!this._validNickname(name)) return this._invalid('invalid_nickname');
+    const action = { type: 'challenge_join', code: roomId, nickname: name };
+    this.lobbyIntent = action;
+    return this._sendLobby(action);
   }
 
   pick(lane) {
@@ -190,8 +188,8 @@ export class DuelClient {
     this.room?.socket.close(1000, 'client closed');
   }
 
-  _createRoom(playerName, managementCode) {
-    const sent = this._sendLobby({ type: 'challenge_create', playerName, managementCode });
+  _createProRoom(playerName, nickname, managementCode) {
+    const sent = this._sendLobby({ type: 'challenge_create', playerName, nickname, managementCode });
     if (sent) this.lobbyIntent = null;
     return sent;
   }
@@ -258,13 +256,18 @@ export class DuelClient {
     switch (message.type) {
       case 'quick_matched':
       case 'challenge_matched':
+      case 'room_matched':
         this.lobbyIntent = null;
         this._emit('matched', this._publicMatch(message));
         this._connectRoom(message.code, message.ticket, message.seat);
         break;
+      case 'room_created':
+        this._emit('room_code', { code: message.code, seat: message.seat, kind: 'private' });
+        this._connectRoom(message.code, message.ticket, message.seat);
+        break;
       case 'challenge_created':
         this.lobbyIntent = null;
-        this._emit('room_code', { code: message.code, seat: message.seat, playerName: message.playerName });
+        this._emit('room_code', { code: message.code, seat: message.seat, playerName: message.playerName, kind: 'pro' });
         this._connectRoom(message.code, message.ticket, message.seat);
         break;
       case 'fallback_ai':
@@ -273,6 +276,13 @@ export class DuelClient {
         break;
       case 'challenge_queued':
         this._emit('queue_position', { code: message.code, position: message.position });
+        break;
+      case 'challenge_queue_position':
+        this._emit('queue_position', { code: message.code, position: message.position });
+        break;
+      case 'challenge_opponent':
+        this._emit('matched', this._publicMatch(message));
+        this._emit('state', { ...message });
         break;
       case 'challenge_list':
         this._emit('pro_rooms', { rooms: message.rooms ?? [] });
@@ -295,6 +305,7 @@ export class DuelClient {
       this._emit('error', { code: 'invalid_match' });
       return;
     }
+    if (this.room && this.roomCode === code && this.ownSeat === seat && this.#roomTicket === ticket) return;
     const previousRoom = this.room;
     this.room = null;
     this.roomGeneration++;
@@ -354,7 +365,7 @@ export class DuelClient {
     const message = this._parseMessage(raw);
     if (!message) return;
     if (message.type === 'error') {
-      this._emit('error', { ...message });
+      if (message.code !== 'game_ended') this._emit('error', { ...message });
       return;
     }
     if (message.type === 'player_joined' || message.type === 'reconnected') this.roomAttempts = 0;

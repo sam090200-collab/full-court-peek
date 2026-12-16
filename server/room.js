@@ -55,6 +55,53 @@ function validNickname(value) {
   return typeof value === 'string' && /^[A-Za-z]{1,3}$/.test(value);
 }
 
+function roomSnapshot(room, seat) {
+  const players = room.players.map((player, index) => ({
+    nickname: player.nickname,
+    score: player.score,
+    connected: player.connected,
+    ai: player.ai,
+    disconnectAt: player.disconnectAt,
+    lane: room.phase === 'call' && index !== seat ? null : player.lane,
+    locked: player.locked,
+    huddle: player.huddle,
+    turned: player.turned,
+    turnKind: player.turnKind,
+    fakeTurnEndsAt: player.fakeTurnEndsAt,
+    fakeTurns: player.fakeTurns,
+    energy: index === seat ? player.energy : null,
+    energyUpdatedAt: index === seat ? player.energyUpdatedAt : null,
+    powerActive: index === seat ? player.powerActive : null,
+    powerUses: index === seat ? { ...player.powerUses } : null,
+    techFouls: player.techFouls,
+    peeking: index === seat ? player.peeking : null,
+    peekGraceUntil: index === seat ? player.peekGraceUntil : null,
+  }));
+  return {
+    code: room.code,
+    createdAt: room.createdAt,
+    at: room.lastNow,
+    gameDuration: room.gameDuration,
+    phase: room.phase,
+    deadline: room.deadline,
+    startedAt: room.startedAt,
+    gameEndAt: room.gameEndAt,
+    endedAt: room.endedAt,
+    endReason: room.endReason,
+    roundIndex: room.roundIndex,
+    roles: { ...room.roles },
+    scores: room.players.map((player) => player.score),
+    techFouls: room.players.map((player) => player.techFouls),
+    players,
+    round: room.round ? {
+      picks: room.phase === 'call' ? room.players.map((player, index) => (index === seat ? player.lane : null)) : [...room.round.picks],
+      powers: { ...room.round.powers },
+      locked: room.players.map((player) => player.locked),
+      reportsReceived: room.round.reports.map(Boolean),
+    } : null,
+  };
+}
+
 function randomLane(random) {
   return 1 + Math.min(2, Math.floor(random() * 3));
 }
@@ -417,9 +464,11 @@ export function roomAction(room, seat, action, now, { random = Math.random } = {
       if (!validNickname(action.nickname)) return fail('invalid_nickname'), events;
       if (player.nickname) {
         if (player.ai) return fail('ai_controlled'), events;
+        const reconnecting = !player.connected;
         player.connected = true;
         player.disconnectAt = null;
         emit(events, 'reconnected', { seat }, 'both');
+        if (reconnecting) emit(events, 'snapshot', roomSnapshot(room, seat), seat);
         return events;
       }
       if (room.phase !== 'waiting') return fail('room_started'), events;

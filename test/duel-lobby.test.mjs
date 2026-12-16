@@ -4,6 +4,7 @@ import {
   advanceLobby,
   consumeRateLimit,
   createLobby,
+  disconnectLobby,
   finishChallenge,
   lobbyAction,
   ROOM_CODE_ALPHABET,
@@ -53,12 +54,68 @@ test('quick matching returns fallback_ai after exactly 15 seconds without a part
   assert.equal(lobby.quickQueue.length, 0);
 });
 
+test('private rooms issue a host ticket, stay out of public pro rooms, and match both seats', () => {
+  const lobby = createLobby();
+  const options = deterministicOptions();
+  const created = lobbyAction(lobby, 'host', { type: 'room_create', nickname: 'jrd' }, 100, options);
+  const room = eventFor(created, 'room_created', 'host').data;
+
+  assert.match(room.code, /^[A-HJ-NP-Z]{4}$/);
+  assert.equal(room.seat, 0);
+  assert.equal(verifyTicket(lobby, room.ticket, room.code, 100).nickname, 'JRD');
+  assert.deepEqual(lobbyAction(lobby, 'viewer', { type: 'challenge_list' }, 101, options)[0].data.rooms, []);
+
+  const joined = lobbyAction(lobby, 'friend', { type: 'room_join', code: room.code, nickname: 'ace' }, 102, options);
+  const hostMatch = eventFor(joined, 'room_matched', 'host').data;
+  const friendMatch = eventFor(joined, 'room_matched', 'friend').data;
+  assert.deepEqual({ code: hostMatch.code, seat: hostMatch.seat, opponent: hostMatch.opponent }, {
+    code: room.code, seat: 0, opponent: 'ACE',
+  });
+  assert.deepEqual({ code: friendMatch.code, seat: friendMatch.seat, opponent: friendMatch.opponent }, {
+    code: room.code, seat: 1, opponent: 'JRD',
+  });
+  assert.equal(verifyTicket(lobby, hostMatch.ticket, room.code, 102).seat, 0);
+  assert.equal(verifyTicket(lobby, friendMatch.ticket, room.code, 102).seat, 1);
+  assert.equal(eventFor(lobbyAction(lobby, 'another', { type: 'room_join', code: room.code, nickname: 'xyz' }, 103, options), 'error').data.code, 'room_full');
+});
+
+test('an unmatched private room expires after ten minutes and its ticket is revoked', () => {
+  const lobby = createLobby();
+  const options = deterministicOptions();
+  const room = eventFor(lobbyAction(lobby, 'host', { type: 'room_create', nickname: 'JRD' }, 5_000, options), 'room_created').data;
+
+  assert.equal(advanceLobby(lobby, 604_999).length, 0);
+  assert.ok(verifyTicket(lobby, room.ticket, room.code, 604_999));
+  const expired = advanceLobby(lobby, 605_000);
+  assert.ok(eventFor(expired, 'room_expired', 'host'));
+  assert.equal(lobby.rooms[room.code], undefined);
+  assert.equal(verifyTicket(lobby, room.ticket, room.code, 605_000), null);
+  assert.equal(eventFor(lobbyAction(lobby, 'friend', { type: 'room_join', code: room.code, nickname: 'ACE' }, 605_000, options), 'error').data.code, 'room_not_found');
+});
+
+test('cancelling or disconnecting the private room owner revokes the unmatched room ticket', () => {
+  for (const cleanup of [
+    (lobby) => lobbyAction(lobby, 'host', { type: 'challenge_leave' }, 20, deterministicOptions()),
+    (lobby) => disconnectLobby(lobby, 'host'),
+  ]) {
+    const lobby = createLobby();
+    const created = lobbyAction(lobby, 'host', { type: 'room_create', nickname: 'JRD' }, 10, deterministicOptions());
+    const room = eventFor(created, 'room_created').data;
+
+    cleanup(lobby);
+
+    assert.equal(lobby.rooms[room.code], undefined);
+    assert.equal(verifyTicket(lobby, room.ticket, room.code, 20), null);
+  }
+});
+
 test('challenge rooms list publicly, queue challengers, rotate after each match, and rank results', () => {
   const lobby = createLobby();
   const options = deterministicOptions();
   const created = lobbyAction(lobby, 'manager', {
     type: 'challenge_create',
     playerName: 'Jordan',
+    nickname: 'JRD',
     managerHash: 'a'.repeat(64),
   }, 0, options);
   const room = eventFor(created, 'challenge_created', 'manager').data;
@@ -96,6 +153,59 @@ test('challenge rooms list publicly, queue challengers, rotate after each match,
   assert.equal(ranked.leaderboard[0].nickname, 'BBB');
 });
 
+test('challenge display name is separate from the owner match nickname', () => {
+  const lobby = createLobby();
+  const options = deterministicOptions();
+  const created = lobbyAction(lobby, 'manager', {
+    type: 'challenge_create',
+    playerName: 'Jordan',
+    nickname: 'JRD',
+    managerHash: 'c'.repeat(64),
+  }, 0, options);
+  const room = eventFor(created, 'challenge_created', 'manager').data;
+
+  assert.equal(room.playerName, 'Jordan');
+  assert.equal(verifyTicket(lobby, room.ticket, room.code).nickname, 'JRD');
+});
+
+test('challenge queue positions are pushed again when queued players leave or rotate', () => {
+  const lobby = createLobby();
+  const options = deterministicOptions();
+  const code = eventFor(lobbyAction(lobby, 'manager', {
+    type: 'challenge_create',
+    playerName: 'Jordan',
+    nickname: 'JRD',
+    managerHash: 'd'.repeat(64),
+  }, 0, options), 'challenge_created').data.code;
+  lobbyAction(lobby, 'first', { type: 'challenge_join', code, nickname: 'AAA' }, 1, options);
+  lobbyAction(lobby, 'second', { type: 'challenge_join', code, nickname: 'BBB' }, 2, options);
+  const third = lobbyAction(lobby, 'third', { type: 'challenge_join', code, nickname: 'CCC' }, 3, options);
+
+  assert.deepEqual(eventFor(third, 'challenge_queue_position', 'second').data, { code, position: 1 });
+  assert.deepEqual(eventFor(third, 'challenge_queue_position', 'third').data, { code, position: 2 });
+
+  const left = lobbyAction(lobby, 'second', { type: 'challenge_leave' }, 4, options);
+  assert.deepEqual(eventFor(left, 'challenge_queue_position', 'third').data, { code, position: 1 });
+
+  lobbyAction(lobby, 'fourth', { type: 'challenge_join', code, nickname: 'DDD' }, 5, options);
+  const rotated = finishChallenge(lobby, code, { matchId: 1, scores: [1, 0] }, 6, options);
+  assert.deepEqual(eventFor(rotated, 'challenge_queue_position', 'fourth').data, { code, position: 1 });
+});
+
+test('disconnecting a queued challenger pushes updated positions to the remaining queue', () => {
+  const lobby = createLobby();
+  const options = deterministicOptions();
+  const code = eventFor(lobbyAction(lobby, 'manager', {
+    type: 'challenge_create', playerName: 'Jordan', nickname: 'JRD', managerHash: 'e'.repeat(64),
+  }, 0, options), 'challenge_created').data.code;
+  lobbyAction(lobby, 'first', { type: 'challenge_join', code, nickname: 'AAA' }, 1, options);
+  lobbyAction(lobby, 'second', { type: 'challenge_join', code, nickname: 'BBB' }, 2, options);
+  lobbyAction(lobby, 'third', { type: 'challenge_join', code, nickname: 'CCC' }, 3, options);
+
+  const events = disconnectLobby(lobby, 'second');
+  assert.deepEqual(eventFor(events, 'challenge_queue_position', 'third').data, { code, position: 1 });
+});
+
 test('invalid names and room codes are rejected without entering queues', () => {
   const lobby = createLobby();
   const options = deterministicOptions();
@@ -110,6 +220,7 @@ test('player display names cannot collide with JavaScript object prototype prope
   const created = lobbyAction(lobby, 'manager', {
     type: 'challenge_create',
     playerName: '__proto__',
+    nickname: 'PRO',
     managerHash: 'b'.repeat(64),
   }, 0, options);
   const code = eventFor(created, 'challenge_created', 'manager').data.code;

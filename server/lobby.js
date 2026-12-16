@@ -1,5 +1,5 @@
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-export const LOBBY_RULES = Object.freeze({ quickMatchMs: 15_000, messagesPerSecond: 20, maxMessageBytes: 2_048 });
+export const LOBBY_RULES = Object.freeze({ quickMatchMs: 15_000, privateRoomMs: 600_000, messagesPerSecond: 20, maxMessageBytes: 2_048 });
 
 const validNickname = (value) => typeof value === 'string' && /^[A-Za-z]{1,3}$/.test(value);
 const normalizeNickname = (value) => value.toUpperCase();
@@ -57,6 +57,14 @@ export function advanceLobby(lobby, now) {
     else waiting.push(entry);
   }
   lobby.quickQueue = waiting;
+  for (const [code, room] of Object.entries(lobby.rooms)) {
+    if (room.kind !== 'private' || room.matched || room.expiresAt > now) continue;
+    delete lobby.rooms[code];
+    for (const [token, ticket] of Object.entries(lobby.tickets)) {
+      if (ticket.roomCode === code) delete lobby.tickets[token];
+    }
+    send(events, room.ownerConnectionId, 'room_expired', { code });
+  }
   return events;
 }
 
@@ -80,8 +88,15 @@ function publicChallenge(challenge) {
   };
 }
 
+function updateQueuePositions(events, challenge) {
+  challenge.queue.forEach((entry, index) => {
+    send(events, entry.connectionId, 'challenge_queue_position', { code: challenge.code, position: index + 1 });
+  });
+}
+
 function activateNextChallenger(lobby, challenge, now, events, options) {
   const next = challenge.queue.shift();
+  updateQueuePositions(events, challenge);
   if (!next) {
     challenge.active = null;
     send(events, challenge.ownerConnectionId, 'challenge_waiting', { code: challenge.code });
@@ -136,9 +151,57 @@ export function lobbyAction(lobby, connectionId, action, now, options = {}) {
       }
       return events;
     }
+    case 'room_create': {
+      if (!validNickname(action.nickname)) {
+        send(events, connectionId, 'error', { code: 'invalid_nickname' });
+        return events;
+      }
+      const code = createRoomCode(lobby, randomOptions.random);
+      const nickname = normalizeNickname(action.nickname);
+      const expiresAt = now + LOBBY_RULES.privateRoomMs;
+      const ticket = makeTicket(lobby, code, 0, nickname, connectionId, randomOptions.ticketFactory);
+      lobby.rooms[code] = { kind: 'private', createdAt: now, expiresAt, ownerConnectionId: connectionId, ownerNickname: nickname, ownerTicket: ticket, matched: false };
+      send(events, connectionId, 'room_created', { code, seat: 0, ticket });
+      return events;
+    }
+    case 'room_join': {
+      if (!validNickname(action.nickname)) {
+        send(events, connectionId, 'error', { code: 'invalid_nickname' });
+        return events;
+      }
+      const room = lobby.rooms[action.code];
+      if (!validCode(action.code) || !room || room.kind !== 'private') {
+        send(events, connectionId, 'error', { code: 'room_not_found' });
+        return events;
+      }
+      if (room.ownerConnectionId === connectionId) {
+        send(events, connectionId, 'error', { code: 'cannot_join_self' });
+        return events;
+      }
+      if (room.matched) {
+        send(events, connectionId, 'error', { code: 'room_full' });
+        return events;
+      }
+      const nickname = normalizeNickname(action.nickname);
+      const ticket = makeTicket(lobby, action.code, 1, nickname, connectionId, randomOptions.ticketFactory);
+      const ownerTicket = room.ownerTicket;
+      room.matched = true;
+      room.joinedAt = now;
+      room.guestConnectionId = connectionId;
+      room.guestNickname = nickname;
+      delete room.expiresAt;
+      delete room.ownerTicket;
+      send(events, room.ownerConnectionId, 'room_matched', {
+        code: action.code, seat: 0, ticket: ownerTicket, opponent: nickname,
+      });
+      send(events, connectionId, 'room_matched', {
+        code: action.code, seat: 1, ticket, opponent: room.ownerNickname,
+      });
+      return events;
+    }
     case 'challenge_create': {
       const playerName = cleanPlayerName(action.playerName);
-      if (!playerName || typeof action.managerHash !== 'string' || !/^[a-f0-9]{64}$/i.test(action.managerHash)) {
+      if (!playerName || !validNickname(action.nickname) || typeof action.managerHash !== 'string' || !/^[a-f0-9]{64}$/i.test(action.managerHash)) {
         send(events, connectionId, 'error', { code: 'invalid_challenge' });
         return events;
       }
@@ -156,7 +219,7 @@ export function lobbyAction(lobby, connectionId, action, now, options = {}) {
         leaderboard: {},
         createdAt: now,
       };
-      challenge.ownerTicket = makeTicket(lobby, code, 0, playerName, connectionId, randomOptions.ticketFactory);
+      challenge.ownerTicket = makeTicket(lobby, code, 0, normalizeNickname(action.nickname), connectionId, randomOptions.ticketFactory);
       lobby.challenges[code] = challenge;
       lobby.rooms[code] = { kind: 'challenge', challengeCode: code, createdAt: now };
       send(events, connectionId, 'challenge_created', { code, seat: 0, ticket: challenge.ownerTicket, playerName });
@@ -192,15 +255,25 @@ export function lobbyAction(lobby, connectionId, action, now, options = {}) {
       } else {
         challenge.queue.push(challenger);
         send(events, connectionId, 'challenge_queued', { code: challenge.code, position: challenge.queue.length });
+        updateQueuePositions(events, challenge);
       }
       return events;
     }
     case 'challenge_leave': {
       let removed = false;
+      for (const [code, room] of Object.entries(lobby.rooms)) {
+        if (room.kind !== 'private' || room.matched || room.ownerConnectionId !== connectionId) continue;
+        delete lobby.rooms[code];
+        for (const [token, ticket] of Object.entries(lobby.tickets)) {
+          if (ticket.roomCode === code) delete lobby.tickets[token];
+        }
+        removed = true;
+      }
       for (const challenge of Object.values(lobby.challenges)) {
         const before = challenge.queue.length;
         challenge.queue = challenge.queue.filter((entry) => entry.connectionId !== connectionId);
         removed ||= challenge.queue.length !== before;
+        if (challenge.queue.length !== before) updateQueuePositions(events, challenge);
       }
       const before = lobby.quickQueue.length;
       lobby.quickQueue = lobby.quickQueue.filter((entry) => entry.connectionId !== connectionId);
@@ -260,17 +333,30 @@ export function finishChallenge(lobby, code, result, now, options = {}) {
   return events;
 }
 
-export function verifyTicket(lobby, token, roomCode) {
+export function verifyTicket(lobby, token, roomCode, now = Date.now()) {
   const ticket = typeof token === 'string' ? lobby.tickets[token] : null;
   if (!ticket || ticket.roomCode !== roomCode) return null;
+  const room = lobby.rooms[roomCode];
+  if (room?.kind === 'private' && !room.matched && room.expiresAt <= now) return null;
   return { ...ticket };
 }
 
 export function disconnectLobby(lobby, connectionId) {
+  const events = [];
   lobby.quickQueue = lobby.quickQueue.filter((entry) => entry.connectionId !== connectionId);
-  for (const challenge of Object.values(lobby.challenges)) {
-    challenge.queue = challenge.queue.filter((entry) => entry.connectionId !== connectionId);
+  for (const [code, room] of Object.entries(lobby.rooms)) {
+    if (room.kind !== 'private' || room.matched || room.ownerConnectionId !== connectionId) continue;
+    delete lobby.rooms[code];
+    for (const [token, ticket] of Object.entries(lobby.tickets)) {
+      if (ticket.roomCode === code) delete lobby.tickets[token];
+    }
   }
+  for (const challenge of Object.values(lobby.challenges)) {
+    const before = challenge.queue.length;
+    challenge.queue = challenge.queue.filter((entry) => entry.connectionId !== connectionId);
+    if (challenge.queue.length !== before) updateQueuePositions(events, challenge);
+  }
+  return events;
 }
 
 export function consumeRateLimit(connection, now, limit = LOBBY_RULES.messagesPerSecond, windowMs = 1_000) {

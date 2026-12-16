@@ -148,7 +148,7 @@ class LocalDuelServer {
         socket.deliver({ type: 'error', code: 'ticket_required' });
         return;
       }
-      const ticket = verifyTicket(this.lobby, action.ticket, code);
+      const ticket = verifyTicket(this.lobby, action.ticket, code, this.clock.now);
       if (!ticket) {
         socket.deliver({ type: 'error', code: 'invalid_ticket' });
         socket.close(1008, 'invalid ticket');
@@ -193,7 +193,7 @@ class LocalDuelServer {
   closed(socket) {
     this.sockets.delete(socket);
     if (socket.meta.kind === 'lobby') {
-      disconnectLobby(this.lobby, socket.meta.connectionId);
+      this._dispatchLobby(disconnectLobby(this.lobby, socket.meta.connectionId));
       return;
     }
     if (socket.meta.seat === 0 || socket.meta.seat === 1) {
@@ -283,35 +283,85 @@ test('quick match emits fallback_ai at 15 seconds using the fake clock', async (
   client.close();
 });
 
+test('private room CREATE and JOIN share a code, match both players, and stay out of PRO ROOMS', async () => {
+  const server = new LocalDuelServer();
+  const host = clientFor(server);
+  const friend = clientFor(server);
+  const hostCodes = capture(host, 'room_code');
+  const hostMatches = capture(host, 'matched');
+  const friendMatches = capture(friend, 'matched');
+  const proRooms = capture(friend, 'pro_rooms');
+
+  host.createRoom('JRD');
+  await until(() => hostCodes.length === 1 && host.room, 'private room creation');
+  const code = hostCodes[0].code;
+  assert.match(code, /^[A-HJ-NP-Z]{4}$/);
+  friend.listProRooms();
+  await until(() => proRooms.length === 1, 'private room excluded from pro list');
+  assert.deepEqual(proRooms[0].rooms, []);
+
+  friend.joinRoom(code, 'ACE');
+  await until(() => hostMatches.length === 1 && friendMatches.length === 1, 'private room matching');
+  await until(() => host.room && friend.room && server.rooms.get(code)?.players.every((player) => player.nickname), 'both private room seats');
+  assert.equal(hostMatches[0].seat, 0);
+  assert.equal(friendMatches[0].seat, 1);
+  assert.equal(hostMatches[0].opponent, 'ACE');
+  assert.equal(friendMatches[0].opponent, 'JRD');
+  host.close();
+  friend.close();
+});
+
+test('game_ended is ignored as an expected post-match report error', async () => {
+  const server = new LocalDuelServer();
+  const { first } = await quickPair(server);
+  const errors = capture(first, 'error');
+
+  first.room.socket.deliver({ type: 'error', code: 'game_ended' });
+  assert.deepEqual(errors, []);
+  first.close();
+});
+
 test('challenge room codes, room listings, and queue positions follow the server lobby', async () => {
   const server = new LocalDuelServer();
   const host = clientFor(server);
   const firstChallenger = clientFor(server);
   const secondChallenger = clientFor(server);
+  const thirdChallenger = clientFor(server);
   const roomCodes = capture(host, 'room_code');
   const rooms = capture(secondChallenger, 'pro_rooms');
   const positions = capture(secondChallenger, 'queue_position');
+  const thirdPositions = capture(thirdChallenger, 'queue_position');
   const matches = capture(firstChallenger, 'matched');
+  const hostMatches = capture(host, 'matched');
   const hostErrors = capture(host, 'error');
 
-  host.hostProRoom('Jordan', 'private-admin-code-9');
+  host.hostProRoom('Jordan', 'private-admin-code-9', 'JRD');
   await until(() => roomCodes.length === 1 && host.room, 'host room creation');
   const code = roomCodes[0].code;
   assert.match(code, /^[A-HJ-NP-Z]{4}$/);
-  assert.equal(hostErrors.some((error) => error.code === 'invalid_nickname'), true);
+  assert.equal(hostErrors.length, 0);
+  assert.equal(server.rooms.get(code).players[0].nickname, 'JRD');
   secondChallenger.listProRooms();
   await until(() => rooms.length === 1, 'pro room list');
   assert.equal(rooms[0].rooms[0].playerName, 'Jordan');
 
   firstChallenger.joinProQueue(code, 'ABC');
   await until(() => matches.length === 1 && firstChallenger.room, 'first challenger match');
+  assert.equal(hostMatches[0].nickname, 'ABC');
   secondChallenger.joinProQueue(code, 'XYZ');
-  await until(() => positions.length === 1, 'queue position');
-  assert.deepEqual(positions[0], { code, position: 1 });
+  await until(() => positions.length >= 1, 'queue position');
+  assert.deepEqual(positions.at(-1), { code, position: 1 });
   assert.equal(server.lobby.challenges[code].queue[0].nickname, 'XYZ');
+  thirdChallenger.joinProQueue(code, 'QRS');
+  await until(() => thirdPositions.length >= 1, 'second queue position');
+  assert.deepEqual(thirdPositions.at(-1), { code, position: 2 });
+  secondChallenger.cancelQueue();
+  await until(() => thirdPositions.at(-1)?.position === 1, 'updated queue position');
+  assert.deepEqual(thirdPositions.at(-1), { code, position: 1 });
   host.close();
   firstChallenger.close();
   secondChallenger.close();
+  thirdChallenger.close();
 });
 
 test('peek hides an upright opponent route, reveals a turned route, and huddle rejects picks', async () => {
@@ -372,6 +422,10 @@ test('a dropped room socket reconnects with its ticket into the same active game
   assert.equal(server.rooms.get(pair.code), room);
   assert.equal(room.players[0].connected, true);
   assert.ok(reconnected.some((event) => event.type === 'reconnected'));
+  const snapshot = reconnected.find((event) => event.type === 'snapshot');
+  assert.ok(snapshot);
+  assert.equal(snapshot.phase, room.phase);
+  assert.equal(snapshot.players[0].nickname, room.players[0].nickname);
   pair.first.close();
   pair.second.close();
 });

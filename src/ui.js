@@ -10,10 +10,73 @@ export const el = {
   clip: $('clip'), clipC: $('clipC'), vig: $('vig'), pip: $('pip'), pipT: $('pipT'),
   timing: $('timing'), timingNeedle: $('timingNeedle'), timingLabels: [...document.querySelectorAll('#timing span')],
   attract: $('attract'), start: $('start'), loading: $('loading'), progress: $('loadProgress'), lbMini: $('lbMini'),
+  onlineEntry: $('onlineEntry'), onlineOverlay: $('onlineOverlay'), onlineStatus: $('onlineStatus'), onlineMatchNote: $('onlineMatchNote'), onlineNicknamePane: $('onlineNicknamePane'), onlineName: [...document.querySelectorAll('.online-letter')], onlineNickContinue: $('onlineNickContinue'), onlineOptions: $('onlineOptions'), onlineChangeNickname: $('onlineChangeNickname'), onlineNicknameLabel: $('onlineNicknameLabel'), quickMatch: $('quickMatch'), cancelQueue: $('cancelQueue'), createRoom: $('createRoom'), shareRoomCode: $('shareRoomCode'), roomCodeValue: $('roomCodeValue'), copyRoomCode: $('copyRoomCode'), joinRoomCode: $('joinRoomCode'), joinRoom: $('joinRoom'), refreshProRooms: $('refreshProRooms'), proRooms: $('proRooms'), hostPlayerName: $('hostPlayerName'), hostAdminCode: $('hostAdminCode'), hostProRoom: $('hostProRoom'), onlineBack: $('onlineBack'),
   over: $('over'), ovT: $('ovT'), ovS: $('ovS'), ovR: $('ovR'), ovK: $('ovK'), nmUs: $('nmUs'), nmThem: $('nmThem'), demoTag: $('demoTag'), entry: $('entry'), name: [...$('name').children], lbFull: $('lbFull'), again: $('again'),
 };
 
 export function setStartWarming(warming) { el.start.textContent = warming ? 'Warming up…' : 'PRESS SPACE TO START'; }
+export function setOnlineAvailable(available) { el.onlineEntry.hidden = !available; }
+export function setOnlinePanelOpen(open) {
+  el.onlineOverlay.hidden = !open;
+  if (open) (el.onlineNicknamePane.hidden ? el.quickMatch : el.onlineName[0]).focus();
+  else el.onlineEntry.focus();
+}
+export function setOnlineNicknameView(show) {
+  el.onlineNicknamePane.hidden = !show;
+  el.onlineOptions.hidden = show;
+  if (show) el.onlineName[0].focus();
+  else el.quickMatch.focus();
+}
+export function setOnlineNickname(letters, current) {
+  el.onlineName.forEach((button, index) => {
+    button.textContent = letters[index];
+    button.classList.toggle('cur', index === current);
+  });
+  el.onlineNicknameLabel.textContent = letters.join('');
+}
+export function setOnlineStatus(message) {
+  el.onlineStatus.textContent = message;
+  el.onlineStatus.hidden = !message;
+}
+export function setOnlineMatchNote(visible) { el.onlineMatchNote.hidden = !visible; }
+export function setOnlineWaiting(waiting) {
+  el.quickMatch.hidden = waiting;
+  el.cancelQueue.hidden = !waiting;
+}
+export function setOnlineShareCode(code) {
+  el.shareRoomCode.hidden = !code;
+  el.roomCodeValue.textContent = code || '';
+}
+export function renderProRooms(rooms, onJoin) {
+  el.proRooms.replaceChildren();
+  if (!rooms.length) {
+    const empty = document.createElement('p');
+    empty.className = 'online-empty';
+    empty.textContent = 'No pro rooms yet';
+    el.proRooms.append(empty);
+    return;
+  }
+  for (const room of rooms) {
+    const item = document.createElement('article');
+    item.className = 'pro-room';
+    const name = document.createElement('b');
+    name.textContent = room.playerName;
+    const count = document.createElement('span');
+    count.textContent = `${room.queued} waiting · ${room.status}`;
+    const ranking = document.createElement('ol');
+    for (const player of (room.leaderboard || []).slice(0, 3)) {
+      const row = document.createElement('li');
+      row.textContent = `${player.nickname} · ${player.wins} W`;
+      ranking.append(row);
+    }
+    const join = document.createElement('button');
+    join.type = 'button';
+    join.textContent = 'JOIN QUEUE';
+    join.addEventListener('click', () => onJoin(room));
+    item.append(name, count, ranking, join);
+    el.proRooms.append(item);
+  }
+}
 export function setLoadingProgress(done, total, label = 'Loading…') {
   el.progress.max = total; el.progress.value = done;
   el.loading.textContent = `${label} ${done}/${total}`;

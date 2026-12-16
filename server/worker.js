@@ -9,6 +9,7 @@ import {
   verifyTicket,
 } from './lobby.js';
 import { advanceRoom, createRoom, nextRoomDeadline, roomAction } from './room.js';
+import { LOBBY_INTERNAL_PATHS } from './internal-paths.js';
 
 const MAX_BYTES = 2_048;
 const MAX_MESSAGES_PER_SECOND = 20;
@@ -108,19 +109,19 @@ export class Lobby extends DurableObject {
 
   async fetch(request) {
     const url = new URL(request.url);
-    if (url.pathname === '/internal/verify' && request.method === 'POST') {
+    if (url.pathname === LOBBY_INTERNAL_PATHS.verify && request.method === 'POST') {
       const body = await readJson(request);
       const ticket = verifyTicket(this.lobby, body?.ticket, body?.code);
       if (!ticket) return jsonResponse({ error: 'invalid_ticket' }, 401);
       const room = this.lobby.rooms[body.code];
       return jsonResponse({ ...ticket, kind: room?.kind ?? 'quick', challengeCode: room?.challengeCode ?? null });
     }
-    if (url.pathname === '/internal/room-info' && request.method === 'POST') {
+    if (url.pathname === LOBBY_INTERNAL_PATHS.roomInfo && request.method === 'POST') {
       const body = await readJson(request);
       const room = this.lobby.rooms[body?.code];
       return room ? jsonResponse(room) : jsonResponse({ error: 'room_not_found' }, 404);
     }
-    if (url.pathname === '/internal/finished' && request.method === 'POST') {
+    if (url.pathname === LOBBY_INTERNAL_PATHS.finished && request.method === 'POST') {
       const body = await readJson(request);
       const room = this.lobby.rooms[body?.code];
       if (!room) return jsonResponse({ error: 'room_not_found' }, 404);
@@ -159,6 +160,9 @@ export class Lobby extends DurableObject {
 
   async scheduleAlarm() {
     const deadlines = this.lobby.quickQueue.map((entry) => entry.deadline);
+    deadlines.push(...Object.values(this.lobby.rooms)
+      .filter((room) => room.kind === 'private' && !room.matched)
+      .map((room) => room.expiresAt));
     if (deadlines.length) await this.ctx.storage.setAlarm(Math.min(...deadlines));
     else await this.ctx.storage.deleteAlarm();
   }
@@ -197,7 +201,7 @@ export class Lobby extends DurableObject {
   async webSocketClose(socket) {
     const connectionId = socket.deserializeAttachment()?.connectionId;
     if (!connectionId) return;
-    disconnectLobby(this.lobby, connectionId);
+    this.dispatch(disconnectLobby(this.lobby, connectionId));
     saveSnapshot(this.ctx, 'lobby', this.lobby);
     await this.scheduleAlarm();
   }
@@ -252,7 +256,7 @@ export class DuelRoom extends DurableObject {
 
   async verifyTicket(ticket, code) {
     const lobbyStub = this.env.LOBBY.get(this.env.LOBBY.idFromName('global'));
-    const response = await lobbyStub.fetch('https://internal/verify', {
+    const response = await lobbyStub.fetch(`https://lobby${LOBBY_INTERNAL_PATHS.verify}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ticket, code }),
@@ -263,7 +267,7 @@ export class DuelRoom extends DurableObject {
   async notifyFinished(result) {
     const code = this.room.code;
     const lobbyStub = this.env.LOBBY.get(this.env.LOBBY.idFromName('global'));
-    const response = await lobbyStub.fetch('https://internal/finished', {
+    const response = await lobbyStub.fetch(`https://lobby${LOBBY_INTERNAL_PATHS.finished}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ code, result }),

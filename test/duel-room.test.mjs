@@ -205,3 +205,24 @@ test('disconnected players are replaced by AI after ten seconds', () => {
   const blocked = roomAction(room, 1, { type: 'report', defenseTiming: 'perfect' }, disconnectedAt + ROOM_RULES.disconnectMs, { random });
   assert.ok(blocked.some((event) => event.type === 'error' && event.data.code === 'ai_controlled'));
 });
+
+test('a reconnect receives a private current-state snapshot without the opponent call lane', () => {
+  const room = readyRoom();
+  roomAction(room, 0, { type: 'pick', lane: 1 }, room.lastNow + 1, { random });
+  roomAction(room, 1, { type: 'pick', lane: 3 }, room.lastNow + 1, { random });
+  const disconnectedAt = room.lastNow + 1;
+  roomAction(room, 0, { type: 'disconnect' }, disconnectedAt, { random });
+  const events = roomAction(room, 0, { type: 'join', nickname: 'ONE' }, disconnectedAt + 1, { random });
+  const snapshot = events.find((event) => event.type === 'snapshot');
+
+  assert.ok(snapshot);
+  assert.equal(snapshot.to, 0);
+  assert.equal(snapshot.data.phase, 'call');
+  assert.equal(snapshot.data.roundIndex, room.roundIndex);
+  assert.equal(snapshot.data.gameDuration, room.gameDuration);
+  assert.equal(snapshot.data.players[0].lane, 1);
+  assert.equal(snapshot.data.players[1].lane, null);
+  assert.equal(snapshot.data.players[0].energy, room.players[0].energy);
+  assert.equal(snapshot.data.players[1].energy, null);
+  assert.equal(snapshot.data.players[1].powerUses, null);
+});

@@ -11,9 +11,14 @@ import { demoPassLane, demoShootDecision, SHOT_WINDOW, shotPoints, shotResult } 
 import { defensePlayResult } from './defense.js';
 import { DeferredStart } from './startup.js';
 import { PauseController, blockSpaceWhilePaused, handleVisibilityChange } from './pause.js';
+import { DuelClient } from './net.js';
+import { OnlineMenuFlow, resolveDuelUrl, sanitizeRoomCode } from './online-menu.js';
 
 window.__fcpBooted = true;   // index.html 用這個判斷程式有沒有跑起來
 const Q = new URLSearchParams(location.search);
+const DUEL_URL = '';
+const ONLINE_URL = resolveDuelUrl(DUEL_URL, location.search);
+const ONLINE_NICKNAME_KEY = 'fcp_duel_nickname_v1';
 const QUALITY = qualityFromSearch(location.search);
 const KEYART = Q.has('keyart');
 // 外觀：比賽版的場邊看板把主辦方當「贊助商」用文字列出來（不放標誌）；網址加 ?plain 就完全不帶品牌（之後放進心宅用）
@@ -49,6 +54,10 @@ const hex = (n) => '#' + n.toString(16).padStart(6, '0');
 
 const G = { mode: 'load', paused: false };
 let world = null, coach = null, me = null, peekK = 0, lastT = 0, saved = null, idleT = 0;
+let onlineNickname = '';
+try { onlineNickname = localStorage.getItem(ONLINE_NICKNAME_KEY) || ''; } catch (_) { /* 私密模式存不了就算了 */ }
+if (!/^[A-Za-z]{3}$/.test(onlineNickname)) onlineNickname = '';
+let onlineNickLetters = [...(onlineNickname || 'AAA')], onlineNickIndex = 0, onlineClient = null, onlineMenuOpen = false;
 const lowFpsMonitor = new SustainedLowFpsMonitor();
 const startGate = new DeferredStart(() => newGame(false));
 const pauseController = new PauseController({
@@ -56,6 +65,192 @@ const pauseController = new PauseController({
   onResume() { G.paused = false; G.hold = false; document.body.classList.remove('paused'); ui.setPaused(false); lastT = performance.now(); },
   onTimeout() { toAttract(); },
 });
+const onlineFlow = new OnlineMenuFlow({
+  onCountdown(seconds) {
+    ui.setOnlineWaiting(true);
+    ui.setOnlineMatchNote(false);
+    ui.setOnlineStatus(`Waiting for opponent… ${seconds}s`);
+  },
+  onFallbackMessage() {
+    ui.setOnlineWaiting(false);
+    ui.setOnlineMatchNote(false);
+    ui.setOnlineStatus('No opponent yet — playing the AI');
+    onlineClient?.cancelQueue();
+  },
+  onFallback() { startSinglePlayerFallback(); },
+  onMatched(opponent) {
+    ui.setOnlineWaiting(false);
+    ui.setOnlineStatus(`Matched with ${opponent}`);
+    ui.setOnlineMatchNote(true);
+  },
+  onReturn() { closeOnlinePanel(); },
+});
+
+function closeOnlineClient() {
+  onlineClient?.close();
+  onlineClient = null;
+}
+function closeOnlinePanel() {
+  if (onlineFlow.waiting) onlineClient?.cancelQueue();
+  onlineFlow.close();
+  onlineMenuOpen = false;
+  ui.setOnlineWaiting(false);
+  ui.setOnlineMatchNote(false);
+  ui.setOnlineStatus('');
+  ui.setOnlinePanelOpen(false);
+  closeOnlineClient();
+}
+function startSinglePlayerFallback() {
+  closeOnlinePanel();
+  anyKeyStart();
+}
+function ensureOnlineClient() {
+  if (!ONLINE_URL) return null;
+  if (onlineClient && !onlineClient.closed) return onlineClient;
+  try {
+    onlineClient = new DuelClient({ url: ONLINE_URL });
+  } catch (error) {
+    ui.setOnlineStatus(`Connection error: ${error.message}`);
+    return null;
+  }
+  onlineClient.on('matched', (match) => onlineFlow.matched(match.opponent || match.nickname || match.playerName));
+  onlineClient.on('fallback_ai', () => onlineFlow.fallback());
+  onlineClient.on('queue_position', ({ position }) => {
+    ui.setOnlineStatus(`You are #${position} in line`);
+  });
+  onlineClient.on('room_code', ({ code, kind }) => {
+    ui.setOnlineShareCode(code);
+    ui.setOnlineStatus(kind === 'pro' ? `Your pro room ${code} · 0 waiting` : 'Room created');
+  });
+  onlineClient.on('state', (message) => {
+    if (message.type === 'challenge_waiting') ui.setOnlineStatus(`Your pro room ${message.code} · 0 waiting`);
+  });
+  onlineClient.on('pro_rooms', ({ rooms }) => {
+    ui.renderProRooms(rooms, joinProRoom);
+  });
+  onlineClient.on('error', (error) => {
+    ui.setOnlineStatus(`Connection error: ${error.code || 'unknown error'}`);
+  });
+  return onlineClient;
+}
+function openOnlinePanel() {
+  if (!ONLINE_URL || KEYART || Q.has('board') || (G.mode !== 'load' && G.mode !== 'attract')) return;
+  idleT = 0;
+  const view = onlineFlow.open(onlineNickname);
+  onlineMenuOpen = true;
+  onlineNickLetters = [...(onlineNickname || 'AAA')];
+  onlineNickIndex = 0;
+  ui.setOnlineStatus('');
+  ui.setOnlineMatchNote(false);
+  ui.setOnlineWaiting(false);
+  ui.setOnlineShareCode('');
+  ui.setOnlineNickname(onlineNickLetters, onlineNickIndex);
+  ui.setOnlinePanelOpen(true);
+  ui.setOnlineNicknameView(view === 'nickname');
+  if (view === 'menu') ensureOnlineClient()?.listProRooms();
+}
+function changeOnlineNickname() {
+  onlineNickLetters = [...(onlineNickname || 'AAA')];
+  onlineNickIndex = 0;
+  onlineFlow.view = 'nickname';
+  ui.setOnlineNickname(onlineNickLetters, onlineNickIndex);
+  ui.setOnlineNicknameView(true);
+}
+function saveOnlineNickname() {
+  onlineNickname = onlineNickLetters.join('');
+  try { localStorage.setItem(ONLINE_NICKNAME_KEY, onlineNickname); } catch (_) { /* 私密模式存不了就算了 */ }
+  onlineFlow.view = 'menu';
+  ui.setOnlineNickname(onlineNickLetters, onlineNickIndex);
+  ui.setOnlineNicknameView(false);
+  ensureOnlineClient()?.listProRooms();
+}
+function cycleOnlineNicknameLetter(index) {
+  onlineNickIndex = index;
+  const current = onlineNickLetters[index].charCodeAt(0) - 65;
+  onlineNickLetters[index] = String.fromCharCode(65 + ((current + 1) % 26));
+  ui.setOnlineNickname(onlineNickLetters, onlineNickIndex);
+}
+function handleOnlineKeydown(event) {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeOnlinePanel();
+    return;
+  }
+  if (event.key === 'Tab') {
+    const focusable = [...ui.el.onlineOverlay.querySelectorAll('button:not([disabled]), input:not([disabled])')]
+      .filter((element) => !element.closest('[hidden]'));
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    return;
+  }
+  if (onlineFlow.view === 'nickname') {
+    if (/^[a-z]$/i.test(event.key)) {
+      onlineNickLetters[onlineNickIndex] = event.key.toUpperCase();
+      onlineNickIndex = Math.min(2, onlineNickIndex + 1);
+    } else if (event.key === 'Backspace') {
+      onlineNickIndex = Math.max(0, onlineNickIndex - 1);
+      onlineNickLetters[onlineNickIndex] = 'A';
+    } else if (event.key === 'ArrowLeft') onlineNickIndex = Math.max(0, onlineNickIndex - 1);
+    else if (event.key === 'ArrowRight') onlineNickIndex = Math.min(2, onlineNickIndex + 1);
+    else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      const current = onlineNickLetters[onlineNickIndex].charCodeAt(0) - 65;
+      onlineNickLetters[onlineNickIndex] = String.fromCharCode(65 + ((current + (event.key === 'ArrowUp' ? 1 : 25)) % 26));
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      saveOnlineNickname();
+      return;
+    } else return;
+    event.preventDefault();
+    ui.setOnlineNickname(onlineNickLetters, onlineNickIndex);
+  }
+}
+function leaveOnlineQueue() {
+  clearOnlineQueue();
+  ui.setOnlineStatus('Queue cancelled');
+}
+function clearOnlineQueue() {
+  onlineFlow.cancelQueue();
+  onlineClient?.cancelQueue();
+  ui.setOnlineWaiting(false);
+}
+function joinProRoom(room) {
+  clearOnlineQueue();
+  ui.setOnlineMatchNote(false);
+  ui.setOnlineStatus(`Joining ${room.playerName}…`);
+  ensureOnlineClient()?.joinProQueue(room.code, onlineNickname);
+}
+function startQuickMatch() {
+  const client = ensureOnlineClient();
+  if (!client) return;
+  clearOnlineQueue();
+  if (!onlineFlow.startQueue()) return;
+  if (!client.quickMatch(onlineNickname)) {
+    onlineFlow.cancelQueue();
+    ui.setOnlineWaiting(false);
+  }
+}
+function createOnlineRoom() {
+  clearOnlineQueue();
+  ui.setOnlineStatus('Creating room…');
+  ui.setOnlineShareCode('');
+  ensureOnlineClient()?.createRoom(onlineNickname);
+}
+function joinOnlineRoom() {
+  clearOnlineQueue();
+  const code = sanitizeRoomCode(ui.el.joinRoomCode.value);
+  ui.el.joinRoomCode.value = code;
+  ui.setOnlineStatus('Joining room…');
+  ensureOnlineClient()?.joinRoom(code, onlineNickname);
+}
+function hostOnlineProRoom() {
+  clearOnlineQueue();
+  const name = ui.el.hostPlayerName.value.trim();
+  const adminCode = ui.el.hostAdminCode.value;
+  ui.setOnlineStatus('Opening pro room…');
+  ensureOnlineClient()?.hostProRoom(name, adminCode, onlineNickname);
+  ui.el.hostAdminCode.value = '';
+}
 
 // ---------- 一局的狀態 ----------
 function newGame(demo) {
@@ -280,7 +475,7 @@ function tickActive(dt) {
     peekK += ((peeking ? 1 : 0) - peekK) * Math.min(1, dt * 7);
   } else {
     peekK += (0 - peekK) * Math.min(1, dt * 7);
-    idleT += dt;
+    if (!onlineMenuOpen) idleT += dt;
     if (G.mode === 'over' && idleT > (saved ? 14 : 30)) { if (!saved) saveName(); toAttract(); }
     else if (G.mode === 'attract' && idleT > CFG.attract && !Q.has('nodemo') && !KEYART) newGame(true);
   }
@@ -337,6 +532,8 @@ function courtPress(e) {
 addEventListener('keydown', (e) => {
   if (e.repeat) { if (e.code === 'Space') e.preventDefault(); return; }
   unlock(); idleT = 0;
+  if (onlineMenuOpen) { handleOnlineKeydown(e); return; }
+  if (e.code === 'KeyO' && ONLINE_URL && !KEYART && !Q.has('board') && (G.mode === 'load' || G.mode === 'attract')) { e.preventDefault(); openOnlinePanel(); return; }
   if (e.code === 'KeyF' && G.mode !== 'over') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); return; }
   if (G.mode === 'over' && !saved) {
     if (/^[a-zA-Z0-9]$/.test(e.key)) { G.name[G.ni] = e.key.toUpperCase(); G.ni = Math.min(2, G.ni + 1); sfx.tick(); }
@@ -365,6 +562,25 @@ ui.el.peek.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock()
 for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) ui.el.peek.addEventListener(n, () => setHold(false));
 document.getElementById('gl').addEventListener('pointerdown', (e) => { e.preventDefault(); courtPress(e); });
 ui.el.start.addEventListener('click', anyKeyStart);
+ui.el.onlineEntry.addEventListener('click', openOnlinePanel);
+ui.el.onlineName.forEach((button, index) => button.addEventListener('click', () => cycleOnlineNicknameLetter(index)));
+ui.el.onlineNickContinue.addEventListener('click', saveOnlineNickname);
+ui.el.onlineChangeNickname.addEventListener('click', changeOnlineNickname);
+ui.el.quickMatch.addEventListener('click', startQuickMatch);
+ui.el.cancelQueue.addEventListener('click', leaveOnlineQueue);
+ui.el.createRoom.addEventListener('click', createOnlineRoom);
+ui.el.copyRoomCode.addEventListener('click', () => {
+  const code = ui.el.roomCodeValue.textContent;
+  if (navigator.clipboard?.writeText) navigator.clipboard.writeText(code).then(() => ui.setOnlineStatus('Room code copied')).catch(() => {});
+});
+ui.el.joinRoomCode.addEventListener('input', () => {
+  const code = sanitizeRoomCode(ui.el.joinRoomCode.value);
+  if (ui.el.joinRoomCode.value !== code) ui.el.joinRoomCode.value = code;
+});
+ui.el.joinRoom.addEventListener('click', joinOnlineRoom);
+ui.el.refreshProRooms.addEventListener('click', () => ensureOnlineClient()?.listProRooms());
+ui.el.hostProRoom.addEventListener('click', hostOnlineProRoom);
+ui.el.onlineBack.addEventListener('click', closeOnlinePanel);
 ui.el.again.addEventListener('click', anyKeyStart);
 ui.el.music.addEventListener('click', () => { unlock(); toggleMusic(); });
 ui.el.sound.addEventListener('click', () => { unlock(); toggleSound(); });
@@ -382,6 +598,7 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 // ---------- 開機 ----------
 async function boot() {
   if (KEYART) document.body.classList.add('keyart');
+  ui.setOnlineAvailable(!!ONLINE_URL && !KEYART && !Q.has('board'));
   document.documentElement.style.setProperty('--us', hex(TH.usColor)); document.documentElement.style.setProperty('--them', hex(TH.themColor));
   ui.setMusicMuted(musicMuted);
   ui.el.nmUs.textContent = TH.us; ui.el.nmThem.textContent = TH.them;
