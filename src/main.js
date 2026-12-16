@@ -8,6 +8,7 @@ import * as ui from './ui.js';
 import { sfx, unlock, setMuted, setMusicTrack, setMusicMuted, musicMuted, ambience, swell } from './audio.js';
 import { qualityFromSearch, SustainedLowFpsMonitor } from './postprocessing.js';
 import { demoPassLane, demoShootDecision, SHOT_WINDOW, shotPoints, shotResult } from './offense.js';
+import { defensePlayResult } from './defense.js';
 import { DeferredStart } from './startup.js';
 
 window.__fcpBooted = true;   // index.html 用這個判斷程式有沒有跑起來
@@ -55,7 +56,7 @@ function newGame(demo) {
   if (KEYART) return;
   if (world.keyartActive) { world.setKeyart(false); coach.setKeyart(false); me.actor.root.visible = true; }
   Object.assign(G, { mode: 'play', demo: !!demo, t: 0, us: 0, them: 0, r: 0, phase: 'call', pt: 0, plays: [], intel: [], pick: -1, techs: 0, peeks: 0, good: 0, rounds: 0, reads: 0, perfects: 0,
-    power: { off: 2, def: 2 }, pw: false, pwUsed: 0, lockT: 0, hold: false, watchT: 0, ejected: false, endT: 0, lastBeat: 0, peekCounted: false, hints: 0, tellAt: -1, react: [], offenseStage: null, shotStart: -1, shotResult: null, shotLane: -1, finishPlay: null, bot: { on: 0, off: 0, shotDecision: null } });
+    power: { off: 2, def: 2 }, pw: false, pwUsed: 0, lockT: 0, hold: false, watchT: 0, ejected: false, endT: 0, lastBeat: 0, peekCounted: false, hints: 0, tellAt: -1, react: [], offenseStage: null, timingStage: null, shotStart: -1, shotResult: null, shotLane: -1, finishPlay: null, bot: { on: 0, off: 0, shotDecision: null, blockDecision: null } });
   G.scout = pickScout(); play(0); play(1);
   ui.el.attract.hidden = true; ui.el.over.hidden = true; ui.el.hud.hidden = false; ui.el.demoTag.hidden = !demo;
   ui.setScore(0, 0); ui.setTechs(0); ui.setClock(CFG.secs);
@@ -73,7 +74,8 @@ function pick(lane) {
   if (G.phase === 'call') {
     if (G.pick === lane) return;
     G.pick = lane; sfx.pick();
-  } else if (G.phase === 'play' && play(G.r).type === 'off') {
+  } else if (G.phase === 'play' && G.timingStage === 'block') block();
+  else if (G.phase === 'play' && play(G.r).type === 'off') {
     if (G.offenseStage === 'pass') world.passOffense(lane);
     else if (G.offenseStage === 'shoot') shoot();
   }
@@ -93,18 +95,21 @@ function resolve() {
   ui.clearPeekHint();
   const p = play(G.r), pw = G.pw; let auto = false;
   if (G.pick < 0) { G.pick = rint(3); auto = true; }
-  const ok = G.pick === p.lane, mine = p.type === 'off';
+  const ok = G.pick === p.lane, mine = p.type === 'off', defense = mine ? null : defensePlayResult(ok, pw);
   if (pw) { G.power[p.type]--; G.pwUsed++; }
   G.rounds++; if (ok) G.good++;
   G.phase = 'play'; G.pt = 0; ui.setCall(p.type, 'play', pw);
   if (auto) ui.pop('TOO SLOW!', 'your team guessed ' + LANES[G.pick], 'var(--warn)');
   const pts = pw ? 3 : 2;   // 對手被包夾失敗後的空檔三分
   const finish = (ev, how) => {
-    if (ev === 'open' && mine) ui.setOffenseMode('pass', how);
+    if (ev === 'block-window' && defense?.timing) {
+      G.timingStage = 'block'; G.shotStart = G.pt; G.shotResult = null; G.bot.blockDecision = null;
+      ui.clearStopHint(); ui.setOffenseMode('block'); ui.setShotTiming(0, true, true);
+    } else if (ev === 'open' && mine) ui.setOffenseMode('pass', how);
     else if (ev === 'closed' && mine && G.offenseStage === 'pass') ui.setOffenseMode('pass');
     else if (ev === 'pass') { sfx.pass(); if (mine) { G.offenseStage = 'travel'; ui.setOffenseMode('travel'); } }
     else if (ev === 'catch') {
-      G.offenseStage = 'shoot'; G.shotStart = G.pt; G.shotLane = how; G.bot.shotDecision = null;
+      G.offenseStage = 'shoot'; G.timingStage = 'shoot'; G.shotStart = G.pt; G.shotLane = how; G.bot.shotDecision = null;
       ui.setOffenseMode('shoot'); ui.setShotTiming(0, true);
     } else if (ev === 'score') {
       sfx.swish();
@@ -112,6 +117,8 @@ function resolve() {
         const earned = shotPoints(pw, G.shotResult || 'normal');
         G.us += earned; ui.setScore(G.us, G.them, 'us'); ui.pop('+' + earned, pw ? 'SPLASH! from downtown' : 'wide open!', US); sfx.cheer(pw ? 0.3 : 0.22); swell(pw ? 0.45 : 0.34); me.react('cheer', 2.6);
       } else { G.them += pts; ui.setScore(G.us, G.them, 'them'); ui.pop('+' + pts + ' ' + TH.them, pw ? 'the double team left a shooter open' : 'wrong lane…', THEM); sfx.groan(); }
+    } else if (ev === 'foul') {
+      G.them++; ui.setScore(G.us, G.them, 'them'); ui.pop('FOUL! +1', 'late or early on the block', THEM); world.crowdCheer('them', 0.5); sfx.whistle();
     } else if (ev === 'stop') {
       if (mine && G.shotResult === 'bad') { sfx.block(); world.crowdCheer('them', 0.32); return; }
       sfx.block();
@@ -119,28 +126,37 @@ function resolve() {
       else if (how === 'steal' || how === 'block') world.crowdCheer(mine ? 'them' : 'us', 0.32);
       if (mine) { ui.pop(how === 'steal' ? 'STOLEN!' : how === 'miss' ? 'NO GOOD!' : 'BLOCKED!', pw ? 'the three was covered' : 'they were waiting there', THEM); sfx.groan(); }
       else if (pw) { G.us += 2; ui.setScore(G.us, G.them, 'us'); ui.pop('DOUBLE TEAM!', 'trapped · fast break +2', 'var(--ok)'); sfx.cheer(0.3); swell(0.4); me.react('cheer', 2.6); }
+      else if (how === 'stuffed') { G.us++; ui.setScore(G.us, G.them, 'us'); ui.pop('STUFFED! +1', 'block · fast break', 'var(--ok)'); world.crowdCheer('us', 0.95); sfx.cheer(0.3); swell(0.4); me.react('cheer', 2.6); }
       else { ui.pop(how === 'steal' ? 'STEAL!' : how === 'miss' ? 'FORCED MISS!' : 'BLOCK!', 'you read the play', 'var(--ok)'); sfx.cheer(0.16); swell(0.24); }
     }
   };
   G.finishPlay = finish;
   if (mine) {
-    G.offenseStage = 'pass'; G.shotStart = -1; G.shotResult = null; G.shotLane = -1;
+    G.offenseStage = 'pass'; G.timingStage = null; G.shotStart = -1; G.shotResult = null; G.shotLane = -1;
     ui.setOffenseMode('pass'); ui.setShotTiming(0, false);
     world.runOffense(G.pick, p.lane, finish, pw);
-  } else world.runPlay('them', p.lane, !ok, finish, pw && !ok);
+  } else world.runPlay('them', p.lane, !ok, finish, pw && !ok, undefined, defense.timing);
 }
 function shoot(timeout = false) {
   if (G.mode !== 'play' || G.phase !== 'play' || G.offenseStage !== 'shoot') return;
   const progress = (G.pt - G.shotStart) / SHOT_WINDOW, result = shotResult(progress, timeout), lane = G.shotLane;
-  G.shotResult = result; G.offenseStage = 'shot';
+  G.shotResult = result; G.offenseStage = 'shot'; G.timingStage = null;
   ui.setOffenseMode('shot'); ui.setShotTiming(progress, false);
   if (result === 'perfect') { G.perfects++; ui.pop('PERFECT!', '+1 point', US); }
   else if (result === 'bad') ui.pop('NO GOOD!', 'bad timing · 0 points', 'var(--bad)');
   world.shootOffense(lane, result !== 'bad', G.finishPlay, G.pw);
 }
+function block(timeout = false) {
+  if (G.mode !== 'play' || G.phase !== 'play' || G.timingStage !== 'block') return;
+  const progress = (G.pt - G.shotStart) / SHOT_WINDOW, result = shotResult(progress, timeout), outcome = defensePlayResult(true, false, result);
+  G.shotResult = result; G.timingStage = null;
+  ui.setOffenseMode('blocked'); ui.setShotTiming(progress, false, true);
+  if (outcome.outcome === 'stuffed') G.perfects++;
+  world.resolveDefenseTiming(outcome.outcome);
+}
 function nextRound() {
   if (G.t >= CFG.secs || G.ejected) return end();
-  G.r++; G.phase = 'call'; G.pt = 0; G.pick = -1; G.pw = false; G.offenseStage = null; G.shotStart = -1; G.shotResult = null; G.finishPlay = null; play(G.r); play(G.r + 1);
+  G.r++; G.phase = 'call'; G.pt = 0; G.pick = -1; G.pw = false; G.offenseStage = null; G.timingStage = null; G.shotStart = -1; G.shotResult = null; G.finishPlay = null; play(G.r); play(G.r + 1);
   ui.setOffenseMode(null); ui.setShotTiming(0, false);
   ui.setCall(play(G.r).type, 'call', false);
   world.formation(play(G.r).type === 'off' ? 'us' : 'them', 1.15);
@@ -166,7 +182,7 @@ function report() {
     ['FASTEST', n ? ms(best) : '—', n && best <= 0.18 ? 'lightning!' : ''],
     ['PLAYS READ', G.reads + '/' + G.rounds, G.peeks + ' peeks'],
     ['RIGHT CALLS', G.good + '/' + G.rounds, G.techs ? G.techs + ' technical' + (G.techs > 1 ? 's' : '') : G.pwUsed ? G.pwUsed + ' power card' + (G.pwUsed > 1 ? 's' : '') : 'clean game'],
-    ['PERFECTS', G.perfects, 'green-zone shots'],
+    ['PERFECTS', G.perfects, 'green-zone shots & blocks'],
   ]);
 }
 function end() {
@@ -199,14 +215,18 @@ function bot(dt) {
   b.on = away ? b.on + dt : 0; b.off = away ? 0 : b.off + dt;
   G.hold = G.demo ? away && b.on > 0.35 : (away && b.on > 0.35) || (!away && G.hold && b.off < 0.26);
   if (G.phase === 'call' && G.pick < 0 && G.pt > 1.6) { const p = play(G.r); const d = dist(p.type), sure = (G.intel[G.r] || 0) >= 1; G.pick = sure ? p.lane : d.indexOf(Math.max(...d)); if (sure && G.power[p.type] > 0 && Math.random() < 0.5) G.pw = true; }
-  else if (G.phase === 'play' && play(G.r).type === 'off') {
-    if (G.offenseStage === 'pass') {
+  else if (G.phase === 'play') {
+    if (play(G.r).type === 'off' && G.offenseStage === 'pass') {
       const p = play(G.r), lane = demoPassLane(world.playT, G.pick, p.lane, { start: world.openStart, end: world.openEnd });
       if (lane != null) world.passOffense(lane);
-    } else if (G.offenseStage === 'shoot' && b.shotDecision == null) {
+    } else if (play(G.r).type === 'off' && G.offenseStage === 'shoot' && b.shotDecision == null) {
       const decision = demoShootDecision((G.pt - G.shotStart) / SHOT_WINDOW);
       if (decision === 'perfect') { b.shotDecision = decision; shoot(); }
       else if (decision === 'wait') b.shotDecision = decision;
+    } else if (G.timingStage === 'block' && b.blockDecision == null) {
+      const decision = demoShootDecision((G.pt - G.shotStart) / SHOT_WINDOW);
+      if (decision === 'perfect') { b.blockDecision = decision; block(); }
+      else if (decision === 'wait') b.blockDecision = decision;
     }
   }
 }
@@ -241,7 +261,8 @@ function tick(dt) {
     }
     if (ev === 'tell') { sfx.alert(); G.tellAt = peeking ? G.t : -1; }
     if (ev === 'turn') { sfx.chime(); if (G.hints < 2 && !G.hold && G.phase === 'call' && !G.demo) { G.hints++; ui.pop('PEEK NOW!', 'his back is turned — hold SPACE', 'var(--ok)'); } }
-    if (G.phase === 'play' && G.offenseStage === 'shoot' && G.pt - G.shotStart >= SHOT_WINDOW) shoot(true);
+    if (G.phase === 'play' && G.timingStage === 'shoot' && G.pt - G.shotStart >= SHOT_WINDOW) shoot(true);
+    else if (G.phase === 'play' && G.timingStage === 'block' && G.pt - G.shotStart >= SHOT_WINDOW) block(true);
     if (G.ejected) { G.endT -= dt; if (G.endT <= 0) end(); }
     else if (G.phase === 'call') { if (G.pt >= (G.r === 0 ? CFG.call0 : CFG.call)) resolve(); }
     else if (G.pt >= CFG.play) nextRound();
@@ -259,7 +280,7 @@ function paint() {
     ui.setClock(CFG.secs - G.t);
     const p = play(G.r), callDur = G.r === 0 ? CFG.call0 : CFG.call;
     ui.setBar(G.phase === 'call' ? 1 - G.pt / callDur : 0);
-    ui.setShotTiming((G.pt - G.shotStart) / SHOT_WINDOW, G.phase === 'play' && G.offenseStage === 'shoot');
+    ui.setShotTiming((G.pt - G.shotStart) / SHOT_WINDOW, G.phase === 'play' && (G.timingStage === 'shoot' || G.timingStage === 'block'), G.timingStage === 'block');
     // 偷看到的情報：完全看清楚才標出答案；「對手防守」看到一半時，可以先排除一路
     const k = G.intel[G.r] || 0; let out = null;
     if (G.phase === 'call' && p.type === 'off' && k >= 0.42 && k < 1) { out = [0, 0, 0]; out[[0, 1, 2].filter((i) => i !== p.lane)[0]] = 1; }
@@ -294,6 +315,7 @@ function courtPress(e) {
   unlock(); idleT = 0;
   if (G.mode === 'play' && G.demo) { anyKeyStart(); return; }
   if (G.mode !== 'play') { anyKeyStart(); return; }
+  if (G.phase === 'play' && G.timingStage === 'block') { block(); return; }
   if (G.phase === 'play' && play(G.r).type === 'off' && G.offenseStage === 'shoot') { shoot(); return; }
   const lane = world.laneAtScreen(e.clientX, e.clientY);
   if (lane >= 0) pick(lane);

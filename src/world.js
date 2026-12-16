@@ -828,7 +828,7 @@ export class World {
   /** 讓兩隊跑到開球位置。off：'us' 或 'them' 進攻；dur：幾秒內到位 */
   formation(off, dur) {
     const O = off === 'us' ? this.us : this.them, D = off === 'us' ? this.them : this.us, so = this.spots(true), sd = this.spots(false);
-    this.events.length = 0; this.playing = false; this.offensePlay = null; this.setOpenLane(-1); this.camMode = 'wide'; this.slow = 0;
+    this.events.length = 0; this.playing = false; this.offensePlay = null; this.defenseTiming = null; this.setOpenLane(-1); this.camMode = 'wide'; this.slow = 0;
     for (let i = 0; i < 3; i++) {
       const o = O[i], g = D[i];
       o.clearPassPose(); g.clearPassPose();
@@ -950,17 +950,18 @@ export class World {
   }
   /**
    * 演一波進攻。off：誰進攻；lane：打哪一路（0 左 1 中 2 右）；scored：有沒有進；three：這波是不是三分球
-   * on(type, how)：'pass'、'score'、'stop'（how＝'block' 被蓋、'steal' 被抄、'miss' 沒進）發生時通知外面
+   * on(type, how)：'pass'、'score'、'stop' 發生時通知外面；timedDefense 會在對手起跳時等待結果
    * 每次會隨機挑一種打法：切入上籃、急停跳投、空切接高吊球、三分球；守住的方式也有三種。
    */
-  runPlay(off, lane, scored, on, three, forcedHow) {
+  runPlay(off, lane, scored, on, three, forcedHow, timedDefense = false) {
     const O = off === 'us' ? this.us : this.them, D = off === 'us' ? this.them : this.us, ball = this.ball;
     const A = O[lane], H = O[1], G = D[lane], ax = LANE_X[lane], v = this._v, side = ax > 0 ? 1 : ax < 0 ? -1 : (Math.random() < 0.5 ? 1 : -1), R = Math.random();
-    this.events.length = 0; this.playT = 0; this.playing = true; this.camMode = 'follow';
+    this.events.length = 0; this.playT = 0; this.playing = true; this.defenseTiming = null; this.camMode = 'follow';
     for (const p of this.actors) p.clearPassPose();
     const wing = lane !== 1;
     const kind = three ? 'three' : !wing ? (R < 0.5 ? 'drive' : 'pullup') : R < 0.38 ? 'drive' : R < 0.68 ? 'pullup' : 'cut';
-    const how = scored ? '' : forcedHow || (kind === 'drive' ? (wing && Math.random() < 0.4 ? 'steal' : 'block') : kind === 'cut' ? (Math.random() < 0.6 ? 'steal' : 'block') : Math.random() < 0.5 ? 'block' : 'miss');
+    const timed = timedDefense && off === 'them' && !scored && !three;
+    const how = scored || timed ? '' : forcedHow || (kind === 'drive' ? (wing && Math.random() < 0.4 ? 'steal' : 'block') : kind === 'cut' ? (Math.random() < 0.6 ? 'steal' : 'block') : Math.random() < 0.5 ? 'block' : 'miss');
     const rim = new THREE.Vector3(HOOP.x, HOOP.y + 0.3, HOOP.z);
     const cheer = (p) => { p.look = null; p.armsT = 0; p.clearPassPose(); p.play('cheer', { once: true }); }, sad = (p) => { p.look = null; p.armsT = 0; p.clearPassPose(); p.play('defeated', { once: true, ts: 1.6 }); };
     const done = (t, offWon) => this.at(t, () => { (offWon ? O : D).forEach(cheer); (offWon ? D : O).forEach(sad); this.celebrate(offWon ? A : G); });
@@ -989,6 +990,11 @@ export class World {
     const score = (t, dur, arc) => { this.at(t, () => { this.camMode = 'shot'; this.slow = dur > 0.5 ? 0.45 : 0.25; }); this.at(t, () => ball.fly(rim.clone(), dur, arc, () => { ball.free(0, -2.5, 0); this.netKick = 1; this.burst(off === 'us' ? this.usColor : this.themColor); on('score'); })); done(t + dur + 0.45, true); };
     const swat = (t, from) => { this.at(t - 0.12, () => { this.camMode = 'shot'; this.slow = 0.4; }); this.at(t, () => ball.fly(from, 0.1, 0.05, () => { ball.free(side * (wing ? 5.5 : 4), 3.5, 5); this.shake = 0.25; on('stop', 'block'); })); done(t + 0.6, false); };
     const stolen = (t) => { this.at(t, () => { G.clearPassPose(); ball.hold(G, true); G.idle = 'dribble'; G.play('dribble'); this.shake = 0.15; on('stop', 'steal'); }); done(t + 0.55, false); };
+    const timedShot = (t, finishTiming) => this.at(t, () => {
+      this.camMode = 'shot'; this.slow = 0.4;
+      this.defenseTiming = { resolve: (result) => { this.defenseTiming = null; finishTiming(result); } };
+      on('block-window');
+    });
     // 沒球的人往兩邊拉開；防守的人滑步跟著
     for (let i = 0; i < 3; i++) if (i !== lane) {
       const o = O[i], tx = i === 1 ? -side * 2.4 : LANE_X[i] * 1.2, tz = i === 1 ? -5.6 : -9.0;
@@ -1002,21 +1008,24 @@ export class World {
       let tJump;
       if (kind === 'drive') {
         const t0 = wing ? 0.5 : 0.15;
-        if (wing && how === 'steal') { this.at(0, () => G.moveTo((A.pos.x + H.pos.x) / 2, (A.pos.z + H.pos.z) / 2, 0.4, { face: H.pos })); pass(0.12, H, G, 0.33, 0.3, () => {}, true); stolen(0.45); return; }
+        if (wing && how === 'steal' && !timed) { this.at(0, () => G.moveTo((A.pos.x + H.pos.x) / 2, (A.pos.z + H.pos.z) / 2, 0.4, { face: H.pos })); pass(0.12, H, G, 0.33, 0.3, () => {}, true); stolen(0.45); return; }
         if (wing) pass(0.05, H, A, 0.4, 0.5);
         this.at(t0, () => { A.idle = 'ready'; A.moveTo(spot[0], spot[1], 1.2, { then: () => {} }); });
         tJump = t0 + 1.08;
       } else {
         // 空切：人先跑到籃下，再接高吊球
         this.at(0.1, () => { A.idle = 'ready'; A.moveTo(spot[0], spot[1], 1.05, { then: () => {} }); });
-        if (how === 'steal') { this.at(0.25, () => G.moveTo(ax * 0.45, -8.2, 0.7, { face: H.pos })); pass(0.75, H, G, 0.45, 1.3, () => {}, true); stolen(1.2); return; }
+        if (how === 'steal' && !timed) { this.at(0.25, () => G.moveTo(ax * 0.45, -8.2, 0.7, { face: H.pos })); pass(0.75, H, G, 0.45, 1.3, () => {}, true); stolen(1.2); return; }
         pass(0.72, H, A, 0.45, 1.4, () => ball.hold(A, false));
         tJump = 1.08;
       }
       const tRel = tJump + 0.4;
       this.at(tJump, () => { A.clearPassPose(); A.play('runjump', { once: true, fade: 0.08 }); if (ball.owner === A) ball.hold(A, false); A.faceTo(HOOP); A.armsT = 1; });
       this.at(tRel + 0.25, () => { A.armsT = 0; });
-      if (scored) { fooled(0.12); score(tRel, 0.3, 0.45); }
+      if (timed) {
+        this.at(0.12, () => G.moveTo(ax * 0.22, -10.9, tJump - 0.3, { face: A.pos, then: () => {} }));
+        timedShot(tRel, (result) => this.finishTimedDefense(result, kind, A, G, ball, side, wing, on, done));
+      } else if (scored) { fooled(0.12); score(tRel, 0.3, 0.45); }
       else { this.at(0.12, () => G.moveTo(ax * 0.22, -10.9, tJump - 0.3, { face: A.pos, then: () => {} })); this.at(tRel - 0.8, () => { G.play('jump', { once: true, fade: 0.1, ts: 1.25 }); G.armsT = 1; }); swat(tRel, new THREE.Vector3(ax * 0.26, 2.9, -10.45)); }
     } else {
       // 跳投：急停中距離，或在三分線外接球就投
@@ -1028,7 +1037,10 @@ export class World {
       this.at(tJump, () => { A.clearPassPose(); A.play('jump', { once: true, fade: 0.08, ts: 1.35 }); ball.hold(A, false); A.faceTo(HOOP); A.armsT = 1; });
       this.at(tRel + 0.3, () => { A.armsT = 0; });
       const gx = spot[0] * 0.86, gz = spot[1] - 1.0;
-      if (scored) { fooled(0.12); score(tRel, dur, arc); }
+      if (timed) {
+        this.at(0.1, () => G.moveTo(gx, gz, tJump - 0.05, { face: A.pos, then: () => {} }));
+        timedShot(tRel, (result) => this.finishTimedDefense(result, kind, A, G, ball, side, wing, on, done, { dur, arc }));
+      } else if (scored) { fooled(0.12); score(tRel, dur, arc); }
       else if (how === 'block') { this.at(0.1, () => G.moveTo(gx, gz, tJump - 0.05, { face: A.pos, then: () => {} })); this.at(tRel - 0.62, () => { G.play('jump', { once: true, fade: 0.1, ts: 1.35 }); G.armsT = 1; }); swat(tRel + 0.06, new THREE.Vector3(gx, 3.0, gz)); }
       else {
         // 手舉高干擾，球打到籃框彈出來
@@ -1038,6 +1050,43 @@ export class World {
         done(tRel + dur + 0.5, false);
       }
     }
+  }
+  finishTimedDefense(result, kind, shooter, defender, ball, side, wing, on, done, shot = {}) {
+    const t = this.playT;
+    if (result === 'stuffed') {
+      this.at(t, () => {
+        defender.clearPassPose(); defender.play('run', { once: true, fade: 0.08 }); defender.moveTo(LANE_X[1], -11.2, 0.65, { face: HOOP });
+        ball.hold(defender, true); this.shake = 0.25; on('stop', 'stuffed');
+      });
+      done(t + 0.65, false);
+      return;
+    }
+    if (result === 'foul') {
+      this.at(t, () => { shooter.armsT = 0; defender.armsT = 0; ball.free(0, 2.5, 0); this.shake = 0.18; on('foul'); });
+      done(t + 0.55, true);
+      return;
+    }
+    const how = kind === 'drive' ? (wing && Math.random() < 0.4 ? 'steal' : 'block') : kind === 'cut' ? (Math.random() < 0.6 ? 'steal' : 'block') : Math.random() < 0.5 ? 'block' : 'miss';
+    if (how === 'steal') {
+      this.at(t, () => { defender.clearPassPose(); ball.hold(defender, true); defender.idle = 'dribble'; defender.play('dribble'); this.shake = 0.15; on('stop', 'steal'); });
+      done(t + 0.55, false);
+    } else if (how === 'block') {
+      this.at(t, () => { defender.play('jump', { once: true, fade: 0.08 }); defender.armsT = 1; ball.free(side * (wing ? 5.5 : 4), 3.5, 5); this.shake = 0.25; on('stop', 'block'); });
+      done(t + 0.6, false);
+    } else {
+      const { dur = 0.75, arc = 1.7, spot = [LANE_X[1], -8.9] } = shot;
+      const miss = new THREE.Vector3(HOOP.x + (side > 0 ? 0.75 : -0.75), HOOP.y + 0.05, HOOP.z + 0.35);
+      this.at(t, () => {
+        this.camMode = 'shot';
+        ball.fly(miss, dur, arc, () => { ball.free(side * 3.2, 4.2, 3.6); this.netKick = 0.4; on('stop', 'miss'); });
+      });
+      done(t + dur + 0.5, false);
+    }
+  }
+  resolveDefenseTiming(result) {
+    if (!this.defenseTiming) return false;
+    this.defenseTiming.resolve(result);
+    return true;
   }
   /** 切到某個球員的特寫（得分的人、守住的人），鏡頭繞著他慢慢轉 */
   celebrate(actor) {
@@ -1049,7 +1098,7 @@ export class World {
   setPeek(k) { this.peekK = k; }
   /** dt：場上的時間（慢動作時會變小）；rdt：真實時間（鏡頭用） */
   update(dt, rdt = dt, coachState = 'away') {
-    if (this.playing) { this.playT += dt; while (this.events.length && this.events[0].t <= this.playT) this.events.shift().fn(); }
+    if (this.playing) { if (!this.defenseTiming) this.playT += dt; while (this.events.length && this.events[0].t <= this.playT) this.events.shift().fn(); }
     const cover = this.keyartActive && !this.playing;
     const coverWeight = updateCoverPoseState(this.coverPoseState, coachState, rdt, cover, this.keyartFixed);
     if (!cover) this.coverPoses.forEach((rig) => { if (rig.icon) rig.icon.visible = false; });

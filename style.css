@@ -147,7 +147,10 @@ body.board #attract .lb{position:relative;left:auto;bottom:auto;width:min(900px,
 #cards.passing.locked .card:not(.power){opacity:1}
 #cards.passing .card.open:not(.power){background:var(--ok);color:#03200f;outline:.35vh solid #b5ffda;animation:passOpenPulse .42s ease-in-out infinite alternate}
 #cards.shooting .card:not(.power){box-shadow:0 0 2.4vh rgba(57,217,138,.8);outline:.25vh solid var(--ok)}
+#cards.blocking .card:not(.power){background:var(--them);color:#fff;box-shadow:0 0 2.4vh rgba(255,90,31,.72);outline:.25vh solid var(--them)}
+#cards.blocking.locked .card:not(.power){opacity:1}
 #cards.passing .card:not(.power) span,#cards.shooting .card:not(.power) span{font-size:clamp(12px,2vh,20px);letter-spacing:.1em}
+#cards.blocking .card:not(.power) span{font-size:clamp(12px,2vh,20px);letter-spacing:.1em}
 @keyframes passOpenPulse{to{filter:brightness(1.25);box-shadow:0 0 2.8vh rgba(57,217,138,.95)}}
 #timing{position:absolute;left:50%;bottom:calc(3vh + clamp(100px,22vh,210px));transform:translateX(-50%);width:min(54vw,620px);text-align:center;pointer-events:none;text-shadow:0 .2vh .5vh rgba(0,0,0,.7)}
 #timing b{display:block;margin-bottom:.8vh;font-size:clamp(11px,2vh,19px);font-weight:900;letter-spacing:.14em}

@@ -8,7 +8,7 @@ export const el = {
   call: $('call'), callT: $('callT'), callS: $('callS'), bar: $('bar').firstElementChild,
   cards: $('cards'), card: [...document.querySelectorAll('.card[data-lane]')], pw: $('pw'), pwT: $('pwT'), pwN: $('pwN'), pwS: $('pwS'), pct: [...document.querySelectorAll('.card .pct')], scout: $('scout'), peek: $('peek'), pop: $('pop'),
   clip: $('clip'), clipC: $('clipC'), vig: $('vig'), pip: $('pip'), pipT: $('pipT'),
-  timing: $('timing'), timingNeedle: $('timingNeedle'),
+  timing: $('timing'), timingNeedle: $('timingNeedle'), timingLabels: [...document.querySelectorAll('#timing span')],
   attract: $('attract'), start: $('start'), loading: $('loading'), progress: $('loadProgress'), lbMini: $('lbMini'),
   over: $('over'), ovT: $('ovT'), ovS: $('ovS'), ovR: $('ovR'), ovK: $('ovK'), nmUs: $('nmUs'), nmThem: $('nmThem'), demoTag: $('demoTag'), entry: $('entry'), name: [...$('name').children], lbFull: $('lbFull'), again: $('again'),
 };
@@ -42,14 +42,16 @@ export function setCall(type, phase, power) {
   el.callS.textContent = type === 'off' ? 'Attack the lane they left OPEN' : 'Guard the lane they will ATTACK';
 }
 export function setOffenseMode(stage, openLane = -1) {
-  const pass = stage === 'pass' || stage === 'travel', shoot = stage === 'shoot';
-  el.cards.classList.toggle('passing', pass); el.cards.classList.toggle('shooting', shoot);
-  if (stage === 'pass' || stage === 'shoot') el.cards.classList.remove('locked');
-  if (stage === 'travel' || stage === 'shot') el.cards.classList.add('locked');
-  el.card.forEach((c, i) => { c.querySelector('span').textContent = pass ? 'PASS' : shoot ? 'SHOOT' : LANES[i]; c.classList.toggle('open', stage === 'pass' && i === openLane); });
+  const pass = stage === 'pass' || stage === 'travel', shoot = stage === 'shoot', block = stage === 'block' || stage === 'blocked';
+  el.cards.classList.toggle('passing', pass); el.cards.classList.toggle('shooting', shoot); el.cards.classList.toggle('blocking', block);
+  if (stage === 'pass' || stage === 'shoot' || stage === 'block') el.cards.classList.remove('locked');
+  if (stage === 'travel' || stage === 'shot' || stage === 'blocked') el.cards.classList.add('locked');
+  el.card.forEach((c, i) => { c.querySelector('span').textContent = pass ? 'PASS' : shoot ? 'SHOOT' : block ? 'BLOCK' : LANES[i]; c.classList.toggle('open', stage === 'pass' && i === openLane); });
 }
-export function setShotTiming(progress, visible) {
+export function setShotTiming(progress, visible, defense = false) {
   el.timing.hidden = !visible;
+  const labels = defense ? ['FOUL', 'CONTEST', 'STUFF', 'CONTEST', 'FOUL'] : ['NO GOOD', 'GOOD', 'PERFECT', 'GOOD', 'NO GOOD'];
+  el.timingLabels.forEach((label, i) => { if (label.textContent !== labels[i]) label.textContent = labels[i]; });
   if (visible) el.timingNeedle.style.left = Math.max(0, Math.min(1, progress)) * 100 + '%';
 }
 export function setBar(k) { el.bar.style.transform = `scaleX(${Math.max(0, Math.min(1, k))})`; }
@@ -70,6 +72,11 @@ export function pop(text, sub, color) {
 }
 export function clearPeekHint() {
   if (!el.pop.textContent.startsWith('PEEK NOW!')) return;
+  el.pop.classList.remove('show'); el.pop.textContent = '';
+}
+export function clearStopHint() {
+  const headline = el.pop.firstChild?.textContent || '', detail = el.pop.querySelector('small')?.textContent || '';
+  if (headline !== 'BLOCKED!' || detail !== 'they were waiting there') return;
   el.pop.classList.remove('show'); el.pop.textContent = '';
 }
 export function flashBad() { el.vig.className = 'bad'; setTimeout(() => { el.vig.className = ''; }, 600); }
