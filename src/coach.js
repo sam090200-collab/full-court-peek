@@ -65,10 +65,12 @@ export class Coach {
     this.reset();
   }
   reset() { this.state = 'watch'; this.t = rnd(2.5, 3.5); this.feints = 0; this.actor.play('direct', { force: true }); }
-  setKeyart(active) {
+  setKeyart(active, fixed = false) {
     this.keyart = active;
+    this.keyartFixed = active && fixed;
     this.keyartT = 0;
     if (active) {
+      this.state = this.keyartFixed ? 'away' : 'watch';
       this.actor.pos.fromArray(KEYART_COACH_POSITION); this.actor.mv = null; this.actor.faceTo(null);
       const focusX = KEYART_PLAYER_POSITIONS.reduce((sum, p) => sum + p[0], 0) / KEYART_PLAYER_POSITIONS.length;
       const focusZ = KEYART_PLAYER_POSITIONS.reduce((sum, p) => sum + p[2], 0) / KEYART_PLAYER_POSITIONS.length;
@@ -99,9 +101,12 @@ export class Coach {
   update(dt, prog) {
     const a = this.actor; let ev = null;
     if (this.keyart) {
-      this.keyartT += dt;
-      const phase = this.keyartT % 5.2, turned = phase >= 1.15 && phase < 3.55;
-      this.state = phase >= 2.1 && phase < 2.8 ? 'sus' : turned ? 'away' : 'watch';
+      if (this.keyartFixed) this.state = 'away';
+      else {
+        this.keyartT += dt;
+        const phase = this.keyartT % 5.2, turned = phase >= 1.15 && phase < 3.55;
+        this.state = phase >= 2.1 && phase < 2.8 ? 'sus' : turned ? 'away' : 'watch';
+      }
     } else {
       this.t -= dt;
       if (this.t <= 0) {

@@ -7,7 +7,7 @@ import { RoomEnvironment } from '../vendor/environments/RoomEnvironment.js';
 import { BLOOM_LAYER, gradeEnabledFromSearch, PostProcessing } from './postprocessing.js';
 import { createTrainingVest } from './vest.js';
 import { automaticPassLane, openWindow, PASS_DEADLINE, passIsOpen } from './offense.js';
-import { KEYART_CAMERA, KEYART_PLAYER_POSITIONS } from './keyart.js';
+import { createCoverPoseState, updateCoverPoseState, KEYART_CAMERA, KEYART_PLAYER_POSITIONS } from './keyart.js';
 
 export const LANE_X = [-4.6, 0, 4.6];
 export const HOOP = new THREE.Vector3(0, 3.0, -11.6);
@@ -69,6 +69,69 @@ export function outlineMat(thick) {
   return m;
 }
 const FINGERS = ['Index', 'Middle', 'Ring', 'Pinky'], SEG = { 1: 'Proximal', 2: 'Intermediate', 3: 'Distal' }, CURL = [0, 0.45, 0.62, 0.45];
+
+const COVER_BACK = {
+  Left: { innocent: [[0.52, -0.15, -0.84], [-0.2, 0.08, -0.98]] },
+  Right: { innocent: [[-0.52, -0.15, -0.84], [0.2, 0.08, -0.98]] },
+};
+const COVER_POSES = {
+  4: {
+    torso: [[0, 0.985, 0.17], [0, 1, 0]], head: [[-0.02, 0.34, 0], [-Math.PI / 9, 0, 0]],
+    arms: {
+      Left: { sneak: [[0.62, 0.48, 0.62], [-0.58, 0.55, 0.6]], innocent: COVER_BACK.Left.innocent },
+      Right: { sneak: [[-0.62, 0.48, 0.62], [0.58, 0.55, 0.6]], innocent: COVER_BACK.Right.innocent },
+    },
+  },
+  7: {
+    torso: [[-0.342, 0.94, 0], [0, 1, 0]], head: [[-0.02, 0.3, 0], [-Math.PI / 9, 0, 0]],
+    arms: {
+      Left: { sneak: [[0.55, 0.78, 0.3], [-0.62, 0.72, 0.26]], innocent: COVER_BACK.Left.innocent },
+      Right: { sneak: [[-0.82, -0.25, 0.51], [0.3, -0.84, 0.45]], innocent: COVER_BACK.Right.innocent },
+    },
+  },
+  11: {
+    torso: [[-0.38, 0.906, -0.18], [0, 1, 0]], head: [[-0.02, 0.32, 0], [-Math.PI / 9, 0, 0]],
+    arms: {
+      Left: { sneak: [[0.88, 0.12, -0.46], [0.92, 0.1, -0.37]], innocent: COVER_BACK.Left.innocent },
+      Right: { innocent: COVER_BACK.Right.innocent },
+    },
+    finger: { side: 'Left', direction: [0.72, 0.1, -0.69] },
+  },
+};
+
+function coverBone(actor, name) {
+  const definition = actor.proto.R.bones[name];
+  return definition ? actor.model.getObjectByName(definition.name) : null;
+}
+function coverRig(actor, number) {
+  const pair = (parent, child) => [coverBone(actor, parent), coverBone(actor, child)];
+  return {
+    actor, number, pose: COVER_POSES[number], torso: pair('Spine2', 'Neck'), head: coverBone(actor, 'Head'),
+    arms: { Left: pair('LeftArm', 'LeftForeArm').concat([coverBone(actor, 'LeftHand')]), Right: pair('RightArm', 'RightForeArm').concat([coverBone(actor, 'RightHand')]) },
+    fingers: actor.hands, headOffset: new THREE.Quaternion(),
+    headSneak: new THREE.Quaternion().setFromEuler(new THREE.Euler(...COVER_POSES[number].head[0])),
+    headInnocent: new THREE.Quaternion().setFromEuler(new THREE.Euler(...COVER_POSES[number].head[1])), direction: new THREE.Vector3(),
+    current: [new THREE.Vector3(), new THREE.Vector3()], target: [new THREE.Vector3(), new THREE.Vector3()],
+    blend: new THREE.Quaternion(), blendStep: new THREE.Quaternion(),
+  };
+}
+function coverIcon(actor, kind) {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const x = c.getContext('2d'); x.lineJoin = 'round'; x.lineCap = 'round';
+  if (kind === 'sweat') {
+    x.fillStyle = '#54c8ff'; x.strokeStyle = '#172033'; x.lineWidth = 9;
+    x.beginPath(); x.moveTo(64, 10); x.bezierCurveTo(51, 35, 25, 61, 25, 82); x.bezierCurveTo(25, 105, 42, 119, 64, 119); x.bezierCurveTo(86, 119, 103, 105, 103, 82); x.bezierCurveTo(103, 61, 77, 35, 64, 10); x.closePath(); x.fill(); x.stroke();
+    x.fillStyle = 'rgba(255,255,255,.75)'; x.beginPath(); x.ellipse(48, 76, 8, 15, 0.3, 0, TAU); x.fill();
+  } else {
+    x.font = '900 112px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.lineWidth = 9; x.strokeStyle = '#172033'; x.strokeText('♪', 64, 67);
+    x.fillStyle = '#ffe16a'; x.fillText('♪', 64, 67);
+  }
+  const texture = new THREE.CanvasTexture(c); texture.encoding = THREE.sRGBEncoding;
+  const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false }));
+  icon.position.set(0, actor.height + 0.28, 0); icon.scale.set(0.54, 0.54, 1); icon.renderOrder = 10; icon.visible = false;
+  actor.root.add(icon); return icon;
+}
 
 const _cv = new THREE.Vector3(), _ax = new THREE.Vector3(), _ex = new THREE.Vector3();
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _q = new THREE.Quaternion(), _w = new THREE.Quaternion(), _p = new THREE.Quaternion(), _d = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
@@ -265,14 +328,15 @@ export class Ball {
     this.blob.rotation.x = -Math.PI / 2; this.blob.position.y = 0.014;
     scene.add(this.mesh, this.blob);
     this.pos = this.mesh.position; this.pos.set(0, BALL_R, -5);
-    this.mode = 'free'; this.vel = new THREE.Vector3(); this.owner = null; this.dribble = false; this.ph = 0; this.onBounce = null;
-    this._v = new THREE.Vector3();
+    this.mode = 'free'; this.vel = new THREE.Vector3(); this.owner = null; this.dribble = false; this.handAttachment = null; this.ph = 0; this.onBounce = null;
+    this._v = new THREE.Vector3(); this._q = new THREE.Quaternion(); this._offset = new THREE.Vector3();
   }
-  hold(actor, dribble) { this.mode = 'held'; this.owner = actor; this.dribble = dribble; }
-  gather(actor, dur) { this.mode = 'gather'; this.owner = actor; this.dribble = false; this.f = { p0: this.pos.clone(), t: 0, dur }; }
+  hold(actor, dribble) { this.mode = 'held'; this.owner = actor; this.dribble = dribble; this.handAttachment = null; }
+  attachToHand(actor, offset = new THREE.Vector3()) { this.hold(actor, false); this.handAttachment = { actor, offset: offset.clone() }; }
+  gather(actor, dur) { this.mode = 'gather'; this.owner = actor; this.dribble = false; this.handAttachment = null; this.f = { p0: this.pos.clone(), t: 0, dur }; }
   /** 飛到 to（Vector3 或回傳 Vector3 的函式），dur 秒，arc 是弧線高度 */
-  fly(to, dur, arc, then) { this.mode = 'fly'; this.f = { p0: this.pos.clone(), to, t: 0, dur, arc, then }; this.owner = null; }
-  free(vx, vy, vz) { this.mode = 'free'; this.owner = null; this.vel.set(vx, vy, vz); }
+  fly(to, dur, arc, then) { this.mode = 'fly'; this.f = { p0: this.pos.clone(), to, t: 0, dur, arc, then }; this.owner = null; this.handAttachment = null; }
+  free(vx, vy, vz) { this.mode = 'free'; this.owner = null; this.handAttachment = null; this.vel.set(vx, vy, vz); }
   update(dt) {
     const p = this.pos;
     if (this.mode === 'gather') {
@@ -281,7 +345,10 @@ export class Ball {
       if (k >= 1) { this.mode = 'held'; this.f = null; }
     } else if (this.mode === 'held') {
       const a = this.owner, h = a.handPos(this._v), fx = Math.sin(a.yaw), fz = Math.cos(a.yaw);
-      if (!this.dribble && a.passPose && (a.passPose.kind === 'pass' || a.passPose.kind === 'receive')) p.copy(a.passBallPos(this._v));
+      if (this.handAttachment?.actor === a) {
+        p.copy(a.hand.getWorldPosition(this._v)); a.hand.getWorldQuaternion(this._q);
+        p.add(this._offset.copy(this.handAttachment.offset).applyQuaternion(this._q));
+      } else if (!this.dribble && a.passPose && (a.passPose.kind === 'pass' || a.passPose.kind === 'receive')) p.copy(a.passBallPos(this._v));
       else if (this.dribble) {
         const prev = Math.cos(this.ph); this.ph += dt * 7.2; const c = Math.cos(this.ph);
         if (prev * c < 0 && this.onBounce) this.onBounce();
@@ -549,7 +616,8 @@ export class World {
     this.camBase = { pos: new THREE.Vector3(0.4, 6.4, 6.0), at: new THREE.Vector3(0.9, 1.3, -7.6), fov: 46 };
     this.camPeek = { pos: new THREE.Vector3(5.9, 3.1, -3.6), at: new THREE.Vector3(7.9, 1.15, -7.0), fov: 36 };
     this.keyartCamera = { pos: new THREE.Vector3().fromArray(KEYART_CAMERA.position), at: new THREE.Vector3().fromArray(KEYART_CAMERA.target), fov: KEYART_CAMERA.fov };
-    this.keyartActive = false;
+    this.keyartActive = false; this.keyartFixed = false; this.coverPoseState = createCoverPoseState();
+    this.coverBallOffset = new THREE.Vector3(0, 0.04, 0.12);
     this.peekK = 0; this.shake = 0; this._at = new THREE.Vector3();
     // 鏡頭導播：wide（喊戰術時的全景）、follow（跟球）、shot（球在空中，推近）、celebrate（切到得分／守住的人的特寫）
     this.camMode = 'wide'; this.star = null; this.celA = 0; this.camT = 0; this.slow = 0; this.ts = 1;
@@ -619,7 +687,7 @@ export class World {
     const mk = (team, color, i) => {
       const numbers = team ? [3, 8, 23] : [4, 7, 11];
       const a = new Actor((team ? themProtos : usProtos)[i], { height: 1.95, color: new THREE.Color(color), ring: color, number: numbers[i] });
-      a.team = team; this.scene.add(a.root); this.actors.push(a); return a;
+      a.team = team; a.number = numbers[i]; this.scene.add(a.root); this.actors.push(a); return a;
     };
     for (let i = 0; i < 3; i++) { this.us.push(mk(0, usColor, i)); this.them.push(mk(1, themColor, i)); }
     // 頭上的標記：我方＝大的藍色箭頭寫 HOME；對手＝小的橘色箭頭。一眼分得出哪些是自己的隊員
@@ -645,12 +713,19 @@ export class World {
       a.openRing.rotation.x = -Math.PI / 2; a.openRing.position.y = 0.045; a.openRing.renderOrder = 3; a.openRing.visible = false; a.root.add(a.openRing);
     }
     for (const a of this.them) { const m = a.teamMark = marker(themColor, '', false); m.position.y = a.height + 0.4; m.scale.setScalar(0.42); a.root.add(m); }
+    this.coverPoses = this.us.map((a, i) => {
+      const rig = coverRig(a, [4, 7, 11][i]);
+      rig.icon = coverIcon(a, i === 1 ? 'sweat' : 'music');
+      return rig;
+    });
     this.formation('us', 0);
     this.ball.hold(this.us[1], true);
   }
-  setKeyart(active) {
-    if (this.keyartActive === active) return;
-    this.keyartActive = active;
+  setKeyart(active, fixed = false) {
+    fixed = active && fixed;
+    if (this.keyartActive === active && this.keyartFixed === fixed) return;
+    this.keyartActive = active; this.keyartFixed = fixed;
+    Object.assign(this.coverPoseState, { weight: fixed ? 1 : 0, from: fixed ? 1 : 0, target: fixed ? 1 : 0, elapsed: 0, duration: 0 });
     this.events.length = 0; this.playing = false; this.offensePlay = null; this.star = null; this.peekK = 0; this.setPeek(0); this.slow = 0; this.ts = 1;
     this.camMode = active ? 'keyart' : 'wide'; this.pipRect = null; this.setOpenLane(-1);
     for (const a of this.actors) {
@@ -662,16 +737,66 @@ export class World {
       if (a.openMark) a.openMark.visible = false;
       if (a.openRing) a.openRing.visible = false;
     }
-    if (!active) return;
+    if (!active) {
+      if (this.ball.owner === this.us[1]) this.ball.hold(this.us[1], true);
+      this.coverPoses.forEach((rig) => { if (rig.icon) rig.icon.visible = false; });
+      return;
+    }
     this.us.forEach((a, i) => {
       a.pos.fromArray(KEYART_PLAYER_POSITIONS[i]); a.mv = null; a.faceTo(null); a.yaw = a.tyaw = 0; a.armsT = 0; a.clearPassPose();
       a.idle = 'ready'; a.play(a.idle, { force: true, fade: 0.1 });
       if (i === 1) a.setPassPose(null, 'side', 0);
     });
     this.them.forEach((a) => { a.mv = null; a.faceTo(null); });
-    this.ball.hold(this.us[1], false);
+    this.ball.attachToHand(this.us[1], this.coverBallOffset);
     this.dPos.copy(this.keyartCamera.pos); this.dAt.copy(this.keyartCamera.at); this.dFov = this.keyartCamera.fov;
     this.cam.position.copy(this.keyartCamera.pos); this.cam.lookAt(this.keyartCamera.at); this.cam.fov = this.keyartCamera.fov; this.cam.updateProjectionMatrix();
+  }
+  applyCoverPair(actor, pair, sneak, innocent, weight, rig) {
+    if (!pair || pair.length < 2) return;
+    for (let i = 0; i < 2; i++) {
+      const bone = pair[i], child = pair[i + 1];
+      if (!bone || !child) continue;
+      bone.getWorldPosition(rig.current[i]); child.getWorldPosition(rig.target[i]);
+      rig.current[i].sub(rig.target[i]).negate().normalize();
+      if (sneak && sneak[i]) rig.current[i].fromArray(sneak[i]).normalize();
+      else rig.current[i].applyAxisAngle(UP, -actor.yaw);
+    }
+    for (let i = 0; i < 2; i++) {
+      const bone = pair[i], child = pair[i + 1];
+      if (!bone || !child || !innocent || !innocent[i]) continue;
+      rig.target[i].fromArray(innocent[i]).normalize();
+      rig.blend.setFromUnitVectors(rig.current[i], rig.target[i]);
+      rig.blendStep.identity().slerp(rig.blend, 1 - weight);
+      rig.current[i].applyQuaternion(rig.blendStep).applyAxisAngle(UP, actor.yaw);
+      aimBone(bone, child, rig.current[i], 1);
+    }
+  }
+  applyCoverPose(rig, weight) {
+    const actor = rig.actor, pose = rig.pose;
+    this.applyCoverPair(actor, rig.torso, [pose.torso[0]], [pose.torso[1]], weight, rig);
+    for (const side of ['Left', 'Right']) {
+      const arm = pose.arms[side];
+      this.applyCoverPair(actor, rig.arms[side], arm.sneak, arm.innocent, weight, rig);
+    }
+    if (rig.head) {
+      rig.headOffset.copy(rig.headInnocent).slerp(rig.headSneak, weight);
+      rig.head.quaternion.multiply(rig.headOffset);
+    }
+    if (rig.icon) {
+      rig.icon.material.opacity = 1 - weight;
+      rig.icon.visible = rig.icon.material.opacity > 0.02;
+    }
+    if (pose.finger && weight > 0) {
+      const hand = rig.fingers.find((h) => h.side === pose.finger.side);
+      if (hand) {
+        rig.direction.fromArray(pose.finger.direction).normalize().applyAxisAngle(UP, actor.yaw);
+        for (let i = 0; i < 2; i++) {
+          const bone = hand.ch[0][i], child = hand.ch[0][i + 1];
+          aimBone(bone, child, rig.direction, weight);
+        }
+      }
+    }
   }
   resize(w, h) {
     this.renderer.setSize(w, h, false); this.cam.aspect = w / h; this.W = w; this.H = h;
@@ -923,9 +1048,15 @@ export class World {
   }
   setPeek(k) { this.peekK = k; }
   /** dt：場上的時間（慢動作時會變小）；rdt：真實時間（鏡頭用） */
-  update(dt, rdt = dt) {
+  update(dt, rdt = dt, coachState = 'away') {
     if (this.playing) { this.playT += dt; while (this.events.length && this.events[0].t <= this.playT) this.events.shift().fn(); }
-    for (const a of this.actors) a.update(dt);
+    const cover = this.keyartActive && !this.playing;
+    const coverWeight = updateCoverPoseState(this.coverPoseState, coachState, rdt, cover, this.keyartFixed);
+    if (!cover) this.coverPoses.forEach((rig) => { if (rig.icon) rig.icon.visible = false; });
+    for (const a of this.actors) {
+      a.update(dt);
+      if (cover && a.team === 0) this.applyCoverPose(this.coverPoses[a.number === 4 ? 0 : a.number === 7 ? 1 : 2], coverWeight);
+    }
     if (this.openLane >= 0) {
       const ring = this.us[this.openLane]?.openRing;
       if (ring) { const pulse = (Math.sin(this.playT * 8) + 1) / 2; ring.scale.setScalar(0.92 + pulse * 0.2); ring.material.opacity = 0.55 + pulse * 0.4; }

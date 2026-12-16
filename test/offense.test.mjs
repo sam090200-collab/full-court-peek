@@ -99,7 +99,7 @@ test('demo drives all possessions until the game clock ends instead of stopping 
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   assert.match(main, /const DEMO_RATE = 5\.5/);
   assert.match(main, /G\.t \+= dt \* rate/);
-  assert.match(main, /world\.update\(dt \* world\.ts \* \(G\.demo \? DEMO_RATE : 1\), dt\)/);
+  assert.match(main, /world\.update\(dt \* world\.ts \* \(G\.demo \? DEMO_RATE : 1\), dt, coach\.state\)/);
   assert.match(main, /if \(G\.t >= CFG\.secs \|\| G\.ejected\) return end\(\);/);
   assert.match(main, /demoPassLane\(world\.playT/);
   assert.match(main, /demoShootDecision\(/);

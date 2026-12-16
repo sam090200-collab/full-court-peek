@@ -189,7 +189,7 @@ function saveName() {
 }
 function toAttract() {
   G.mode = 'attract'; G.demo = false; idleT = 0; setMuted(false); setMusicTrack('title'); ambience(false);
-  world.setKeyart(true); coach.setKeyart(true); me.actor.root.visible = false;
+  world.setKeyart(true, KEYART); coach.setKeyart(true, KEYART); me.actor.root.visible = false;
   ui.el.over.hidden = true; ui.el.hud.hidden = true; ui.el.attract.hidden = false;
   ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 5);
 }
@@ -252,7 +252,7 @@ function tick(dt) {
     if (G.mode === 'over' && idleT > (saved ? 14 : 30)) { if (!saved) saveName(); toAttract(); }
     else if (G.mode === 'attract' && idleT > CFG.attract && !Q.has('nodemo') && !KEYART) newGame(true);
   }
-  world.setPeek(peekK); world.update(dt * world.ts * (G.demo ? DEMO_RATE : 1), dt);
+  world.setPeek(peekK); world.update(dt * world.ts * (G.demo ? DEMO_RATE : 1), dt, coach.state);
 }
 function paint() {
   if (G.mode === 'play') {
@@ -363,7 +363,7 @@ async function boot() {
   ui.setLoadingProgress(++done, total, 'Warming up…');
   await new Promise((ok) => requestAnimationFrame(ok));
   ui.el.loading.hidden = true; ui.el.progress.hidden = true; G.mode = 'attract';
-  world.setKeyart(true); coach.setKeyart(true); me.actor.root.visible = false;
+  world.setKeyart(true, KEYART); coach.setKeyart(true, KEYART); me.actor.root.visible = false;
   window.__fcp = { G, CFG, world, coach, me, startGate, newGame, pick, shoot, togglePower, setHold, tick, paint, step(dt, n) { for (let i = 0; i < (n || 1); i++) tick(dt); paint(); } };
   startGate.markReady();
   if (Q.has('auto') && !KEYART && G.mode === 'attract') { unlock(); newGame(false); }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from '../vendor/three.module.js';
-import { KEYART_CAMERA, KEYART_COACH_POSITION, KEYART_PLAYER_POSITIONS } from '../src/keyart.js';
+import { createCoverPoseState, updateCoverPoseState, KEYART_CAMERA, KEYART_COACH_POSITION, KEYART_PLAYER_POSITIONS } from '../src/keyart.js';
 
 const worldSource = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
 const coachSource = readFileSync(new URL('../src/coach.js', import.meta.url), 'utf8');
@@ -58,12 +58,40 @@ test('keyart coach is framed behind the right player with his upper body visible
 test('keyart holds the ball at number 7\'s side and restores game formations on play', () => {
   assert.match(worldSource, /a\.setPassPose\(null, 'side', 0\)/);
   assert.match(worldSource, /pose\.kind === 'side'[\s\S]*?addScaledVector\(side, -0\.36\)[\s\S]*?add\(this\._passDown\)/);
-  assert.match(worldSource, /this\.ball\.hold\(this\.us\[1\], false\)/);
+  assert.match(worldSource, /this\.ball\.attachToHand\(this\.us\[1\], this\.coverBallOffset\)/);
+  assert.match(worldSource, /p\.copy\(a\.hand\.getWorldPosition\(this\._v\)\); a\.hand\.getWorldQuaternion\(this\._q\)/);
   assert.match(worldSource, /this\.ball\.hold\(this\.us\[1\], true\)/, 'ordinary tipoff keeps the gameplay dribble');
   assert.match(mainSource, /world\.setKeyart\(false\)[\s\S]*?world\.formation\(/);
   assert.match(coachSource, /focusX - this\.actor\.pos\.x, focusZ - this\.actor\.pos\.z/);
-  assert.match(coachSource, /phase >= 1\.15 && phase < 3\.55/);
-  assert.match(coachSource, /phase >= 2\.1 && phase < 2\.8/);
+  assert.match(coachSource, /if \(this\.keyartFixed\) this\.state = 'away'/);
+  assert.match(coachSource, /const phase = this\.keyartT % 5\.2, turned = phase >= 1\.15 && phase < 3\.55/);
+});
+
+test('cover players react to the coach turn and clear the pose on game start', () => {
+  const pose = createCoverPoseState();
+  assert.equal(updateCoverPoseState(pose, 'away', 0.3, true), 0.5, 'players ease into the sneak over 0.6 seconds');
+  assert.equal(updateCoverPoseState(pose, 'away', 0.3, true), 1, 'players finish sneaking while the coach faces away');
+  assert.ok(updateCoverPoseState(pose, 'watch', 0.075, true) > 0, 'players start acting innocent as the coach turns');
+  assert.equal(updateCoverPoseState(pose, 'watch', 0.075, true), 0, 'innocent pose is reached within 0.15 seconds');
+  assert.equal(updateCoverPoseState(pose, 'away', 0.3, true), 0.5, 'sneaking returns smoothly over 0.6 seconds');
+  assert.equal(updateCoverPoseState(pose, 'away', 0.3, true), 1);
+  assert.equal(updateCoverPoseState(pose, 'away', 0.016, false), 0, 'gameplay immediately clears the cover pose');
+  assert.equal(pose.target, 0);
+  assert.match(worldSource, /const cover = this\.keyartActive && !this\.playing/);
+  assert.match(worldSource, /a\.update\(dt\);\s*if \(cover && a\.team === 0\) this\.applyCoverPose/);
+  assert.match(worldSource, /Object\.assign\(this\.coverPoseState, \{ weight: fixed \? 1 : 0/);
+  assert.match(mainSource, /world\.update\([\s\S]*coach\.state/);
+});
+
+test('cover comedy poses use readable silhouettes and only show innocence icons while acting innocent', () => {
+  assert.match(worldSource, /4: \{[\s\S]*?Left: \{ sneak: \[\[0\.62, 0\.48, 0\.62\], \[-0\.58, 0\.55, 0\.6\]\][\s\S]*?Right: \{ sneak: \[\[-0\.62, 0\.48, 0\.62\], \[0\.58, 0\.55, 0\.6\]\]/);
+  assert.match(worldSource, /7: \{\s*torso: \[\[-0\.342, 0\.94, 0\]/);
+  assert.match(worldSource, /11: \{\s*torso: \[\[-0\.38, 0\.906, -0\.18\]/);
+  assert.match(worldSource, /icon = coverIcon\(a, i === 1 \? 'sweat' : 'music'\)/);
+  assert.match(worldSource, /rig\.icon\.material\.opacity = 1 - weight/);
+  assert.match(worldSource, /rig\.icon\.visible = rig\.icon\.material\.opacity > 0\.02/);
+  assert.match(worldSource, /if \(!cover\) this\.coverPoses\.forEach\(\(rig\) => \{ if \(rig\.icon\) rig\.icon\.visible = false; \}\)/);
+  assert.match(worldSource, /head: \[\[-0\.02, 0\.34, 0\], \[-Math\.PI \/ 9, 0, 0\]\]/);
 });
 
 test('cover restores the four gameplay tips without extending over the player art', () => {
