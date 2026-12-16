@@ -3,7 +3,7 @@ import test from 'node:test';
 
 test('synth music unlocks on demand, transitions, mutes independently, and ducks for crowd swells', async () => {
   const nativeSetInterval = globalThis.setInterval, nativeClearInterval = globalThis.clearInterval;
-  const previousWindow = globalThis.window, timers = [], contexts = [];
+  const previousWindow = globalThis.window, previousLocalStorage = globalThis.localStorage, timers = [], contexts = [], stored = new Map();
 
   class FakeParam {
     constructor() { this.value = 0; this.events = []; }
@@ -34,11 +34,14 @@ test('synth music unlocks on demand, transitions, mutes independently, and ducks
   globalThis.setInterval = (fn, delay) => { const timer = { fn, delay, cleared: false }; timers.push(timer); return timer; };
   globalThis.clearInterval = (timer) => { timer.cleared = true; };
   globalThis.window = { AudioContext: FakeAudioContext };
+  globalThis.localStorage = { getItem(key) { return stored.get(key) ?? null; }, setItem(key, value) { stored.set(key, value); } };
   let audio;
   try {
     audio = await import('../src/audio.js?audio-test');
     assert.equal(contexts.length, 0, 'AudioContext is deferred until a user gesture');
     assert.equal(audio.getMusicTrack(), 'title');
+    assert.equal(audio.musicMuted, false);
+    assert.equal(audio.soundMuted, false);
     audio.unlock();
     const context = contexts[0], musicLevel = context.gains[1], musicDuck = context.gains[2];
     assert.ok(context.sources.length > 0, 'title music is scheduled after unlock');
@@ -60,6 +63,7 @@ test('synth music unlocks on demand, transitions, mutes independently, and ducks
     assert.equal(musicLevel.gain.value, 0.14, 'SFX mute does not mute music');
     audio.setMusicMuted(true);
     assert.equal(audio.musicMuted, true);
+    assert.equal(stored.get('fcp_music_muted_v1'), '1');
     assert.equal(musicLevel.gain.value, 0, 'music mute silences only the music bus');
     audio.setMuted(false);
     assert.equal(context.gains[0].gain.value, 0.5);
@@ -88,11 +92,36 @@ test('synth music unlocks on demand, transitions, mutes independently, and ducks
     assert.equal(musicLevel.gain.value, 0);
     audio.setMusicMuted(false);
     assert.equal(musicLevel.gain.value, 0.14);
+    assert.equal(stored.get('fcp_music_muted_v1'), '0');
+    audio.setSoundMuted(true);
+    assert.equal(audio.soundMuted, true);
+    assert.equal(stored.get('fcp_sound_muted_v1'), '1');
+    assert.equal(context.gains[0].gain.value, 0, 'sound preference silences effects');
+    assert.equal(musicLevel.gain.value, 0.14, 'sound preference leaves music audible');
+    audio.swell();
+    assert.equal(musicDuck.gain.value, 1, 'muted sound effects do not duck the music bus');
+    audio.setSoundMuted(false);
+    assert.equal(context.gains[0].gain.value, 0.5);
+    assert.equal(stored.get('fcp_sound_muted_v1'), '0');
+
+    audio.setMusicMuted(true);
+    audio.setSoundMuted(true);
+    const silentSources = context.sources.length;
+    audio.sfx.whistle(); audio.sfx.cheer(); audio.sfx.buzzer();
+    timers.at(-1).fn();
+    assert.equal(context.sources.length, silentSources, 'both preferences off prevents music and sound effects from creating audible sources');
+    assert.equal(musicLevel.gain.value, 0);
+    assert.equal(context.gains[0].gain.value, 0);
+    const reloaded = await import('../src/audio.js?audio-persisted-preferences');
+    assert.equal(reloaded.musicMuted, true);
+    assert.equal(reloaded.soundMuted, true);
   } finally {
     if (audio) audio.setMusicTrack(null);
     globalThis.setInterval = nativeSetInterval;
     globalThis.clearInterval = nativeClearInterval;
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
+    if (previousLocalStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = previousLocalStorage;
   }
 });

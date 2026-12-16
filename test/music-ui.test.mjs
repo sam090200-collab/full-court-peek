@@ -4,6 +4,8 @@ import test from 'node:test';
 
 const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
 const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+const index = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+const dev = readFileSync(new URL('../dev.html', import.meta.url), 'utf8');
 
 test('music control stays in the lower-left and is hidden on the leaderboard display', () => {
   const musicRule = css.match(/#music\s*\{([^}]*)\}/)?.[1];
@@ -28,4 +30,18 @@ test('M is handled as name input before it can toggle music on the result screen
   assert.ok(nameInput >= 0, 'result-name input branch exists');
   assert.ok(musicShortcut > nameInput, 'music shortcut follows result-name input');
   assert.match(keydown, /G\.name\[G\.ni\] = e\.key\.toUpperCase\(\)/);
+});
+
+test('sound and pause controls are present in both game pages', () => {
+  for (const html of [index, dev]) {
+    assert.match(html, /id="sound"[^>]*Toggle sound effects \(N\)/);
+    assert.match(html, /<div id="score">[\s\S]*?<button id="pause"/);
+    assert.match(html, /id="pauseOverlay"[^>]*aria-modal="true"/);
+    assert.match(html, /id="resume"[^>]*>RESUME<\/button>/);
+    assert.match(html, /id="pauseMusic"/);
+    assert.match(html, /id="pauseSound"/);
+    assert.match(html, /id="pauseQuit"[^>]*>QUIT TO TITLE<\/button>/);
+  }
+  assert.match(css, /#sound\s*\{[^}]*position\s*:\s*fixed[^}]*left\s*:[^}]*bottom\s*:/);
+  assert.match(main, /if \(e\.code === 'KeyN'\) \{ toggleSound\(\); return; \}/);
 });

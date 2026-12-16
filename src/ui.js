@@ -4,7 +4,7 @@ const LANES = ['LEFT', 'MIDDLE', 'RIGHT'];
 const LB_KEY = 'fcp_leaderboard_v1';
 
 export const el = {
-  music: $('music'), hud: $('hud'), sUs: $('sUs'), sThem: $('sThem'), clock: $('clock'), techs: [...$('techs').children],
+  music: $('music'), sound: $('sound'), pause: $('pause'), pauseOverlay: $('pauseOverlay'), resume: $('resume'), pauseMusic: $('pauseMusic'), pauseSound: $('pauseSound'), pauseQuit: $('pauseQuit'), hud: $('hud'), sUs: $('sUs'), sThem: $('sThem'), clock: $('clock'), techs: [...$('techs').children],
   call: $('call'), callT: $('callT'), callS: $('callS'), bar: $('bar').firstElementChild,
   cards: $('cards'), card: [...document.querySelectorAll('.card[data-lane]')], pw: $('pw'), pwT: $('pwT'), pwN: $('pwN'), pwS: $('pwS'), pct: [...document.querySelectorAll('.card .pct')], scout: $('scout'), peek: $('peek'), pop: $('pop'),
   clip: $('clip'), clipC: $('clipC'), vig: $('vig'), pip: $('pip'), pipT: $('pipT'),
@@ -23,6 +23,25 @@ export function setMusicMuted(m) {
   el.music.textContent = m ? '♪ OFF' : '♪ ON';
   el.music.setAttribute('aria-pressed', String(!m));
   el.music.setAttribute('aria-label', m ? 'Turn music on' : 'Turn music off');
+  el.pauseMusic.textContent = m ? 'MUSIC OFF' : 'MUSIC ON';
+  el.pauseMusic.setAttribute('aria-pressed', String(!m));
+}
+export function setSoundMuted(m) {
+  el.sound.textContent = m ? '🔇 OFF' : '🔊 ON';
+  el.sound.setAttribute('aria-pressed', String(!m));
+  el.sound.setAttribute('aria-label', m ? 'Turn sound effects on' : 'Turn sound effects off');
+  el.pauseSound.textContent = m ? 'SOUND OFF' : 'SOUND ON';
+  el.pauseSound.setAttribute('aria-pressed', String(!m));
+}
+export function setPauseAvailable(available) {
+  el.pause.hidden = !available;
+}
+export function setPaused(paused) {
+  el.pauseOverlay.hidden = !paused;
+  el.pause.setAttribute('aria-pressed', String(paused));
+  el.hud.inert = paused;
+  if (paused) el.resume.focus();
+  else if (!el.hud.hidden) el.pause.focus();
 }
 
 export function setScore(us, them, bump) {

@@ -98,7 +98,7 @@ test('resize updates postprocessing targets and PiP is composited before the fin
   assert.doesNotMatch(renderBody, /r\.render\(this\.scene, this\.pipCam\)/);
   assert.match(postSource, /pipTarget\.scissor\.set\(x, y, width, height\);\s*pipTarget\.viewport\.set\(x, y, width, height\);\s*pipTarget\.scissorTest = true;\s*r\.setRenderTarget\(pipTarget\)/);
   assert.ok(postSource.indexOf('this.composer.addPass(this.pipCompositePass)') < postSource.indexOf('this.composer.addPass(this.gradePass)'));
-  assert.match(mainSource, /lowFpsMonitor\.update\(now, G\.mode === 'play' && !G\.demo, document\.visibilityState === 'visible'\)/);
+  assert.match(mainSource, /lowFpsMonitor\.update\(now, G\.mode === 'play' && !G\.demo && !G\.paused, document\.visibilityState === 'visible'\)/);
   assert.match(mainSource, /new World\(document\.getElementById\('gl'\), QUALITY\)/);
 });
 

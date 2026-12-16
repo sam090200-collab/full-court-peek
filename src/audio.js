@@ -3,7 +3,10 @@ let ac = null, master = null, noiseBuf = null, crowd = null;
 let musicLevel = null, musicDuck = null, musicTimer = null, selectedMusic = 'title';
 let musicStep = 0, nextMusicStep = 0;
 const musicVoices = [];
-export let muted = false, musicMuted = false;
+const MUSIC_KEY = 'fcp_music_muted_v1', SOUND_KEY = 'fcp_sound_muted_v1';
+const readMuted = (key) => { try { return globalThis.localStorage?.getItem(key) === '1'; } catch (_) { return false; } };
+const saveMuted = (key, value) => { try { globalThis.localStorage?.setItem(key, value ? '1' : '0'); } catch (_) { /* storage is optional */ } };
+export let muted = false, musicMuted = readMuted(MUSIC_KEY), soundMuted = readMuted(SOUND_KEY);
 const TRACKS = {
   title: { bpm: 74, melody: [null, 64, null, 67, null, 71, null, 67, null, 64, null, 67, 69, null, 67, null], bass: [40, null, null, null, 47, null, null, null, 43, null, null, null, 35, null, null, null], chord: [52, null, null, null, null, null, null, null, 55, null, null, null, null, null, null, null], kick: [0, 8], snare: [], hat: [2, 6, 10, 14] },
   match: { bpm: 112, melody: [null, 67, 71, null, 74, null, 71, 67, null, 69, 72, null, 76, null, 72, 69], bass: [36, null, 36, null, 43, null, 43, null, 40, null, 40, null, 35, null, 35, null], chord: [48, null, null, null, 55, null, null, null, 52, null, null, null, 47, null, null, null], kick: [0, 6, 8, 14], snare: [4, 12], hat: [2, 6, 10, 14] },
@@ -53,14 +56,18 @@ function scheduleMusic() {
 export function unlock() {
   if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
   const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
-  ac = new AC(); master = ac.createGain(); master.gain.value = 0.5; master.connect(ac.destination);
+  ac = new AC(); master = ac.createGain(); master.gain.value = muted || soundMuted ? 0 : 0.5; master.connect(ac.destination);
   musicLevel = ac.createGain(); musicDuck = ac.createGain(); musicLevel.gain.value = musicMuted ? 0 : 0.14; musicDuck.gain.value = 1;
   musicLevel.connect(musicDuck); musicDuck.connect(ac.destination);
   noiseBuf = ac.createBuffer(1, ac.sampleRate, ac.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
   if (selectedMusic === 'result') playJingle();
   else if (selectedMusic) { nextMusicStep = ac.currentTime + 0.04; musicStep = 0; scheduleMusic(); musicTimer = setInterval(scheduleMusic, 50); }
 }
-export function setMuted(m) { muted = m; if (master) master.gain.value = m ? 0 : 0.5; }
+function updateSoundGain() {
+  if (master) master.gain.value = muted || soundMuted ? 0 : 0.5;
+  if ((muted || soundMuted) && ac && musicDuck) { musicDuck.gain.cancelScheduledValues(ac.currentTime); musicDuck.gain.setTargetAtTime(1, ac.currentTime, 0.025); }
+}
+export function setMuted(m) { muted = !!m; updateSoundGain(); }
 export function getMusicTrack() { return selectedMusic; }
 export function setMusicTrack(track) {
   if (track !== null && !TRACKS[track] && track !== 'result') throw new Error('Unknown music track: ' + track);
@@ -76,16 +83,22 @@ export function setMusicTrack(track) {
 }
 export function setMusicMuted(m) {
   musicMuted = !!m;
+  saveMuted(MUSIC_KEY, musicMuted);
   if (musicLevel && ac) { musicLevel.gain.cancelScheduledValues(ac.currentTime); musicLevel.gain.setTargetAtTime(musicMuted || !selectedMusic ? 0 : 0.14, ac.currentTime, 0.025); }
 }
+export function setSoundMuted(m) {
+  soundMuted = !!m;
+  saveMuted(SOUND_KEY, soundMuted);
+  updateSoundGain();
+}
 function tone(type, f0, f1, dur, vol, when = 0) {
-  if (!ac || muted) return; const t = ac.currentTime + when, o = ac.createOscillator(), g = ac.createGain();
+  if (!ac || muted || soundMuted) return; const t = ac.currentTime + when, o = ac.createOscillator(), g = ac.createGain();
   o.type = type; o.frequency.setValueAtTime(f0, t); if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t + dur);
   g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.02);
 }
 function noise(freq, q, dur, vol, when = 0, type = 'bandpass', f1 = 0) {
-  if (!ac || muted) return; const t = ac.currentTime + when, s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
+  if (!ac || muted || soundMuted) return; const t = ac.currentTime + when, s = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain();
   s.buffer = noiseBuf; s.loop = true; f.type = type; f.frequency.setValueAtTime(freq, t); if (f1) f.frequency.exponentialRampToValueAtTime(f1, t + dur); f.Q.value = q;
   g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.05, dur / 3)); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   s.connect(f); f.connect(g); g.connect(master); s.start(t); s.stop(t + dur + 0.02);
@@ -101,7 +114,7 @@ export function swell(v = 0.3) {
   if (!ac) return;
   const t = ac.currentTime;
   if (crowd) { crowd.gain.cancelScheduledValues(t); crowd.gain.setTargetAtTime(v, t, 0.08); crowd.gain.setTargetAtTime(0.07, t + 0.7, 0.6); }
-  if (musicDuck) { musicDuck.gain.cancelScheduledValues(t); musicDuck.gain.setTargetAtTime(0.42, t, 0.08); musicDuck.gain.setTargetAtTime(1, t + 0.7, 0.55); }
+  if (musicDuck && !muted && !soundMuted) { musicDuck.gain.cancelScheduledValues(t); musicDuck.gain.setTargetAtTime(0.42, t, 0.08); musicDuck.gain.setTargetAtTime(1, t + 0.7, 0.55); }
 }
 export const sfx = {
   bounce() { tone('sine', 150, 60, 0.11, 0.5); noise(900, 1, 0.04, 0.08); },

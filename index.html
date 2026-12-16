@@ -12,12 +12,14 @@
 <body>
 <canvas id="gl"></canvas>
 <button id="music" type="button" title="Toggle music (M)" aria-label="Toggle music" aria-pressed="true">♪ ON</button>
+<button id="sound" type="button" title="Toggle sound effects (N)" aria-label="Toggle sound effects" aria-pressed="true">🔊 ON</button>
 
 <div id="hud" hidden>
   <div id="score">
     <div class="team us"><span class="nm" id="nmUs">HOME</span><b id="sUs">0</b></div>
     <div id="clock">2:30</div>
     <div class="team them"><b id="sThem">0</b><span class="nm" id="nmThem">RIVAL</span></div>
+    <button id="pause" type="button" title="Pause (P or Esc)" aria-label="Pause game" aria-pressed="false">⏸</button>
   </div>
   <div id="techs" title="Technical fouls"><i></i><i></i></div>
   <div id="call"><b id="callT"></b><span id="callS"></span><div id="bar"><i></i></div></div>
@@ -40,6 +42,16 @@
   <div id="vig"></div>
   <div id="demoTag" hidden>DEMO · PRESS SPACE TO PLAY</div>
 </div>
+
+<section id="pauseOverlay" class="pause-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="pauseTitle">
+  <div class="pause-menu">
+    <h2 id="pauseTitle">PAUSED</h2>
+    <button id="resume" type="button">RESUME</button>
+    <button id="pauseMusic" type="button" aria-pressed="true">MUSIC ON</button>
+    <button id="pauseSound" type="button" aria-pressed="true">SOUND ON</button>
+    <button id="pauseQuit" type="button">QUIT TO TITLE</button>
+  </div>
+</section>
 
 <section id="attract" class="screen">
   <h1 class="sr-only">FULL-COURT PEEK</h1>

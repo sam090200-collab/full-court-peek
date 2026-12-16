@@ -5,11 +5,12 @@ import * as THREE from 'three';
 import { World, loadProto } from './world.js';
 import { Coach, UserCoach } from './coach.js';
 import * as ui from './ui.js';
-import { sfx, unlock, setMuted, setMusicTrack, setMusicMuted, musicMuted, ambience, swell } from './audio.js';
+import { sfx, unlock, setMuted, setMusicTrack, setMusicMuted, musicMuted, setSoundMuted, soundMuted, ambience, swell } from './audio.js';
 import { qualityFromSearch, SustainedLowFpsMonitor } from './postprocessing.js';
 import { demoPassLane, demoShootDecision, SHOT_WINDOW, shotPoints, shotResult } from './offense.js';
 import { defensePlayResult } from './defense.js';
 import { DeferredStart } from './startup.js';
+import { PauseController, blockSpaceWhilePaused, handleVisibilityChange } from './pause.js';
 
 window.__fcpBooted = true;   // index.html 用這個判斷程式有沒有跑起來
 const Q = new URLSearchParams(location.search);
@@ -46,16 +47,22 @@ const LANES = ['LEFT', 'MIDDLE', 'RIGHT'], US = 'var(--us)', THEM = 'var(--them)
 const rint = (n) => Math.floor(Math.random() * n);
 const hex = (n) => '#' + n.toString(16).padStart(6, '0');
 
-const G = { mode: 'load' };
+const G = { mode: 'load', paused: false };
 let world = null, coach = null, me = null, peekK = 0, lastT = 0, saved = null, idleT = 0;
 const lowFpsMonitor = new SustainedLowFpsMonitor();
 const startGate = new DeferredStart(() => newGame(false));
+const pauseController = new PauseController({
+  onPause() { G.paused = true; G.hold = false; document.body.classList.add('paused'); ui.setPaused(true); },
+  onResume() { G.paused = false; G.hold = false; document.body.classList.remove('paused'); ui.setPaused(false); lastT = performance.now(); },
+  onTimeout() { toAttract(); },
+});
 
 // ---------- 一局的狀態 ----------
 function newGame(demo) {
   if (KEYART) return;
+  pauseController.resume();
   if (world.keyartActive) { world.setKeyart(false); coach.setKeyart(false); me.actor.root.visible = true; }
-  Object.assign(G, { mode: 'play', demo: !!demo, t: 0, us: 0, them: 0, r: 0, phase: 'call', pt: 0, plays: [], intel: [], pick: -1, techs: 0, peeks: 0, good: 0, rounds: 0, reads: 0, perfects: 0,
+  Object.assign(G, { mode: 'play', demo: !!demo, paused: false, t: 0, us: 0, them: 0, r: 0, phase: 'call', pt: 0, plays: [], intel: [], pick: -1, techs: 0, peeks: 0, good: 0, rounds: 0, reads: 0, perfects: 0,
     power: { off: 2, def: 2 }, pw: false, pwUsed: 0, lockT: 0, hold: false, watchT: 0, ejected: false, endT: 0, lastBeat: 0, peekCounted: false, hints: 0, tellAt: -1, react: [], offenseStage: null, timingStage: null, shotStart: -1, shotResult: null, shotLane: -1, finishPlay: null, bot: { on: 0, off: 0, shotDecision: null, blockDecision: null } });
   G.scout = pickScout(); play(0); play(1);
   ui.el.attract.hidden = true; ui.el.over.hidden = true; ui.el.hud.hidden = false; ui.el.demoTag.hidden = !demo;
@@ -63,6 +70,7 @@ function newGame(demo) {
   ui.setOffenseMode(null); ui.setShotTiming(0, false);
   world.formation(play(0).type === 'off' ? 'us' : 'them', 0); coach.reset();
   ui.setCall(play(0).type, 'call', false);
+  ui.setPauseAvailable(!demo);
   setMuted(!!demo); setMusicTrack(demo ? null : 'match'); ambience(!demo);
   if (!demo) { ui.pop('TIP-OFF!', 'peek · call · score'); sfx.start(); }
 }
@@ -70,7 +78,7 @@ function play(r) { if (G.plays[r]) return G.plays[r]; const type = r % 2 ? 'def'
 const upcoming = () => (G.phase === 'call' ? G.r : G.r + 1);
 
 function pick(lane) {
-  if (G.mode !== 'play') return;
+  if (G.mode !== 'play' || pauseController.paused) return;
   if (G.phase === 'call') {
     if (G.pick === lane) return;
     G.pick = lane; sfx.pick();
@@ -86,7 +94,7 @@ function pick(lane) {
  *  對手進攻＝「DOUBLE TEAM」：包夾，猜中就抄截快攻我方 +2；猜錯對方空檔三分 +3
  */
 function togglePower() {
-  if (G.mode !== 'play' || G.phase !== 'call') return;
+  if (G.mode !== 'play' || pauseController.paused || G.phase !== 'call') return;
   const t = play(G.r).type;
   if (!G.pw && G.power[t] <= 0) { ui.bumpPower(); return; }
   G.pw = !G.pw; sfx.power(G.pw); ui.setCall(t, 'call', G.pw);
@@ -138,7 +146,7 @@ function resolve() {
   } else world.runPlay('them', p.lane, !ok, finish, pw && !ok, undefined, defense.timing);
 }
 function shoot(timeout = false) {
-  if (G.mode !== 'play' || G.phase !== 'play' || G.offenseStage !== 'shoot') return;
+  if (G.mode !== 'play' || pauseController.paused || G.phase !== 'play' || G.offenseStage !== 'shoot') return;
   const progress = (G.pt - G.shotStart) / SHOT_WINDOW, result = shotResult(progress, timeout), lane = G.shotLane;
   G.shotResult = result; G.offenseStage = 'shot'; G.timingStage = null;
   ui.setOffenseMode('shot'); ui.setShotTiming(progress, false);
@@ -147,7 +155,7 @@ function shoot(timeout = false) {
   world.shootOffense(lane, result !== 'bad', G.finishPlay, G.pw);
 }
 function block(timeout = false) {
-  if (G.mode !== 'play' || G.phase !== 'play' || G.timingStage !== 'block') return;
+  if (G.mode !== 'play' || pauseController.paused || G.phase !== 'play' || G.timingStage !== 'block') return;
   const progress = (G.pt - G.shotStart) / SHOT_WINDOW, result = shotResult(progress, timeout), outcome = defensePlayResult(true, false, result);
   G.shotResult = result; G.timingStage = null;
   ui.setOffenseMode('blocked'); ui.setShotTiming(progress, false, true);
@@ -187,6 +195,7 @@ function report() {
 }
 function end() {
   if (G.demo) return toAttract();
+  pauseController.resume(); ui.setPauseAvailable(false);
   G.mode = 'over'; G.hold = false; idleT = 0; saved = null; sfx.buzzer(); ambience(false); setMusicTrack('result');
   ui.el.hud.hidden = true; ui.el.over.hidden = false; ui.el.entry.hidden = false; ui.el.again.hidden = true;
   const m = G.us - G.them;
@@ -204,6 +213,7 @@ function saveName() {
   ui.el.entry.hidden = true; ui.el.again.hidden = false; idleT = 0; sfx.reveal();
 }
 function toAttract() {
+  pauseController.resume(); ui.setPauseAvailable(false);
   G.mode = 'attract'; G.demo = false; idleT = 0; setMuted(false); setMusicTrack('title'); ambience(false);
   world.setKeyart(true, KEYART); coach.setKeyart(true, KEYART); me.actor.root.visible = false;
   ui.el.over.hidden = true; ui.el.hud.hidden = true; ui.el.attract.hidden = false;
@@ -232,7 +242,8 @@ function bot(dt) {
 }
 
 // ---------- 每一格 ----------
-function tick(dt) {
+function tick(dt) { pauseController.run(dt, tickActive); }
+function tickActive(dt) {
   const prog = G.mode === 'play' ? Math.min(1, G.t / CFG.secs) : 0.2;
   const ev = coach.update(dt, prog);
   me.update(dt, G.mode === 'play' && G.hold && G.lockT <= 0);
@@ -295,7 +306,7 @@ function paint() {
   world.render();
 }
 function frame(now) {
-  if (lowFpsMonitor.update(now, G.mode === 'play' && !G.demo, document.visibilityState === 'visible')) world.setQuality('low');
+  if (lowFpsMonitor.update(now, G.mode === 'play' && !G.demo && !G.paused, document.visibilityState === 'visible')) world.setQuality('low');
   const dt = Math.min(0.05, (now - lastT) / 1000 || 0.016); lastT = now;
   tick(dt); paint(); requestAnimationFrame(frame);
 }
@@ -309,10 +320,13 @@ function anyKeyStart() {
   if (G.mode === 'attract' || (G.mode === 'play' && G.demo) || (G.mode === 'over' && saved)) { newGame(false); return true; }
   return false;
 }
-function toggleMusic() { setMusicMuted(!musicMuted); ui.setMusicMuted(musicMuted); }
-function setHold(on) { if (G.mode === 'play' && !G.demo) G.hold = on; }
+function toggleMusic() { pauseController.touch(); setMusicMuted(!musicMuted); ui.setMusicMuted(musicMuted); }
+function toggleSound() { pauseController.touch(); setSoundMuted(!soundMuted); ui.setSoundMuted(soundMuted); }
+function togglePause() { return pauseController.toggle(G.mode === 'play' && !G.demo); }
+function setHold(on) { if (G.mode === 'play' && !G.demo && (!pauseController.paused || !on)) G.hold = on; }
 function courtPress(e) {
   unlock(); idleT = 0;
+  if (pauseController.paused) return;
   if (G.mode === 'play' && G.demo) { anyKeyStart(); return; }
   if (G.mode !== 'play') { anyKeyStart(); return; }
   if (G.phase === 'play' && G.timingStage === 'block') { block(); return; }
@@ -333,7 +347,10 @@ addEventListener('keydown', (e) => {
     else if (e.key === 'Enter') saveName();
     drawName(); e.preventDefault(); return;
   }
+  if ((e.code === 'KeyP' || e.code === 'Escape') && G.mode === 'play' && !G.demo) { e.preventDefault(); togglePause(); return; }
   if (e.code === 'KeyM') { toggleMusic(); return; }
+  if (e.code === 'KeyN') { toggleSound(); return; }
+  if (pauseController.paused) { blockSpaceWhilePaused(e, true); return; }
   if (G.mode === 'play' && G.demo) { e.preventDefault(); anyKeyStart(); return; }
   if (e.code === 'Space' || e.key === 'Enter') { e.preventDefault(); if (!anyKeyStart() && e.code === 'Space') setHold(true); return; }
   if (e.code === 'Digit4' || e.code === 'Numpad4') { e.preventDefault(); togglePower(); return; }
@@ -350,7 +367,16 @@ document.getElementById('gl').addEventListener('pointerdown', (e) => { e.prevent
 ui.el.start.addEventListener('click', anyKeyStart);
 ui.el.again.addEventListener('click', anyKeyStart);
 ui.el.music.addEventListener('click', () => { unlock(); toggleMusic(); });
+ui.el.sound.addEventListener('click', () => { unlock(); toggleSound(); });
+ui.el.pause.addEventListener('click', togglePause);
+ui.el.resume.addEventListener('click', () => pauseController.resume());
+ui.el.pauseMusic.addEventListener('click', toggleMusic);
+ui.el.pauseSound.addEventListener('click', toggleSound);
+ui.el.pauseQuit.addEventListener('click', toAttract);
 ui.el.name.forEach((b, i) => b.addEventListener('click', () => { if (saved) return; G.ni = i; const c = G.name[i].charCodeAt(0) - 65; G.name[i] = String.fromCharCode(65 + ((c < 0 || c > 25 ? 0 : c) + 1) % 26); drawName(); }));
+document.addEventListener('visibilitychange', () => {
+  handleVisibilityChange(pauseController, document.visibilityState === 'hidden', G.mode === 'play' && !G.demo);
+});
 addEventListener('contextmenu', (e) => e.preventDefault());
 
 // ---------- 開機 ----------
@@ -364,6 +390,7 @@ async function boot() {
     const draw = () => ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 10); draw(); addEventListener('storage', draw); setInterval(draw, 3000); return;
   }
   ui.setStartWarming(false); ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 5);
+  ui.setMusicMuted(musicMuted); ui.setSoundMuted(soundMuted); ui.setPauseAvailable(false);
   world = new World(document.getElementById('gl'), QUALITY);
   const fit = () => world.resize(innerWidth, innerHeight); fit(); addEventListener('resize', fit);
   world.usColor = new THREE.Color(TH.usColor); world.themColor = new THREE.Color(TH.themColor);
@@ -386,7 +413,7 @@ async function boot() {
   await new Promise((ok) => requestAnimationFrame(ok));
   ui.el.loading.hidden = true; ui.el.progress.hidden = true; G.mode = 'attract';
   world.setKeyart(true, KEYART); coach.setKeyart(true, KEYART); me.actor.root.visible = false;
-  window.__fcp = { G, CFG, world, coach, me, startGate, newGame, pick, shoot, togglePower, setHold, tick, paint, step(dt, n) { for (let i = 0; i < (n || 1); i++) tick(dt); paint(); } };
+  window.__fcp = { G, CFG, world, coach, me, startGate, pauseController, newGame, pick, shoot, togglePower, setHold, togglePause, tick, paint, step(dt, n) { for (let i = 0; i < (n || 1); i++) tick(dt); paint(); } };
   startGate.markReady();
   if (Q.has('auto') && !KEYART && G.mode === 'attract') { unlock(); newGame(false); }
   document.title = 'Full-Court Peek';
