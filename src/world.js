@@ -148,16 +148,16 @@ export function aimBone(bone, child, dir, w = 1) {
 const ARMS_UP = [['LeftArm', 'LeftForeArm', 'LeftHand', new THREE.Vector3(0.22, 0.8, 0.55), new THREE.Vector3(-0.06, 0.92, 0.38)], ['RightArm', 'RightForeArm', 'RightHand', new THREE.Vector3(-0.22, 0.8, 0.55), new THREE.Vector3(0.06, 0.92, 0.38)]];
 
 export class Actor {
-  constructor(proto, { height = 1.75, color = null, ring = null, number = null, idle = 'ready' } = {}) {
+  constructor(proto, { height = 1.75, ring = null, number = null, idle = 'ready' } = {}) {
     this.proto = proto;
     const model = SkeletonUtils.clone(proto.scene), s = height / proto.R.height;
     const map = look(proto);
     model.traverse((o) => { if (o.isMesh) { o.material = Array.isArray(o.material) ? o.material.map((m) => map.get(m) || m) : map.get(o.material) || o.material; o.frustumCulled = false; o.castShadow = true; } });
-    if (number != null) createTrainingVest(model, { color, number });
+    if (number != null) createTrainingVest(model, { number, scale: s });
     const fit = new THREE.Group(); fit.scale.setScalar(s); fit.position.y = -proto.R.minY * s; fit.add(model);
     // 描邊：基準粗細約 1.4 公分，近距離會依視線距離變細
     fit.updateMatrixWorld(true); const ws = new THREE.Vector3(), skinned = []; model.traverse((o) => { if (o.isSkinnedMesh) skinned.push(o); });
-    for (const o of skinned) { o.getWorldScale(ws); const ol = new THREE.SkinnedMesh(o.geometry, outlineMat(0.014 / (ws.x || 1))); ol.frustumCulled = false; ol.position.copy(o.position); ol.quaternion.copy(o.quaternion); ol.scale.copy(o.scale); o.parent.add(ol); ol.bind(o.skeleton, o.bindMatrix); }
+    for (const o of skinned) { if (o.userData.skipOutline) continue; o.getWorldScale(ws); const ol = new THREE.SkinnedMesh(o.geometry, outlineMat(0.014 / (ws.x || 1))); ol.frustumCulled = false; ol.position.copy(o.position); ol.quaternion.copy(o.quaternion); ol.scale.copy(o.scale); o.parent.add(ol); ol.bind(o.skeleton, o.bindMatrix); }
     // 手指：動作資料沒有手指，維持靜止姿勢會整隻手僵直張開 → 每格讓手指自然微彎
     const byName = {}; model.traverse((o) => { if (o.name) byName[o.name] = o; });
     const fb = (side, f, i) => byName['mixamorig' + side + 'Hand' + f + i] || byName['mixamorig:' + side + 'Hand' + f + i] || byName[side + '_' + f + SEG[i]];
@@ -694,7 +694,7 @@ export class World {
   addTeams(usProtos, themProtos, usColor, themColor) {
     const mk = (team, color, i) => {
       const numbers = team ? [3, 8, 23] : [4, 7, 11];
-      const a = new Actor((team ? themProtos : usProtos)[i], { height: 1.95, color: new THREE.Color(color), ring: color, number: numbers[i] });
+      const a = new Actor((team ? themProtos : usProtos)[i], { height: 1.95, ring: color, number: numbers[i] });
       a.team = team; a.number = numbers[i]; this.scene.add(a.root); this.actors.push(a); return a;
     };
     for (let i = 0; i < 3; i++) { this.us.push(mk(0, usColor, i)); this.them.push(mk(1, themColor, i)); }

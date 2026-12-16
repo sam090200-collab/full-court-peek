@@ -38,15 +38,29 @@ function bindFrame(mesh, root) {
   return { bindToRoot, bonePositions, bodyHeight };
 }
 
+function torsoDirections(bonePositions) {
+  let rightward = null;
+  for (const [leftRole, rightRole] of [['LeftShoulder', 'RightShoulder'], ['LeftUpLeg', 'RightUpLeg']]) {
+    const left = bonePositions.get(leftRole), right = bonePositions.get(rightRole);
+    if (!left || !right) continue;
+    const candidate = right.clone().sub(left).setY(0);
+    if (candidate.lengthSq() > 1e-8) { rightward = candidate.normalize(); break; }
+  }
+  if (!rightward) return null;
+  const forward = new THREE.Vector3(0, 1, 0).cross(rightward).normalize();
+  return { rightward, forward };
+}
+
 function prepareTorso(mesh, root) {
   const geometry = mesh.geometry, position = geometry.getAttribute('position');
   const skinIndex = geometry.getAttribute('skinIndex'), skinWeight = geometry.getAttribute('skinWeight');
   if (!root || !position || !skinIndex || !skinWeight || !mesh.skeleton) return null;
   const frame = bindFrame(mesh, root), boneNames = mesh.skeleton.bones.map((bone) => boneRole(bone.name));
   const hips = frame.bonePositions.get('Hips'), neck = frame.bonePositions.get('Neck');
+  const directions = torsoDirections(frame.bonePositions);
   const spine = ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck'].map((name) => frame.bonePositions.get(name)).filter(Boolean);
   const trunkLength = neck && hips ? neck.y - hips.y : 0;
-  if (spine.length < 4 || !(trunkLength > 1e-5)) return null;
+  if (spine.length < 4 || !(trunkLength > 1e-5) || !directions) return null;
   const shoulderBones = ['LeftShoulder', 'RightShoulder'].map((name) => frame.bonePositions.get(name)).filter(Boolean);
   const shoulderHalfWidth = shoulderBones.length === 2
     ? Math.hypot(shoulderBones[0].x - shoulderBones[1].x, shoulderBones[0].z - shoulderBones[1].z) * 0.5
@@ -62,6 +76,8 @@ function prepareTorso(mesh, root) {
     const a = axis[upper - 1], b = axis[upper], span = b.y - a.y;
     return out.copy(a).lerp(b, span > 1e-8 ? THREE.MathUtils.clamp((y - a.y) / span, 0, 1) : 0).setY(y);
   };
+  const directionAt = (angle, out = new THREE.Vector3()) => out.copy(directions.rightward).multiplyScalar(Math.sin(angle))
+    .addScaledVector(directions.forward, Math.cos(angle));
   const rootPositions = new Array(position.count), vertexWeights = new Array(position.count), torsoVertices = [];
   const torsoMask = new Uint8Array(position.count);
   const point = new THREE.Vector3(), axisPoint = new THREE.Vector3();
@@ -108,12 +124,13 @@ function prepareTorso(mesh, root) {
   const surfacePoints = [];
   for (const vertex of torsoVertices) {
     const point = rootPositions[vertex]; centerAt(point.y, axisPoint);
-    const angle = Math.atan2(point.x - axisPoint.x, point.z - axisPoint.z);
+    const offset = point.clone().sub(axisPoint).setY(0);
+    const angle = Math.atan2(offset.dot(directions.rightward), offset.dot(directions.forward));
     surfacePoints.push({ y: point.y, angle, radius: Math.hypot(point.x - axisPoint.x, point.z - axisPoint.z) });
   }
   const shouldersY = shoulderBones.length ? shoulderBones.reduce((sum, shoulder) => sum + shoulder.y, 0) / shoulderBones.length
     : hips.y + trunkLength * 0.72;
-  return { frame, rootPositions, vertexWeights, torsoVertices, triangles, centerAt, hips, neck, trunkLength,
+  return { frame, rootPositions, vertexWeights, torsoVertices, triangles, centerAt, directionAt, ...directions, hips, neck, trunkLength,
     lowerY, upperY, shoulderY: shouldersY, radiusLimit, fallbackRadius: shoulderHalfWidth || trunkLength * 0.22,
     lowerLimit, binSize, triangleBins, cellSize, spatialBins, cellKey, surfacePoints };
 }
@@ -186,23 +203,21 @@ function topAt(angle, data) {
 }
 
 function surfaceRadius(center, angle, y, data, gap) {
-  const dx = Math.sin(angle), dz = Math.cos(angle), origin = center.clone().setY(y);
+  const direction = data.directionAt(angle), origin = center.clone().setY(y);
   const hits = [];
   const bin = data.triangleBins[THREE.MathUtils.clamp(Math.floor((y - data.lowerLimit) / data.binSize), 0, data.triangleBins.length - 1)];
   for (const triangle of bin) {
     if (y < triangle.minY - data.trunkLength * 0.08 || y > triangle.maxY + data.trunkLength * 0.08) continue;
-    const hit = rayTriangle(origin, dx, dz, triangle);
+    const hit = rayTriangle(origin, direction.x, direction.z, triangle);
     if (Number.isFinite(hit)) hits.push(hit);
   }
-  let distance = nearbyRadiusPercentile(y, angle, data);
-  if (!Number.isFinite(distance)) distance = percentile(hits, 0.85);
+  let distance = hits.length ? hits.reduce((outer, hit) => Math.max(outer, hit), 0) : nearbyRadiusPercentile(y, angle, data);
   if (!Number.isFinite(distance) || distance > data.radiusLimit) {
     const nearest = nearestVertices(origin, data, 2.5)[0];
     const point = nearest.id >= 0 ? data.rootPositions[nearest.id] : null;
     distance = point ? Math.hypot(point.x - center.x, point.z - center.z) : data.fallbackRadius;
   }
-  const shoulderGap = data.trunkLength * 0.035 * Math.max(0, 1 - Math.abs(y - data.shoulderY) / (data.trunkLength * 0.2));
-  return THREE.MathUtils.clamp(distance * 1.07 + gap + shoulderGap, data.trunkLength * 0.025, data.radiusLimit);
+  return Math.max(distance + gap, data.trunkLength * 0.025);
 }
 
 function smoothRadii(radii) {
@@ -215,7 +230,7 @@ function smoothRadii(radii) {
       const right = row * VEST_SEGMENTS + (segment + 1) % VEST_SEGMENTS;
       const below = Math.max(0, row - 1) * VEST_SEGMENTS + segment;
       const above = Math.min(VEST_RINGS - 1, row + 1) * VEST_SEGMENTS + segment;
-      next[at] = current[at] * 0.4 + (current[left] + current[right] + current[below] + current[above]) * 0.15;
+      next[at] = current[at] * 0.7 + (current[left] + current[right] + current[below] + current[above]) * 0.075;
     }
     current = next;
   }
@@ -252,25 +267,25 @@ function makeVestGeometry(mesh, data, { gap }) {
     radii[at] = surfaceRadius(center, angle, y, data, gap);
   }
   const smooth = smoothRadii(radii), finalRadii = new Float32Array(vertexCount);
-  const minRadius = data.trunkLength * 0.025, maxRadius = data.radiusLimit;
+  const minRadius = data.trunkLength * 0.025;
   for (let row = 0; row < VEST_RINGS; row++) {
     const rowRadii = Array.from({ length: VEST_SEGMENTS }, (_, segment) => {
       const at = row * VEST_SEGMENTS + segment;
-      return THREE.MathUtils.clamp(Math.max(smooth[at], radii[at]), minRadius, maxRadius);
+      return Math.max(smooth[at], radii[at], minRadius);
     });
-    const medianRadius = percentile(rowRadii.slice(), 0.5), ringLimit = Math.min(maxRadius, medianRadius * 1.2);
     for (let segment = 0; segment < VEST_SEGMENTS; segment++) {
       const at = row * VEST_SEGMENTS + segment, angle = angles[segment];
-      const radius = finalRadii[at] = Math.min(rowRadii[segment], ringLimit);
+      const radius = finalRadii[at] = rowRadii[segment];
       data.centerAt(rowHeights[at], center);
-      shellPoint.set(center.x + Math.sin(angle) * radius, rowHeights[at], center.z + Math.cos(angle) * radius);
+      const direction = data.directionAt(angle);
+      shellPoint.copy(center).addScaledVector(direction, radius).setY(rowHeights[at]);
       shellPoint.applyMatrix4(bindToMesh);
       positions.set(shellPoint.toArray(), at * 3);
-      const blend = nearestThreeWeights(new THREE.Vector3(center.x + Math.sin(angle) * radius, rowHeights[at], center.z + Math.cos(angle) * radius), data);
+      const blend = nearestThreeWeights(shellPoint, data);
       for (let i = 0; i < blend.indices.length; i++) {
         skinIndex[at * 4 + i] = blend.indices[i]; skinWeight[at * 4 + i] = blend.weights[i];
       }
-      uv[at * 2] = segment / VEST_SEGMENTS; uv[at * 2 + 1] = row / (VEST_RINGS - 1);
+      uv[at * 2] = 1 - segment / VEST_SEGMENTS; uv[at * 2 + 1] = row / (VEST_RINGS - 1);
     }
   }
   const indices = new Uint16Array((VEST_RINGS - 1) * VEST_SEGMENTS * 6); let cursor = 0;
@@ -292,49 +307,46 @@ function makeVestGeometry(mesh, data, { gap }) {
   geometry.userData.vestTrunkLength = data.trunkLength; geometry.userData.vestRadiusLimit = data.radiusLimit;
   geometry.userData.vestSourceUUID = mesh.uuid;
   geometry.userData.vestSourcePointCount = data.surfacePoints.length;
-  geometry.userData.vestFrontCenterU = 0.25; geometry.userData.vestBackCenterU = 0.75;
+  geometry.userData.vestFrontCenterU = 0.75; geometry.userData.vestBackCenterU = 0.25;
   return geometry;
 }
 
-function vestTexture(color, number) {
+function vestTexture(number) {
   const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 512;
-  const ctx = canvas.getContext('2d'), hex = '#' + new THREE.Color(color).getHexString();
-  ctx.fillStyle = hex; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, 12); ctx.fillRect(0, canvas.height - 12, canvas.width, 12);
+  const ctx = canvas.getContext('2d');
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
-  const drawNumber = (u, size, targetWidth = canvas.width * 0.18) => {
-    const text = String(number), x = canvas.width * u, y = canvas.height * 0.52, front = u === 0.25;
+  const drawNumber = (u, size, targetWidth, front) => {
+    const text = String(number), x = canvas.width * u, y = canvas.height * 0.52;
     ctx.font = `900 ${size}px system-ui, sans-serif`;
-    let horizontalScale = 1;
-    if (front) {
-      const metrics = ctx.measureText(text);
-      const measuredHeight = metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent;
-      const targetHeight = canvas.height * 0.35;
-      size = measuredHeight > 0 ? size * targetHeight / measuredHeight : targetHeight / 0.75;
-      ctx.font = `900 ${size}px system-ui, sans-serif`;
-      horizontalScale = Math.min(1, targetWidth / Math.max(ctx.measureText(text).width, 1));
-    }
+    const metrics = ctx.measureText(text);
+    const measuredHeight = metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent;
+    const targetHeight = canvas.height * (front ? 0.35 : 0.45);
+    size = measuredHeight > 0 ? size * targetHeight / measuredHeight : targetHeight / 0.75;
+    ctx.font = `900 ${size}px system-ui, sans-serif`;
+    const horizontalScale = Math.min(1, targetWidth / Math.max(ctx.measureText(text).width, 1));
     ctx.lineWidth = Math.max(4, size * 0.12);
     const drawText = (method) => {
-      if (front && horizontalScale < 1) {
+      if (horizontalScale < 1) {
         ctx.save(); ctx.translate(x, y); ctx.scale(horizontalScale, 1);
         ctx[method](text, 0, 0); ctx.restore();
-      } else ctx[method](text, x, y, front ? undefined : targetWidth);
+      } else ctx[method](text, x, y);
     };
     ctx.strokeStyle = '#172338'; drawText('strokeText');
     ctx.fillStyle = '#fff'; drawText('fillText');
   };
-  drawNumber(0.25, 100, canvas.width * 0.25 * 0.6); drawNumber(0.75, 120);
+  drawNumber(0.75, 100, canvas.width * 0.25 * 0.6, true);
+  drawNumber(0.25, 120, canvas.width * 0.18, false);
   const texture = new THREE.CanvasTexture(canvas); texture.encoding = THREE.sRGBEncoding; texture.anisotropy = 8;
   return texture;
 }
 
-function vestMaterial(color, number) {
-  return new THREE.MeshStandardMaterial({ color: 0xffffff, map: vestTexture(color, number), metalness: 0, roughness: 0.92,
-    side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+function vestMaterial(number) {
+  return new THREE.MeshStandardMaterial({ color: 0xffffff, map: vestTexture(number), metalness: 0, roughness: 0.92,
+    side: THREE.DoubleSide, transparent: true, alphaTest: 0.01, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 });
 }
 
-export function createTrainingVest(root, { color, number, offsetRatio = 0.007 } = {}) {
+export function createTrainingVest(root, { number, scale = 1 } = {}) {
   let source = null, sourceData = null;
   root.traverse((object) => {
     if (!object.isSkinnedMesh || object.name.startsWith('TrainingVest-')
@@ -343,11 +355,12 @@ export function createTrainingVest(root, { color, number, offsetRatio = 0.007 } 
     if (candidate && candidate.torsoVertices.length > (sourceData?.torsoVertices.length || 0)) { source = object; sourceData = candidate; }
   });
   if (!source || !sourceData) return null;
-  const geometry = makeVestGeometry(source, sourceData, { gap: sourceData.trunkLength * offsetRatio });
-  const vest = new THREE.SkinnedMesh(geometry, vestMaterial(color, number));
+  const geometry = makeVestGeometry(source, sourceData, { gap: 0.006 / scale });
+  const vest = new THREE.SkinnedMesh(geometry, vestMaterial(number));
   vest.name = `TrainingVest-${number}`; vest.position.copy(source.position); vest.quaternion.copy(source.quaternion); vest.scale.copy(source.scale);
   vest.matrix.copy(source.matrix); vest.matrixAutoUpdate = source.matrixAutoUpdate;
-  vest.frustumCulled = false; vest.castShadow = true; vest.receiveShadow = true;
+  vest.userData.skipOutline = true;
+  vest.frustumCulled = false; vest.castShadow = false; vest.receiveShadow = false;
   source.parent.add(vest); vest.bind(source.skeleton, source.bindMatrix);
   return vest;
 }

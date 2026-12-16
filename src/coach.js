@@ -72,7 +72,7 @@ export class Coach {
     for (const s of [this.mark, this.eye]) { s.position.set(0, 3.15, 0); s.scale.setScalar(0.01); a.root.add(s); }
 
     // 板凳球員（他轉身講話的對象）
-    this.subs = subProtos.map((p, i) => { const s = new Actor(p, { height: 1.85, color: world.themColor, idle: 'clap' }); s.pos.set(9.6, 0, -8.7 + i * 3.4); s.yaw = s.tyaw = -Math.PI / 2; world.scene.add(s.root); return s; });
+    this.subs = subProtos.map((p, i) => { const s = new Actor(p, { height: 1.85, idle: 'clap' }); s.pos.set(9.6, 0, -8.7 + i * 3.4); s.yaw = s.tyaw = -Math.PI / 2; world.scene.add(s.root); return s; });
     this._a = new THREE.Vector3(); this._b = new THREE.Vector3(); this._d = new THREE.Vector3();
     this._handAnchor = new THREE.Vector3(); this._fingerCenter = new THREE.Vector3();
     this._q = new THREE.Quaternion(); this._w = new THREE.Quaternion(); this._p = new THREE.Quaternion();
