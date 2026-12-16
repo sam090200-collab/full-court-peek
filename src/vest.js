@@ -5,6 +5,7 @@ const TORSO_BONES = new Set([...TORSO, 'LeftShoulder', 'RightShoulder', 'Neck'])
 const BODY_HEIGHT_BONES = new Set([...TORSO, 'Neck', 'Head', 'LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase']);
 const COMPONENTS = ['getX', 'getY', 'getZ', 'getW'];
 const VEST_SEGMENTS = 48, VEST_RINGS = 14;
+const FRONT_NUMBER_HEIGHT = 0.35, BACK_NUMBER_HEIGHT = 0.45;
 
 function boneRole(name) {
   return name.replace(/^mixamorig:?/, '').replace(/^Chest$/, 'Spine1').replace(/^UpperChest$/, 'Spine2')
@@ -285,6 +286,7 @@ function makeVestGeometry(mesh, data, { gap }) {
       for (let i = 0; i < blend.indices.length; i++) {
         skinIndex[at * 4 + i] = blend.indices[i]; skinWeight[at * 4 + i] = blend.weights[i];
       }
+      // Reversed U keeps increasing U on the viewer's right on both panels.
       uv[at * 2] = 1 - segment / VEST_SEGMENTS; uv[at * 2 + 1] = row / (VEST_RINGS - 1);
     }
   }
@@ -320,7 +322,7 @@ function vestTexture(number) {
     ctx.font = `900 ${size}px system-ui, sans-serif`;
     const metrics = ctx.measureText(text);
     const measuredHeight = metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent;
-    const targetHeight = canvas.height * (front ? 0.35 : 0.45);
+    const targetHeight = canvas.height * (front ? FRONT_NUMBER_HEIGHT : BACK_NUMBER_HEIGHT);
     size = measuredHeight > 0 ? size * targetHeight / measuredHeight : targetHeight / 0.75;
     ctx.font = `900 ${size}px system-ui, sans-serif`;
     const horizontalScale = Math.min(1, targetWidth / Math.max(ctx.measureText(text).width, 1));

@@ -329,6 +329,9 @@ function assertNumberArtwork(calls, number, label) {
     assert.ok(draws.every((call) => Math.abs(call.y - 512 * 0.52) < 1e-6), `${label}: both numbers are centered vertically on the panels`);
     assert.deepEqual(draws.map((call) => call.x), [768, 256], `${label}: numbers are centered on chest and back`);
   }
+  assert.ok(Math.abs(fill[0].textHeight / 512 - 0.35) < 0.01, `${label}: front glyph height is about 35% of the panel`);
+  assert.ok(Math.abs(fill[1].textHeight / 512 - 0.45) < 0.01, `${label}: back glyph height is about 45% of the panel`);
+  assert.ok(fill[1].textHeight > fill[0].textHeight, `${label}: back glyph is taller than the front glyph`);
   assert.equal(calls.filter((call) => call.type === 'fillRect').length, 0, `${label}: no opaque vest panels or trim are painted`);
 }
 

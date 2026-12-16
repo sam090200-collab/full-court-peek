@@ -415,6 +415,11 @@ function courtTexture() {
   x.fillStyle = 'rgba(255,214,120,.55)'; x.beginPath(); x.arc(X(0), Z(2), 1.8 * U, Math.PI, Math.PI * 2); x.fill();
   paperGrain(x, R, S, S, 9000, 0.05);
   x.restore();
+  // 場外地板改成深藍；先鋪底，再依相同亂數繪製完整球場線。
+  const edgeGap = U * 0.15, edgeWidth = U * 0.15, baselineY = Z(-13);
+  x.fillStyle = '#16213D';
+  x.fillRect(0, 0, X(-7) - edgeGap, S); x.fillRect(X(7) + edgeGap, 0, S - X(7) - edgeGap, S);
+  x.fillRect(X(-7) - edgeGap, 0, X(7) - X(-7) + edgeGap * 2, baselineY - edgeGap);
   // 白線＋墨線：先畫粗的白色，再畫細的墨色打稿線（線頭超出一點，像心宅標誌）
   const L = (pts) => { sketchLine(x, pts, R, 9, PAPER, 1); sketchLine(x, pts, R, 3.2, INK, 2); };
   const ext = 10;
@@ -425,6 +430,10 @@ function courtTexture() {
   L(arcPts(X(0), Z(2), 1.8 * U, Math.PI, Math.PI * 2));
   // 場中央的字：用墨色手寫感
   x.save(); x.translate(X(0), Z(-2.4)); x.rotate(-0.02); x.globalAlpha = 0.22; x.fillStyle = INK; x.font = '900 78px system-ui,sans-serif'; x.textAlign = 'center'; x.fillText('FULL-COURT PEEK', 0, 0); x.restore();
+  // 白色場外邊界線不覆蓋原本的場內邊線。
+  x.fillStyle = '#ffffff';
+  x.fillRect(X(-7) - edgeGap - edgeWidth, 0, edgeWidth, S); x.fillRect(X(7) + edgeGap, 0, edgeWidth, S);
+  x.fillRect(X(-7) - edgeGap, baselineY - edgeGap - edgeWidth, X(7) - X(-7) + edgeGap * 2, edgeWidth);
   const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; t.anisotropy = 8; return t;
 }
 
@@ -643,7 +652,13 @@ export class World {
     const sc = this.scene;
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(16, 16), new THREE.MeshLambertMaterial({ map: courtTexture() }));
     floor.rotation.x = -Math.PI / 2; floor.position.set(0, 0, -6); floor.receiveShadow = true; sc.add(floor);
-    const out = new THREE.Mesh(new THREE.PlaneGeometry(60, 50), new THREE.MeshLambertMaterial({ color: 0xa9b8bc })); out.rotation.x = -Math.PI / 2; out.position.set(0, -0.01, -6); sc.add(out);
+    const out = new THREE.Mesh(new THREE.PlaneGeometry(60, 50), new THREE.MeshLambertMaterial({ color: 0x16213d })); out.rotation.x = -Math.PI / 2; out.position.set(0, -0.01, -6); sc.add(out);
+    const edge = new THREE.Mesh(new THREE.PlaneGeometry(14.15, 0.15), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    edge.rotation.x = -Math.PI / 2; edge.position.set(0, 0.002, 2.075); sc.add(edge);
+    const sponsorCanvas = this.courtSponsorCanvas = document.createElement('canvas'); sponsorCanvas.width = sponsorCanvas.height = 1920;
+    const sponsorTexture = this.courtSponsorTexture = new THREE.CanvasTexture(sponsorCanvas); sponsorTexture.encoding = THREE.sRGBEncoding;
+    const sponsor = this.courtSponsor = new THREE.Mesh(new THREE.PlaneGeometry(30, 30), new THREE.MeshBasicMaterial({ map: sponsorTexture, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+    sponsor.rotation.x = -Math.PI / 2; sponsor.position.set(0, 0.004, -6); sponsor.renderOrder = 1; sc.add(sponsor);
     const crowd = crowdTexture(), walls = [{ w: 40, x: 0, z: -18, ry: 0 }, { w: 30, x: -15, z: -6, ry: Math.PI / 2 }, { w: 30, x: 15, z: -6, ry: -Math.PI / 2 }];
     for (const wall of walls) {
       const m = new THREE.Mesh(new THREE.PlaneGeometry(wall.w, 9), new THREE.MeshBasicMaterial({ map: crowd.texture, color: 0xd8dde6 }));
@@ -652,7 +667,7 @@ export class World {
     this.crowdMeshes = crowdInstances(crowd, this.crowdUniforms, walls, this.crowdQuality);
     sc.add(...this.crowdMeshes.parts);
     // 籃架
-    const white = new THREE.MeshLambertMaterial({ color: 0xf4f4f4 }), dark = new THREE.MeshLambertMaterial({ color: 0x2a2f3a });
+    const dark = new THREE.MeshLambertMaterial({ color: 0x2a2f3a });
     const bb = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.1, 0.06), new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 })); bb.position.set(0, 3.45, -12.2); sc.add(bb);
     const sq = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.46), new THREE.MeshBasicMaterial({ color: 0xd8442e, wireframe: false, transparent: true, opacity: 0.55 })); sq.position.set(0, 3.3, -12.16); sc.add(sq);
     const rim = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.035, 8, 24), new THREE.MeshLambertMaterial({ color: 0xe8552e })); rim.rotation.x = Math.PI / 2; rim.position.copy(HOOP); sc.add(rim);
@@ -671,7 +686,8 @@ export class World {
     this.fx = new THREE.Points(fg, new THREE.PointsMaterial({ size: 0.16, color: 0xffffff, transparent: true, opacity: 0, depthWrite: false })); this.fx.frustumCulled = false; this.fx.layers.enable(BLOOM_LAYER);
     this.fxV = new Float32Array(N * 3); this.fxLife = 0; sc.add(this.fx);
     // 對手板凳
-    const bench = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.45, 5), white); bench.position.set(10.0, 0.22, -7.0); sc.add(bench);
+    const bench = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.45, 5), new THREE.MeshLambertMaterial({ color: 0x0e1626 })); bench.position.set(10.0, 0.22, -7.0); sc.add(bench);
+    const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.035, 5), new THREE.MeshLambertMaterial({ color: 0xff5a1f })); cushion.position.set(10.0, 0.45, -7.0); sc.add(cushion);
   }
   /** 看板上的字（會一直橫向捲動） */
   setBoards(texts, fg, bg) {
@@ -680,6 +696,14 @@ export class World {
     const line = texts.join('   ●   ') + '   ●   '; let w = x.measureText(line).width, px = 0;
     while (px < c.width) { x.fillText(line, px, c.height / 2 + 3); px += w; }
     this.boardTex.needsUpdate = true;
+    if (this.courtSponsorCanvas) {
+      const sc = this.courtSponsorCanvas, sx = sc.getContext('2d'), sponsorLine = texts.join('   ');
+      sx.clearRect(0, 0, sc.width, sc.height); sx.fillStyle = 'rgba(255,255,255,0.85)'; sx.font = 'italic 900 76px system-ui,sans-serif';
+      sx.textAlign = 'center'; sx.textBaseline = 'middle';
+      const row = (wx, wz, angle, flipY = false) => { sx.save(); sx.translate((wx + 15) / 30 * sc.width, (wz + 21) / 30 * sc.height); sx.rotate(angle); if (flipY) sx.scale(1, -1); sx.fillText(sponsorLine, 0, 0, 1404); sx.restore(); };
+      row(-10.0, -2.5, Math.PI / 2); row(8.1, -5.5, -Math.PI / 2); row(0, 3.0, 0, true);
+      this.courtSponsorTexture.needsUpdate = true;
+    }
   }
   /** 籃框噴彩帶 */
   burst(color) {
