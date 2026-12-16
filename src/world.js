@@ -76,10 +76,10 @@ const COVER_BACK = {
 };
 const COVER_POSES = {
   4: {
-    torso: [[0, 0.985, 0.17], [0, 1, 0]], head: [[-0.02, 0.34, 0], [-Math.PI / 9, 0, 0]],
+    torso: [[0, 0.985, 0.17], [0, 1, 0]], head: [[0, 0.61, 0], [-Math.PI / 9, 0, 0]],
     arms: {
-      Left: { sneak: [[0.62, 0.48, 0.62], [-0.58, 0.55, 0.6]], innocent: COVER_BACK.Left.innocent },
-      Right: { sneak: [[-0.62, 0.48, 0.62], [0.58, 0.55, 0.6]], innocent: COVER_BACK.Right.innocent },
+      Left: { sneak: [[0.62, 0.48, 0.62], [0.58, 0.55, 0.6]], innocent: COVER_BACK.Left.innocent },
+      Right: { sneak: [[-0.62, 0.48, 0.62], [-0.58, 0.55, 0.6]], innocent: COVER_BACK.Right.innocent },
     },
   },
   7: {
@@ -103,7 +103,7 @@ function coverBone(actor, name) {
   const definition = actor.proto.R.bones[name];
   return definition ? actor.model.getObjectByName(definition.name) : null;
 }
-function coverRig(actor, number) {
+export function coverRig(actor, number) {
   const pair = (parent, child) => [coverBone(actor, parent), coverBone(actor, child)];
   return {
     actor, number, pose: COVER_POSES[number], torso: pair('Spine2', 'Neck'), head: coverBone(actor, 'Head'),
@@ -432,6 +432,7 @@ const FAN_SKIN = ['#f7d7bf', '#d9a06a', '#8a5132', '#633b2a'], FAN_HAIR = ['#211
 const FAN_TOP = ['#ff5a1f', '#2f7bff', '#f5c400', '#e63946', '#21c55d', '#a855f7', '#ff2e63', '#2f7bff', '#ff5a1f'];
 const SIGN_CELL_W = 256, SIGN_CELL_H = 128;
 const SIGN_TEXT = ['GO HOME!', 'PEEK!', 'D-FENSE', '♥', 'SPLASH!', "LET'S GO", 'MVP', 'OPEN!', '★★★'];
+const SIGN_VARIANTS = [0, 1, 2, 4, 5];
 /** 九款獨立的手繪加油牌，同樣放進一張透明圖集。 */
 function signAtlas() {
   const c = document.createElement('canvas'); c.width = SIGN_CELL_W * 3; c.height = SIGN_CELL_H * 3;
@@ -441,7 +442,8 @@ function signAtlas() {
     x.save(); x.translate(ox + SIGN_CELL_W / 2, oy + SIGN_CELL_H / 2); x.rotate((R() - 0.5) * 0.08);
     x.fillStyle = PAPER; x.fillRect(-w / 2, -42, w, 84);
     sketchLine(x, [[-w / 2 - 4, -42], [w / 2 + 4, -42], [w / 2, 42], [-w / 2, 42], [-w / 2, -46]], R, 4.4, INK, 2);
-    x.fillStyle = i % 2 ? '#2f7bff' : '#ff5a1f'; x.font = '900 40px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(SIGN_TEXT[i], 0, 3);
+    x.fillStyle = i % 2 ? '#2f7bff' : '#ff5a1f'; x.font = '900 64px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.lineWidth = 6; x.strokeStyle = INK; x.strokeText(SIGN_TEXT[i], 0, 3, 200); x.fillText(SIGN_TEXT[i], 0, 3, 200);
     x.restore();
   }
   x.globalCompositeOperation = 'source-atop';
@@ -479,15 +481,15 @@ function crowdTexture() {
     }
   }
   const usedFans = new Set();
-  for (let i = 0; i < SIGN_TEXT.length; i++) {
-    const targetX = (i + 0.5) * W / SIGN_TEXT.length;
+  for (const [slot, variant] of SIGN_VARIANTS.entries()) {
+    const targetX = (slot + 0.5) * W / SIGN_VARIANTS.length;
     let fanIndex = -1, distance = Infinity;
     for (let j = 0; j < fans.length; j++) {
       const d = Math.abs(fans[j].x - targetX);
       if (!usedFans.has(j) && d < distance) { fanIndex = j; distance = d; }
     }
-    if (fanIndex >= 0) { fans[fanIndex].sign = i; fans[fanIndex].low = true; fans[fanIndex].raised = true; usedFans.add(fanIndex); }
-    signs.push({ variant: i, fanIndex });
+    if (fanIndex >= 0) { fans[fanIndex].sign = variant; fans[fanIndex].low = true; fans[fanIndex].raised = true; usedFans.add(fanIndex); }
+    signs.push({ variant, fanIndex });
   }
   fans.sort((a, b) => Number(b.low) - Number(a.low));
   paperGrain(x, R, W, H, 14000, 0.06);
@@ -496,12 +498,12 @@ function crowdTexture() {
 }
 
 export function crowdMaterial(map, uniforms, kind) {
-  const isSign = kind === 'sign', isTransparent = isSign || kind === 'face';
+  const isSign = kind === 'sign', isHair = kind === 'hair', isTransparent = isSign || kind === 'face';
   const material = new THREE.MeshStandardMaterial({ map: isSign || kind === 'face' ? map : null, color: 0xbcbcbc, roughness: 1, metalness: 0, envMapIntensity: 0,
     transparent: isTransparent, alphaTest: isTransparent ? 0.025 : 0, depthWrite: !isTransparent, side: THREE.DoubleSide });
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, { crowdTime: uniforms.time, crowdIdle: uniforms.idle, crowdTeam: uniforms.team, crowdCheer: uniforms.cheer, crowdStrength: uniforms.strength });
-    shader.vertexShader = `attribute float crowdPhase;attribute float crowdSpeed;attribute float crowdTeamId;attribute float crowdRaised;attribute float crowdSide;attribute float crowdVariant;attribute float crowdHasHair;uniform float crowdTime;uniform float crowdIdle;uniform float crowdTeam;uniform float crowdCheer;uniform float crowdStrength;${isSign ? 'varying vec2 vCrowdUv;' : ''}\n` + shader.vertexShader;
+    shader.vertexShader = `attribute float crowdPhase;attribute float crowdSpeed;attribute float crowdTeamId;attribute float crowdRaised;attribute float crowdSide;attribute float crowdVariant;attribute float crowdHasHair;${isHair ? 'attribute float crowdDarkHair;varying float vCrowdDarkHair;' : ''}uniform float crowdTime;uniform float crowdIdle;uniform float crowdTeam;uniform float crowdCheer;uniform float crowdStrength;${isSign ? 'varying vec2 vCrowdUv;' : ''}\n` + shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
       float crowdPhaseNow = crowdPhase + crowdTime * crowdSpeed;
       float crowdMatch = 1.0 - step(0.5, abs(crowdTeamId - crowdTeam));
@@ -510,6 +512,7 @@ export function crowdMaterial(map, uniforms, kind) {
       float crowdJump = abs(sin(crowdTime * (5.2 + crowdSpeed) + crowdPhase)) * crowdMatchedCheer * 0.9;
       transformed.y += crowdIdleBob + crowdJump;
       transformed.x += sin(crowdPhaseNow * 0.72) * crowdIdle * 0.035;
+      ${isHair ? 'vCrowdDarkHair = crowdDarkHair;' : ''}
       ${kind === 'arms' ? `
       float crowdArmRaise = max(crowdRaised, step(0.01, crowdMatchedCheer));
       float crowdArmAngle = crowdSide * (0.65 + crowdArmRaise * 1.7);
@@ -530,6 +533,10 @@ export function crowdMaterial(map, uniforms, kind) {
       const mapChunk = THREE.ShaderChunk.map_fragment.replace('texture2D( map, vUv )', 'texture2D( map, vCrowdUv )');
       shader.fragmentShader = shader.fragmentShader.replace('#include <map_fragment>', mapChunk);
     }
+    if (isHair) {
+      shader.fragmentShader = `varying float vCrowdDarkHair;\n` + shader.fragmentShader;
+      shader.fragmentShader = shader.fragmentShader.replace('#include <output_fragment>', 'outgoingLight *= mix(1.0, 0.55, vCrowdDarkHair);\n#include <output_fragment>');
+    }
   };
   material.customProgramCacheKey = () => `fcp-crowd-r150-${kind}`;
   return material;
@@ -544,11 +551,12 @@ export function crowdInstances(assets, uniforms, walls, quality = 'high') {
   const entries = walls.flatMap((wall) => orderedFans.map((fan) => ({ fan, wall })));
   const signEntries = entries.filter(({ fan }) => fan.sign >= 0);
   const setAttributes = (geometry, instances) => {
-    const values = { crowdPhase: [], crowdSpeed: [], crowdTeamId: [], crowdRaised: [], crowdSide: [], crowdVariant: [], crowdHasHair: [] };
+    const values = { crowdPhase: [], crowdSpeed: [], crowdTeamId: [], crowdRaised: [], crowdSide: [], crowdVariant: [], crowdHasHair: [], crowdDarkHair: [] };
     for (const { fan, side = 0 } of instances) {
       values.crowdPhase.push(fan.phase); values.crowdSpeed.push(fan.speed); values.crowdTeamId.push(fan.team);
       values.crowdRaised.push(fan.raised ? 1 : 0); values.crowdSide.push(side); values.crowdVariant.push(fan.sign >= 0 ? fan.sign : 0);
       values.crowdHasHair.push(fan.hair ? 1 : 0);
+      values.crowdDarkHair.push(fan.hair === '#211d24' || fan.hair === '#3b2b25' ? 1 : 0);
     }
     for (const [name, data] of Object.entries(values)) geometry.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(data), 1));
   };
@@ -575,7 +583,7 @@ export function crowdInstances(assets, uniforms, walls, quality = 'high') {
   const hairGeometry = new THREE.SphereGeometry(1, 12, 6, 0, TAU, 0, Math.PI / 2); hairGeometry.scale(0.235, 0.11, 0.22); hairGeometry.translate(0, 0.13, 0);
   const armGeometry = new THREE.CapsuleGeometry(0.065, 0.23, 3, 8); armGeometry.translate(0, -0.115, 0);
   const faceGeometry = new THREE.PlaneGeometry(0.38, 0.32);
-  const signGeometry = new THREE.PlaneGeometry(1, 0.5);
+  const signGeometry = new THREE.PlaneGeometry(1.8, 0.9);
   const armEntries = entries.flatMap((entry) => [{ ...entry, side: -1 }, { ...entry, side: 1 }]);
   const crowd = {
     body: makePart('body', bodyGeometry, crowdMaterial(null, uniforms, 'body'), entries, () => ({ y: -0.08, z: 0 })),
@@ -583,7 +591,7 @@ export function crowdInstances(assets, uniforms, walls, quality = 'high') {
     hair: makePart('hair', hairGeometry, crowdMaterial(null, uniforms, 'hair'), entries, () => ({ y: 0.29, z: 0.015 })),
     arms: makePart('arms', armGeometry, crowdMaterial(null, uniforms, 'arms'), armEntries, (_fan, side) => ({ y: 0.015, z: 0.035 + Math.abs(side) * 0.006, x: side * 0.16 })),
     face: makePart('face', faceGeometry, crowdMaterial(assets.faceTexture, uniforms, 'face'), entries, () => ({ y: 0.29, z: 0.25 })),
-    signs: makePart('signs', signGeometry, crowdMaterial(assets.signTexture, uniforms, 'sign'), signEntries, () => ({ y: 0.78, z: 0.055 })),
+    signs: makePart('signs', signGeometry, crowdMaterial(assets.signTexture, uniforms, 'sign'), signEntries, () => ({ y: 1.02, z: 0.055 })),
   };
   const signLowCount = signEntries.filter(({ fan }) => lowFans.includes(fan)).length;
   crowd.parts = [crowd.body, crowd.head, crowd.hair, crowd.arms, crowd.face, crowd.signs];

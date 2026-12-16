@@ -83,6 +83,11 @@ test('3D crowd parts use shared instanced meshes over a static seeded stands tex
   assert.match(worldSource, /crowd\.parts = \[crowd\.body, crowd\.head, crowd\.hair, crowd\.arms, crowd\.face, crowd\.signs\]/);
   assert.match(worldSource, /R = rng\(7\), F = rng\(37\), fans = \[\], signs = \[\]/);
   assert.match(worldSource, /SIGN_TEXT = \['GO HOME!', 'PEEK!', 'D-FENSE', '♥', 'SPLASH!', "LET'S GO", 'MVP', 'OPEN!', '★★★'\]/);
+  assert.match(worldSource, /SIGN_VARIANTS = \[0, 1, 2, 4, 5\]/);
+  assert.match(worldSource, /x\.lineWidth = 6; x\.strokeStyle = INK; x\.strokeText\(SIGN_TEXT\[i\], 0, 3, 200\)/);
+  assert.match(worldSource, /x\.font = '900 64px system-ui,sans-serif'/);
+  assert.match(worldSource, /new THREE\.PlaneGeometry\(1\.8, 0\.9\)/);
+  assert.match(worldSource, /y: 1\.02, z: 0\.055/);
   assert.match(worldSource, /FAN_TOP = \['#ff5a1f', '#2f7bff', '#f5c400', '#e63946', '#21c55d', '#a855f7', '#ff2e63', '#2f7bff', '#ff5a1f'\]/);
   assert.match(worldSource, /FAN_SKIN = \['#f7d7bf', '#d9a06a', '#8a5132'/);
   assert.match(worldSource, /FAN_HAIR = \['#211d24', '#211d24', '#211d24', '#3b2b25', '#3b2b25', '#68432f'/);
@@ -90,7 +95,7 @@ test('3D crowd parts use shared instanced meshes over a static seeded stands tex
   assert.match(worldSource, /step = 38 \* sc/);
   assert.match(worldSource, /if \(R\(\) < 0\.025\) continue/);
   assert.match(worldSource, /scale\.setScalar\(fanScale\)/);
-  assert.match(worldSource, /new THREE\.PlaneGeometry\(1, 0\.5\)/);
+  assert.match(worldSource, /new THREE\.PlaneGeometry\(1\.8, 0\.9\)/);
   assert.match(worldSource, /i % 2 \? '#2f7bff' : '#ff5a1f'/);
   assert.match(mainSource, /usColor: 0x2f7bff/);
   assert.match(styleSource, /:root\{--us:#2f7bff;/);
@@ -129,12 +134,13 @@ test('crowd has one instanced mesh per part, preserves team colors, and prioriti
   assert.equal(crowd.body.material.color.getHex(), 0xbcbcbc, 'muted material tint prevents the stronger lighting from washing out crowd colors');
   assert.equal(crowd.body.material.envMapIntensity, 0);
   assert.equal(crowd.face.geometry.parameters.width, 0.38);
-  assert.equal(crowd.signs.geometry.parameters.width, 1);
+  assert.equal(crowd.signs.geometry.parameters.width, 1.8);
+  assert.equal(crowd.signs.geometry.parameters.height, 0.9);
   const firstHeadMatrix = new THREE.Matrix4().fromArray(crowd.head.instanceMatrix.array, 0);
   const firstFaceMatrix = new THREE.Matrix4().fromArray(crowd.face.instanceMatrix.array, 0);
   assert.ok(firstFaceMatrix.elements[14] - firstHeadMatrix.elements[14] > 0.225 * 0.9, 'face texture sits just in front of the head surface');
   const firstSignMatrix = new THREE.Matrix4().fromArray(crowd.signs.instanceMatrix.array, 0);
-  assert.ok(firstSignMatrix.elements[13] - 0.25 * 0.9 > firstHeadMatrix.elements[13] + 0.225 * 0.9, 'enlarged signs sit above the head');
+  assert.ok(firstSignMatrix.elements[13] - 0.45 * 0.9 > firstHeadMatrix.elements[13] + 0.225 * 0.9, 'enlarged signs sit above the head');
 
   const teamIds = crowd.body.geometry.getAttribute('crowdTeamId').array;
   assert.deepEqual([0, 1, 2].map((team) => Array.from(teamIds).filter((value) => value === team).length), [6, 3, 3]);
@@ -150,6 +156,9 @@ test('crowd has one instanced mesh per part, preserves team colors, and prioriti
   crowd.head.getColorAt(2, color);
   assert.equal(color.getHex(), 0x8a5132, 'skin palette includes a visible brown tone');
   assert.equal(crowd.hair.geometry.getAttribute('crowdHasHair').array[2], 0);
+  assert.equal(crowd.hair.geometry.getAttribute('crowdDarkHair').array[0], 0, 'non-palette hair keeps its original lighting');
+  assert.equal(crowd.hair.geometry.getAttribute('crowdDarkHair').array[1], 1, 'dark brown hair receives the hair-only shading');
+  assert.equal(crowd.hair.geometry.getAttribute('crowdDarkHair').array[3], 0, 'blond hair keeps its original lighting');
   assert.equal(crowd.signs.geometry.getAttribute('crowdVariant').array[0], 0);
   assert.equal(crowd.signs.geometry.getAttribute('crowdRaised').array[0], 1, 'sign holders keep their arms raised');
 
@@ -200,6 +209,12 @@ test('crowd hooks replace real r150 MeshStandard shader chunks and retain atlas 
       assert.match(expandedFragment, /texture2D\( map, vCrowdUv \)/, 'sign samples its atlas cell');
     }
   }
+  const hairMaterial = crowdMaterial(null, crowdState().crowdUniforms, 'hair');
+  const hairShader = { uniforms: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
+  hairMaterial.onBeforeCompile(hairShader);
+  assert.match(hairShader.vertexShader, /attribute float crowdDarkHair;[\s\S]*varying float vCrowdDarkHair;/);
+  assert.match(hairShader.vertexShader, /vCrowdDarkHair = crowdDarkHair;/);
+  assert.match(hairShader.fragmentShader, /outgoingLight \*= mix\(1\.0, 0\.55, vCrowdDarkHair\);/);
 });
 
 test('crowd instances rotate to face the court on all stand walls', () => {

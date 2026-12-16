@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import esbuild from '../tools/node_modules/esbuild/lib/main.js';
 import * as THREE from '../vendor/three.module.js';
 import { createCoverPoseState, updateCoverPoseState, KEYART_CAMERA, KEYART_COACH_POSITION, KEYART_PLAYER_POSITIONS } from '../src/keyart.js';
 
+const worldBundle = await esbuild.build({
+  entryPoints: [fileURLToPath(new URL('../src/world.js', import.meta.url))],
+  bundle: true, format: 'esm', platform: 'browser', write: false,
+  alias: { three: fileURLToPath(new URL('../vendor/three.module.js', import.meta.url)) },
+});
+const { World, coverRig } = await import('data:text/javascript;base64,' + Buffer.from(worldBundle.outputFiles[0].text).toString('base64'));
 const worldSource = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
 const coachSource = readFileSync(new URL('../src/coach.js', import.meta.url), 'utf8');
 const mainSource = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
@@ -18,6 +26,28 @@ function keyartProjection() {
   camera.updateMatrixWorld(true);
   const project = (point) => new THREE.Vector3(...point).project(camera);
   return { camera, project };
+}
+
+function coverActor() {
+  const model = new THREE.Group(), bones = {};
+  const addBone = (name, parent, position = [0, 0.1, 0]) => {
+    const bone = new THREE.Bone(); bone.name = name; bone.position.fromArray(position);
+    (parent || model).add(bone); bones[name] = { name }; return bone;
+  };
+  const spine = addBone('Spine2', null, [0, 1, 0]);
+  const neck = addBone('Neck', spine); addBone('Head', neck);
+  const hands = [];
+  for (const [side, sign] of [['Left', 1], ['Right', -1]]) {
+    const arm = addBone(`${side}Arm`, spine, [sign * 0.2, 0.1, 0]);
+    const forearm = addBone(`${side}ForeArm`, arm, [sign * 0.2, 0, 0]);
+    const hand = addBone(`${side}Hand`, forearm, [sign * 0.15, 0, 0]);
+    const proximal = addBone(`${side}IndexProximal`, hand, [sign * 0.04, 0, 0]);
+    const intermediate = addBone(`${side}IndexIntermediate`, proximal, [sign * 0.04, 0, 0]);
+    const distal = addBone(`${side}IndexDistal`, intermediate, [sign * 0.04, 0, 0]);
+    hands.push({ side, ch: [[proximal, intermediate, distal]] });
+  }
+  model.updateMatrixWorld(true);
+  return { model, proto: { R: { bones } }, hands, yaw: 0 };
 }
 
 test('keyart projection makes all three players large, lower-framed, and right of the title column', () => {
@@ -84,14 +114,40 @@ test('cover players react to the coach turn and clear the pose on game start', (
 });
 
 test('cover comedy poses use readable silhouettes and only show innocence icons while acting innocent', () => {
-  assert.match(worldSource, /4: \{[\s\S]*?Left: \{ sneak: \[\[0\.62, 0\.48, 0\.62\], \[-0\.58, 0\.55, 0\.6\]\][\s\S]*?Right: \{ sneak: \[\[-0\.62, 0\.48, 0\.62\], \[0\.58, 0\.55, 0\.6\]\]/);
+  assert.match(worldSource, /4: \{[\s\S]*?Left: \{ sneak: \[\[0\.62, 0\.48, 0\.62\], \[0\.58, 0\.55, 0\.6\]\][\s\S]*?Right: \{ sneak: \[\[-0\.62, 0\.48, 0\.62\], \[-0\.58, 0\.55, 0\.6\]\]/);
   assert.match(worldSource, /7: \{\s*torso: \[\[-0\.342, 0\.94, 0\]/);
   assert.match(worldSource, /11: \{\s*torso: \[\[-0\.38, 0\.906, -0\.18\]/);
+  assert.match(worldSource, /4: \{[\s\S]*?head: \[\[0, 0\.61, 0\], \[-Math\.PI \/ 9, 0, 0\]\]/);
   assert.match(worldSource, /icon = coverIcon\(a, i === 1 \? 'sweat' : 'music'\)/);
   assert.match(worldSource, /rig\.icon\.material\.opacity = 1 - weight/);
   assert.match(worldSource, /rig\.icon\.visible = rig\.icon\.material\.opacity > 0\.02/);
   assert.match(worldSource, /if \(!cover\) this\.coverPoses\.forEach\(\(rig\) => \{ if \(rig\.icon\) rig\.icon\.visible = false; \}\)/);
-  assert.match(worldSource, /head: \[\[-0\.02, 0\.34, 0\], \[-Math\.PI \/ 9, 0, 0\]\]/);
+  assert.match(worldSource, /Left: \{ sneak: \[\[0\.62, 0\.48, 0\.62\], \[0\.58, 0\.55, 0\.6\]\]/);
+  assert.match(worldSource, /Right: \{ sneak: \[\[-0\.62, 0\.48, 0\.62\], \[-0\.58, 0\.55, 0\.6\]\]/);
+  assert.match(worldSource, /innocent: COVER_BACK\.Left\.innocent/);
+  assert.match(worldSource, /innocent: COVER_BACK\.Right\.innocent/);
+  assert.match(worldSource, /pose: COVER_POSES\[number\]/);
+  assert.match(worldSource, /const actor = rig\.actor, pose = rig\.pose/);
+  assert.doesNotMatch(worldSource, /keyartPose|keyartHeadSneak|keyartHeadInnocent/);
+});
+
+test('fixed keyart applies the complete cover pose to all three players without throwing', () => {
+  const world = Object.create(World.prototype);
+  world.keyartActive = true; world.keyartFixed = true;
+  for (const number of [4, 7, 11]) {
+    const actor = coverActor(), rig = coverRig(actor, number);
+    assert.ok(rig.pose.torso && rig.pose.arms && rig.pose.head, `number ${number} has all base pose fields`);
+    assert.doesNotThrow(() => world.applyCoverPose(rig, 1), `number ${number} pose update succeeds in fixed keyart`);
+    if (number === 4) {
+      assert.ok(rig.head.quaternion.angleTo(rig.headSneak) < 1e-8, 'number 4 keeps the updated side-facing sneak head pose');
+      for (const side of ['Left', 'Right']) {
+        const [arm, forearm] = rig.arms[side];
+        const actual = forearm.getWorldPosition(new THREE.Vector3()).sub(arm.getWorldPosition(new THREE.Vector3())).normalize();
+        const expected = new THREE.Vector3().fromArray(rig.pose.arms[side].sneak[0]).normalize();
+        assert.ok(actual.distanceTo(expected) < 1e-6, `number 4 ${side.toLowerCase()} arm uses the updated face-clearing pose`);
+      }
+    }
+  }
 });
 
 test('cover restores the four gameplay tips without extending over the player art', () => {
