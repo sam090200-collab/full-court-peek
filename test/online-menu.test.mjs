@@ -5,6 +5,16 @@ import { OnlineMenuFlow, resolveDuelUrl, sanitizeRoomCode } from '../src/online-
 
 const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+const onlineGame = readFileSync(new URL('../src/online-game.js', import.meta.url), 'utf8');
+const ui = readFileSync(new URL('../src/ui.js', import.meta.url), 'utf8');
+
+function mainFunction(name) {
+  const start = main.indexOf(`function ${name}(`);
+  assert.notEqual(start, -1, `missing function ${name}`);
+  const rest = main.slice(start);
+  const next = rest.slice(1).search(/\n(?:async )?function \w+\(/);
+  return next < 0 ? rest : rest.slice(0, next + 1);
+}
 
 class FakeClock {
   now = 0;
@@ -35,15 +45,30 @@ class FakeClock {
   }
 }
 
-test('online entry stays disabled without DUEL_URL and the URL parameter can enable it', () => {
+test('online entry uses the default WSS URL and the URL parameter can override it', () => {
   assert.equal(resolveDuelUrl('', ''), '');
   assert.equal(resolveDuelUrl('wss://default.example', '?duel=wss%3A%2F%2Fmatch.example'), 'wss://match.example');
   assert.equal(resolveDuelUrl('https://not-a-websocket.example', ''), '');
-  assert.match(main, /const DUEL_URL = '';/);
-  assert.match(html, /id="onlineEntry"[^>]*hidden/);
-  assert.match(main, /if \(!PLAIN && !ONLINE_URL\)[\s\S]*scouting\.local\.js/);
+  assert.match(main, /const DUEL_URL = 'wss:\/\/[^']+';/);
+  assert.match(html, /id="onlineEntry"/);
+  assert.match(main, /ui\.setOnlineAvailable\(!!ONLINE_URL && !KEYART && !Q\.has\('board'\)\)/);
+  assert.match(ui, /el\.onlineEntry\.hidden = !available;/);
+  assert.match(main, /if \(!PLAIN\) await new Promise\(\(ok\) => \{ const s = document\.createElement\('script'\); s\.src = 'scouting\.local\.js'; s\.onload = s\.onerror = ok;/);
   assert.match(main, /if \(G\.online\) return endOnlineMatch/);
   assert.match(main, /if \(saved \|\| G\.online\) return/);
+});
+
+test('online match flow does not read or display local GRID scouting', () => {
+  const paint = mainFunction('paint');
+  const onlinePaint = paint.match(/if \(G\.online\) \{([\s\S]*?)\n    \} else \{/)?.[1];
+  assert.ok(onlinePaint, 'paint must keep online and offline display paths separate');
+  const onlineSource = [
+    onlineGame,
+    ...['newOnlineGame', 'renderOnlineScore', 'syncOnlineHud', 'renderOnlinePeek', 'startOnlinePlay', 'endOnlineMatch'].map(mainFunction),
+    onlinePaint,
+  ].join('\n');
+  assert.doesNotMatch(onlineSource, /FCP_SCOUT|GRID|SCOUTING/i);
+  assert.doesNotMatch(onlineSource, /setScout\(/);
 });
 
 test('online menu switches between nickname and menu views and can close back to title', () => {

@@ -3,3 +3,4 @@ node_modules/
 .DS_Store
 # derived from GRID data: licensed for the hackathon only, never commit
 scouting.local.js
+.wrangler/

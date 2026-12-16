@@ -17,7 +17,7 @@ import { applyOnlineMessage, canPickOnlineCard, createOnlineGame, onlineEnergy, 
 
 window.__fcpBooted = true;   // index.html 用這個判斷程式有沒有跑起來
 const Q = new URLSearchParams(location.search);
-const DUEL_URL = '';
+const DUEL_URL = 'wss://fcp-duel.sam090200.workers.dev';
 const ONLINE_URL = resolveDuelUrl(DUEL_URL, location.search);
 const ONLINE_NICKNAME_KEY = 'fcp_duel_nickname_v1';
 const QUALITY = qualityFromSearch(location.search);
@@ -1034,7 +1034,7 @@ async function boot() {
   ui.el.progress.hidden = false; ui.setLoadingProgress(done, total, 'Loading models…');
   const prog = (p) => p.then((x) => { ui.setLoadingProgress(++done, total, 'Loading models…'); return x; });
   // 對手情報檔是選用的（不進 repo），找不到就算了
-  if (!PLAIN && !ONLINE_URL) await new Promise((ok) => { const s = document.createElement('script'); s.src = 'scouting.local.js'; s.onload = s.onerror = ok; document.head.append(s); });
+  if (!PLAIN) await new Promise((ok) => { const s = document.createElement('script'); s.src = 'scouting.local.js'; s.onload = s.onerror = ok; document.head.append(s); });
   if (location.protocol === 'file:' || Q.has('embedded')) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'assets/embedded.js'; s.onload = ok; s.onerror = () => no(new Error('assets/embedded.js is missing')); document.head.append(s); });
   const L = (m) => prog(loadProto(m));
   const [usP, themP, cp, mp] = await Promise.all([Promise.all(CFG.usModels.map(L)), Promise.all(CFG.themModels.map(L)), L(CFG.coach), L(CFG.me)]);
