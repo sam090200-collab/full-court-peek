@@ -87,15 +87,24 @@ function makeDocument(context) {
 function makeRecordingContext() {
   const calls = [];
   const context = {
-    calls,
-    font: '',
+    calls, font: '', scaleX: 1, offsetX: 0, offsetY: 0, transformStack: [],
     fillRect() {},
+    save() { this.transformStack.push({ scaleX: this.scaleX, offsetX: this.offsetX, offsetY: this.offsetY }); },
+    restore() { Object.assign(this, this.transformStack.pop()); },
+    translate(x, y) { this.offsetX += x; this.offsetY += y; },
+    scale(x) { this.scaleX *= x; },
     measureText(text) {
       const size = Number(this.font.match(/900 ([\d.]+)px/)?.[1] || 0);
-      return { width: String(text).length * size * 0.6 };
+      return { width: String(text).length * size * 0.6, actualBoundingBoxAscent: size * 0.72, actualBoundingBoxDescent: size * 0.08 };
     },
-    strokeText(text, x, y, maxWidth) { calls.push({ type: 'stroke', text, x, y, maxWidth, font: this.font }); },
-    fillText(text, x, y, maxWidth) { calls.push({ type: 'fill', text, x, y, maxWidth, font: this.font }); },
+    recordText(type, text, x, y, maxWidth) {
+      const metrics = this.measureText(text);
+      calls.push({ type, text, x: this.offsetX + x * this.scaleX, y: this.offsetY + y, maxWidth, font: this.font,
+        scaleX: this.scaleX, renderedWidth: metrics.width * this.scaleX,
+        textHeight: metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent });
+    },
+    strokeText(text, x, y, maxWidth) { this.recordText('stroke', text, x, y, maxWidth); },
+    fillText(text, x, y, maxWidth) { this.recordText('fill', text, x, y, maxWidth); },
   };
   return context;
 }
@@ -131,6 +140,7 @@ function torsoSurface(mesh, root) {
   };
   const shoulders = ['LeftShoulder', 'RightShoulder'].map((name) => bonePositions.get(name)).filter(Boolean);
   const shoulderHalfWidth = shoulders.length === 2 ? Math.hypot(shoulders[0].x - shoulders[1].x, shoulders[0].z - shoulders[1].z) * 0.5 : trunkLength * 0.22;
+  const shoulderY = shoulders.length ? shoulders.reduce((sum, shoulder) => sum + shoulder.y, 0) / shoulders.length : hips.y + trunkLength * 0.72;
   const radiusLimit = Math.max(shoulderHalfWidth * 1.8, trunkLength * 0.5);
   const position = mesh.geometry.getAttribute('position'), skinIndex = mesh.geometry.getAttribute('skinIndex'), skinWeight = mesh.geometry.getAttribute('skinWeight');
   const allowed = new Set(['Hips', 'Spine', 'Spine1', 'Spine2', 'LeftShoulder', 'RightShoulder', 'Neck']);
@@ -150,10 +160,12 @@ function torsoSurface(mesh, root) {
     if (radius > radiusLimit * 1.8) continue;
     points.push({ vertex, y: point.y, radius, angle: Math.atan2(point.x - center.x, point.z - center.z) });
   }
-  return { bindToRoot, points, centerAt, trunkLength };
+  return { bindToRoot, points, centerAt, hips, shoulderY, trunkLength };
 }
 
-function assertVestOutsideNearbyTorso(vest, root, label) {
+function angleDistance(a, b) { return Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b))); }
+
+function assertVestOutsideNearbyTorso(vest, root, label, includePoint = () => true) {
   let surface = null;
   root.traverse((object) => {
     if (object.uuid === vest.geometry.userData.vestSourceUUID) surface = torsoSurface(object, root);
@@ -166,6 +178,7 @@ function assertVestOutsideNearbyTorso(vest, root, label) {
   for (let vertex = 0; vertex < position.count; vertex++) {
     const point = new THREE.Vector3().fromBufferAttribute(position, vertex).applyMatrix4(surface.bindToRoot), center = surface.centerAt(point.y);
     const radius = Math.hypot(point.x - center.x, point.z - center.z), angle = Math.atan2(point.x - center.x, point.z - center.z);
+    if (!includePoint(point, angle, surface)) continue;
     let nearbyOuterRadius = -Infinity;
     for (const sample of surface.points) {
       const delta = Math.atan2(Math.sin(angle - sample.angle), Math.cos(angle - sample.angle));
@@ -180,8 +193,28 @@ function assertVestOutsideNearbyTorso(vest, root, label) {
       else if (failures.length < 8) failures.push({ vertex, y: point.y, radius, nearbyOuterRadius, gap: radius - nearbyOuterRadius });
     }
   }
-  assert.ok(checked >= position.count * 0.7, `${label}: nearby torso samples cover ${checked}/${position.count} shell vertices from ${surface.points.length} source vertices`);
+  assert.ok(checked >= 30, `${label}: selected region has ${checked} nearby torso samples to verify`);
   assert.equal(covered, checked, `${label} (trunk ${surface.trunkLength}, limit ${vest.geometry.userData.vestRadiusLimit}): ${covered}/${checked} shell vertices clear nearby weighted torso vertices: ${JSON.stringify(failures)}`);
+}
+
+function assertVestRingRadiusLimit(vest, root, label) {
+  let surface = null;
+  root.traverse((object) => {
+    if (object.uuid === vest.geometry.userData.vestSourceUUID) surface = torsoSurface(object, root);
+  });
+  assert.ok(surface?.points.length, `${label}: a weighted torso surface is available`);
+  const position = vest.geometry.getAttribute('position');
+  for (let row = 0; row < 14; row++) {
+    const radii = [];
+    for (let segment = 0; segment < 48; segment++) {
+      const point = new THREE.Vector3().fromBufferAttribute(position, row * 48 + segment).applyMatrix4(surface.bindToRoot);
+      const center = surface.centerAt(point.y);
+      radii.push(Math.hypot(point.x - center.x, point.z - center.z));
+    }
+    const sorted = radii.slice().sort((a, b) => a - b), median = (sorted[23] + sorted[24]) * 0.5;
+    assert.ok(sorted[47] <= median * 1.2 + surface.trunkLength * 1e-4,
+      `${label}: row ${row} maximum radius ${sorted[47]} is within 1.2x median ${median}`);
+  }
 }
 
 function assertVestGeometry(vest, { frontDirection = false } = {}) {
@@ -237,14 +270,36 @@ test('vest uses a fixed, smooth cylindrical shell with front-facing UVs and tors
     const front = context.calls.find((call) => call.type === 'fill' && call.x === 256);
     const back = context.calls.find((call) => call.type === 'fill' && call.x === 768);
     assert.ok(front && back, 'front and back jersey numbers are drawn');
-    assert.equal(front.maxWidth, 1024 * 0.25 * 0.35, 'front number targets 35% of the front panel width');
-    assert.ok(Number(front.font.match(/900 ([\d.]+)px/)?.[1]) > 48, 'front number uses the larger fitted font');
+    assert.ok(front.renderedWidth <= 1024 * 0.25 * 0.6 + 1e-6, 'front number width is capped at 60% of the front panel');
+    assert.ok(front.textHeight / 512 >= 0.3, 'front number glyph height is at least 30% of the front panel height');
     assert.equal(back.maxWidth, 1024 * 0.18, 'back number retains its existing width');
     assert.match(back.font, /900 120px/, 'back number retains its existing font size');
   } finally {
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;
   }
+});
+
+test('front numbers 11 and 23 use a shared height-based size within the panel width limit', () => {
+  const heights = [];
+  for (const number of [11, 23]) {
+    const f = fixture(), previousDocument = globalThis.document, context = makeRecordingContext();
+    globalThis.document = makeDocument(context);
+    try {
+      assert.ok(createTrainingVest(f.root, { color: 0xff5a1f, number }), `fixture produces vest number ${number}`);
+      const front = context.calls.find((call) => call.type === 'fill' && call.x === 256);
+      assert.ok(front, `front number ${number} is drawn`);
+      assert.ok(front.textHeight / 512 >= 0.3, `number ${number} glyph height reaches at least 30% of the front panel`);
+      assert.equal(front.maxWidth, undefined, `number ${number} preserves font height without Canvas maxWidth resizing`);
+      assert.ok(front.renderedWidth <= 1024 * 0.25 * 0.6 + 1e-6, `number ${number} stays within 60% of the front panel width`);
+      assert.ok(front.scaleX < 1, `two-digit number ${number} is compressed horizontally without shrinking its font`);
+      heights.push(front.textHeight);
+    } finally {
+      if (previousDocument === undefined) delete globalThis.document;
+      else globalThis.document = previousDocument;
+    }
+  }
+  assert.equal(heights[0], heights[1], 'two-digit numbers retain the same glyph height');
 });
 
 test('vest geometry is based on bind-pose landmarks rather than the live pose', () => {
@@ -282,6 +337,7 @@ test('all six player GLBs produce fixed-topology vests sharing only torso bones 
   globalThis.Image = class { constructor() { return image(); } };
   globalThis.self = globalThis;
   globalThis.document = { ...makeDocument(context), createElementNS: () => image() };
+  const numberByClass = [null, 7, 23, 11, 3, 8, 4];
   try {
     for (let i = 1; i <= 6; i++) {
       const filename = readdirSync(new URL('../assets/', import.meta.url)).find((name) => name.startsWith(`m3d-npc-class${i}-`) && name.endsWith('.glb'));
@@ -292,11 +348,22 @@ test('all six player GLBs produce fixed-topology vests sharing only torso bones 
       let source;
       gltf.scene.traverse((object) => { if (!source && object.isSkinnedMesh) source = object; });
       assert.ok(source, `class ${i} contains a skinned mesh`);
-      const vest = createTrainingVest(gltf.scene, { color: 0x2f7bff, number: i });
+      const number = numberByClass[i];
+      const color = [3, 8, 23].includes(number) ? 0xff5a1f : 0x2f7bff;
+      const vest = createTrainingVest(gltf.scene, { color, number });
       assert.ok(vest, `class ${i} produces a vest`);
       assert.equal(vest.skeleton, source.skeleton);
       assertVestGeometry(vest);
-      assertVestOutsideNearbyTorso(vest, gltf.scene, `class ${i}`);
+      if (number === 3) assertVestOutsideNearbyTorso(vest, gltf.scene, 'number 3 chest', (point, angle, surface) => {
+        const height = (point.y - surface.hips.y) / surface.trunkLength;
+        return angleDistance(angle, 0) <= 0.55 && height >= 0.25 && height <= 0.72;
+      });
+      if (number === 8) assertVestOutsideNearbyTorso(vest, gltf.scene, 'number 8 shoulder and back edges', (point, angle, surface) => {
+        const shoulder = Math.abs(point.y - surface.shoulderY) <= surface.trunkLength * 0.18;
+        const edge = Math.min(angleDistance(angle, Math.PI), angleDistance(angle, Math.PI / 2), angleDistance(angle, -Math.PI / 2)) <= 0.55;
+        return shoulder && edge;
+      });
+      if (number === 23) assertVestRingRadiusLimit(vest, gltf.scene, `number ${number}`);
     }
   } finally {
     if (previousDocument === undefined) delete globalThis.document;

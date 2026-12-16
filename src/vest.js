@@ -160,14 +160,20 @@ function rayTriangle(origin, dx, dz, { points }) {
   return distance > 1e-6 ? distance : Infinity;
 }
 
-function nearbyOuterRadius(y, angle, referenceRadius, data) {
-  let radius = -Infinity;
+function percentile(values, fraction) {
+  if (!values.length) return NaN;
+  values.sort((a, b) => a - b);
+  const index = (values.length - 1) * fraction, lower = Math.floor(index), upper = Math.ceil(index);
+  return values[lower] + (values[upper] - values[lower]) * (index - lower);
+}
+
+function nearbyRadiusPercentile(y, angle, data) {
+  const radii = [];
   for (const point of data.surfacePoints) {
-    if (Math.abs(point.y - y) > data.trunkLength * 0.06 || angleDistance(angle, point.angle) > 0.2) continue;
-    if (Math.abs(point.radius - referenceRadius) > data.trunkLength * 0.75) continue;
-    radius = Math.max(radius, point.radius);
+    if (Math.abs(point.y - y) > data.trunkLength * 0.04 || angleDistance(angle, point.angle) > 0.16) continue;
+    radii.push(point.radius);
   }
-  return radius;
+  return percentile(radii, 0.85);
 }
 
 function topAt(angle, data) {
@@ -181,21 +187,22 @@ function topAt(angle, data) {
 
 function surfaceRadius(center, angle, y, data, gap) {
   const dx = Math.sin(angle), dz = Math.cos(angle), origin = center.clone().setY(y);
-  let distance = Infinity;
+  const hits = [];
   const bin = data.triangleBins[THREE.MathUtils.clamp(Math.floor((y - data.lowerLimit) / data.binSize), 0, data.triangleBins.length - 1)];
   for (const triangle of bin) {
     if (y < triangle.minY - data.trunkLength * 0.08 || y > triangle.maxY + data.trunkLength * 0.08) continue;
     const hit = rayTriangle(origin, dx, dz, triangle);
-    if (Number.isFinite(hit)) distance = Number.isFinite(distance) ? Math.max(distance, hit) : hit;
+    if (Number.isFinite(hit)) hits.push(hit);
   }
+  let distance = nearbyRadiusPercentile(y, angle, data);
+  if (!Number.isFinite(distance)) distance = percentile(hits, 0.85);
   if (!Number.isFinite(distance) || distance > data.radiusLimit) {
     const nearest = nearestVertices(origin, data, 2.5)[0];
     const point = nearest.id >= 0 ? data.rootPositions[nearest.id] : null;
     distance = point ? Math.hypot(point.x - center.x, point.z - center.z) : data.fallbackRadius;
   }
-  const queryRadius = distance, outerRadius = nearbyOuterRadius(y, angle, queryRadius, data);
-  if (Number.isFinite(outerRadius)) distance = Math.max(distance, outerRadius);
-  return THREE.MathUtils.clamp(distance * 1.07 + gap, data.trunkLength * 0.025, data.radiusLimit);
+  const shoulderGap = data.trunkLength * 0.035 * Math.max(0, 1 - Math.abs(y - data.shoulderY) / (data.trunkLength * 0.2));
+  return THREE.MathUtils.clamp(distance * 1.07 + gap + shoulderGap, data.trunkLength * 0.025, data.radiusLimit);
 }
 
 function smoothRadii(radii) {
@@ -246,18 +253,25 @@ function makeVestGeometry(mesh, data, { gap }) {
   }
   const smooth = smoothRadii(radii), finalRadii = new Float32Array(vertexCount);
   const minRadius = data.trunkLength * 0.025, maxRadius = data.radiusLimit;
-  for (let row = 0; row < VEST_RINGS; row++) for (let segment = 0; segment < VEST_SEGMENTS; segment++) {
-    const at = row * VEST_SEGMENTS + segment, angle = angles[segment];
-    const radius = finalRadii[at] = THREE.MathUtils.clamp(Math.max(smooth[at], radii[at]), minRadius, maxRadius);
-    data.centerAt(rowHeights[at], center);
-    shellPoint.set(center.x + Math.sin(angle) * radius, rowHeights[at], center.z + Math.cos(angle) * radius);
-    shellPoint.applyMatrix4(bindToMesh);
-    positions.set(shellPoint.toArray(), at * 3);
-    const blend = nearestThreeWeights(new THREE.Vector3(center.x + Math.sin(angle) * radius, rowHeights[at], center.z + Math.cos(angle) * radius), data);
-    for (let i = 0; i < blend.indices.length; i++) {
-      skinIndex[at * 4 + i] = blend.indices[i]; skinWeight[at * 4 + i] = blend.weights[i];
+  for (let row = 0; row < VEST_RINGS; row++) {
+    const rowRadii = Array.from({ length: VEST_SEGMENTS }, (_, segment) => {
+      const at = row * VEST_SEGMENTS + segment;
+      return THREE.MathUtils.clamp(Math.max(smooth[at], radii[at]), minRadius, maxRadius);
+    });
+    const medianRadius = percentile(rowRadii.slice(), 0.5), ringLimit = Math.min(maxRadius, medianRadius * 1.2);
+    for (let segment = 0; segment < VEST_SEGMENTS; segment++) {
+      const at = row * VEST_SEGMENTS + segment, angle = angles[segment];
+      const radius = finalRadii[at] = Math.min(rowRadii[segment], ringLimit);
+      data.centerAt(rowHeights[at], center);
+      shellPoint.set(center.x + Math.sin(angle) * radius, rowHeights[at], center.z + Math.cos(angle) * radius);
+      shellPoint.applyMatrix4(bindToMesh);
+      positions.set(shellPoint.toArray(), at * 3);
+      const blend = nearestThreeWeights(new THREE.Vector3(center.x + Math.sin(angle) * radius, rowHeights[at], center.z + Math.cos(angle) * radius), data);
+      for (let i = 0; i < blend.indices.length; i++) {
+        skinIndex[at * 4 + i] = blend.indices[i]; skinWeight[at * 4 + i] = blend.weights[i];
+      }
+      uv[at * 2] = segment / VEST_SEGMENTS; uv[at * 2 + 1] = row / (VEST_RINGS - 1);
     }
-    uv[at * 2] = segment / VEST_SEGMENTS; uv[at * 2 + 1] = row / (VEST_RINGS - 1);
   }
   const indices = new Uint16Array((VEST_RINGS - 1) * VEST_SEGMENTS * 6); let cursor = 0;
   for (let row = 0; row < VEST_RINGS - 1; row++) for (let segment = 0; segment < VEST_SEGMENTS; segment++) {
@@ -289,17 +303,28 @@ function vestTexture(color, number) {
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, 12); ctx.fillRect(0, canvas.height - 12, canvas.width, 12);
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   const drawNumber = (u, size, targetWidth = canvas.width * 0.18) => {
+    const text = String(number), x = canvas.width * u, y = canvas.height * 0.52, front = u === 0.25;
     ctx.font = `900 ${size}px system-ui, sans-serif`;
-    if (u === 0.25) {
-      const textWidth = ctx.measureText(String(number)).width;
-      if (textWidth > 0) size *= targetWidth / textWidth;
+    let horizontalScale = 1;
+    if (front) {
+      const metrics = ctx.measureText(text);
+      const measuredHeight = metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent;
+      const targetHeight = canvas.height * 0.35;
+      size = measuredHeight > 0 ? size * targetHeight / measuredHeight : targetHeight / 0.75;
       ctx.font = `900 ${size}px system-ui, sans-serif`;
+      horizontalScale = Math.min(1, targetWidth / Math.max(ctx.measureText(text).width, 1));
     }
     ctx.lineWidth = Math.max(4, size * 0.12);
-    ctx.strokeStyle = '#172338'; ctx.strokeText(String(number), canvas.width * u, canvas.height * 0.52, targetWidth);
-    ctx.fillStyle = '#fff'; ctx.fillText(String(number), canvas.width * u, canvas.height * 0.52, targetWidth);
+    const drawText = (method) => {
+      if (front && horizontalScale < 1) {
+        ctx.save(); ctx.translate(x, y); ctx.scale(horizontalScale, 1);
+        ctx[method](text, 0, 0); ctx.restore();
+      } else ctx[method](text, x, y, front ? undefined : targetWidth);
+    };
+    ctx.strokeStyle = '#172338'; drawText('strokeText');
+    ctx.fillStyle = '#fff'; drawText('fillText');
   };
-  drawNumber(0.25, 100, canvas.width * 0.25 * 0.35); drawNumber(0.75, 120);
+  drawNumber(0.25, 100, canvas.width * 0.25 * 0.6); drawNumber(0.75, 120);
   const texture = new THREE.CanvasTexture(canvas); texture.encoding = THREE.sRGBEncoding; texture.anisotropy = 8;
   return texture;
 }
@@ -309,7 +334,7 @@ function vestMaterial(color, number) {
     side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
 }
 
-export function createTrainingVest(root, { color, number, offsetRatio = 0.004 } = {}) {
+export function createTrainingVest(root, { color, number, offsetRatio = 0.007 } = {}) {
   let source = null, sourceData = null;
   root.traverse((object) => {
     if (!object.isSkinnedMesh || object.name.startsWith('TrainingVest-')
