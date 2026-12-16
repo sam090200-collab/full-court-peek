@@ -5,7 +5,7 @@ import test from 'node:test';
 import { DuelClient, validTimingResult } from '../src/net.js';
 import { applyOnlineMessage, canPickOnlineCard, createOnlineGame, onlineEnergy, onlineReadRate } from '../src/online-game.js';
 import { advanceLobby, createLobby, disconnectLobby, lobbyAction, verifyTicket } from '../server/lobby.js';
-import { advanceRoom, createRoom, nextRoomDeadline, roomAction } from '../server/room.js';
+import { advanceRoom, createRoom, nextRoomDeadline, ROOM_RULES, roomAction } from '../server/room.js';
 
 const flush = async () => {
   for (let pass = 0; pass < 8; pass++) await Promise.resolve();
@@ -271,11 +271,75 @@ test('two clients quick-match, receive private tickets, and join the same server
   second.close();
 });
 
-test('valid timing results accept a positive round field and reject an invalid round', () => {
+test('valid timing results allow no-pass reports and ignore unsupported fields', () => {
   assert.equal(validTimingResult({ round: 1, passLane: 2, passTime: 1.2, shotProgress: 0.5 }), true);
   assert.equal(validTimingResult({ round: 1, defenseTiming: 'normal' }), true);
-  assert.equal(validTimingResult({ round: 1, passOpen: true, shotProgress: 0.5 }), false);
+  assert.equal(validTimingResult({ round: 1, passLane: null, passTime: null, shotProgress: 0.5, passOpen: true }), true);
+  assert.equal(validTimingResult({ round: 1, passLane: 2, shotProgress: 0.5 }), false);
   assert.equal(validTimingResult({ round: 0, passLane: 2, passTime: 1.2, shotProgress: 0.5 }), false);
+});
+
+test('clients send a sanitized no-pass report and settle it normally', async () => {
+  const server = new LocalDuelServer();
+  const pair = await quickPair(server);
+  const results = [capture(pair.first, 'state'), capture(pair.second, 'state')];
+  const errors = [capture(pair.first, 'error'), capture(pair.second, 'error')];
+  await server.advanceRoomTo(pair.code, 3_001);
+  const room = server.rooms.get(pair.code);
+  pair.first.pick(1); pair.second.pick(2);
+  pair.first.lock(); pair.second.lock();
+
+  assert.equal(pair.first.reportTiming({
+    round: room.roundIndex, passLane: null, passTime: null, shotProgress: 0.5,
+    shotTimedOut: true, passOpen: true, debug: 'discard me',
+  }), true);
+  const sentReport = pair.first.room.socket.sent.map((encoded) => JSON.parse(encoded))
+    .findLast((action) => action.type === 'report');
+  assert.deepEqual(sentReport, {
+    type: 'report', round: room.roundIndex, passLane: null, passTime: null,
+    shotProgress: 0.5, shotTimedOut: true,
+  });
+  assert.equal(pair.second.reportTiming({ round: room.roundIndex, defenseTiming: 'normal' }), true);
+
+  const result = results[0].find((message) => message.type === 'round_result');
+  assert.equal(result.outcome, 'closed-pass');
+  assert.equal(result.passLane, null);
+  assert.deepEqual(result.points, [0, 0]);
+  assert.equal(errors.flat().length, 0);
+  pair.first.close();
+  pair.second.close();
+});
+
+test('a rejected report defaults at the server cutoff and clients follow the next round', async () => {
+  const server = new LocalDuelServer();
+  const pair = await quickPair(server);
+  const states = [
+    createOnlineGame({ seat: 0, nickname: 'ONE', opponent: 'TWO' }),
+    createOnlineGame({ seat: 1, nickname: 'TWO', opponent: 'ONE' }),
+  ];
+  const errors = capture(pair.first, 'error');
+  for (const client of [pair.first, pair.second]) {
+    client.on('state', (message) => applyOnlineMessage(states[client.ownSeat], message, server.clock.now));
+  }
+  await server.advanceRoomTo(pair.code, 3_001);
+  pair.first.pick(1); pair.second.pick(2);
+  pair.first.lock(); pair.second.lock();
+  const room = server.rooms.get(pair.code);
+  pair.first.room.socket.send(JSON.stringify({
+    type: 'report', round: room.roundIndex, passLane: 2, passTime: 1.2, shotProgress: 0.5,
+  }));
+  assert.equal(errors.at(-1).code, 'invalid_pass_report');
+
+  await server.advanceRoomTo(pair.code, room.deadline + ROOM_RULES.reportGraceMs);
+  assert.equal(room.phase, 'call');
+  assert.equal(room.roundIndex, 2);
+  for (const state of states) {
+    assert.equal(state.phase, 'call');
+    assert.equal(state.round, 2);
+    assert.deepEqual(state.scores, room.players.map((player) => player.score));
+  }
+  pair.first.close();
+  pair.second.close();
 });
 
 test('quick match emits fallback_ai at 15 seconds using the fake clock', async () => {

@@ -74,7 +74,7 @@ test('a pass beyond the 150ms tolerance is closed on the server', () => {
   assert.equal(results.find((event) => event.type === 'round_result').data.outcome, 'closed-pass');
 });
 
-test('a report cannot replace the server-recorded pass lane or use the obsolete passOpen field', () => {
+test('a report cannot replace the server-recorded pass lane', () => {
   const room = readyRoom();
   const { round, at } = enterPlay(room, [1, 2]);
   const offense = room.roles.offense;
@@ -82,9 +82,40 @@ test('a report cannot replace the server-recorded pass lane or use the obsolete 
   roomAction(room, offense, { type: 'offense_action', round, kind: 'pass', lane: 2, passTime }, at, { random });
   const forged = roomAction(room, offense, { type: 'report', round, passLane: 1, passTime, shotProgress: 0.5 }, at, { random });
   assert.ok(forged.some((event) => event.type === 'error'));
+});
 
-  const legacy = roomAction(room, offense, { type: 'report', round, passOpen: true, shotProgress: 0.5 }, at, { random });
-  assert.ok(legacy.some((event) => event.type === 'error'));
+test('an offense report without a pass resolves as a closed pass and ignores legacy fields', () => {
+  const room = readyRoom();
+  const { round, at } = enterPlay(room, [1, 1]);
+  const offense = room.roles.offense, defense = room.roles.defense;
+
+  const offenseEvents = roomAction(room, offense, {
+    type: 'report', round, passLane: null, passTime: null, passOpen: true, shotProgress: 0.5,
+  }, at, { random });
+  assert.equal(offenseEvents.some((event) => event.type === 'error'), false);
+  const defenseEvents = roomAction(room, defense, { type: 'report', round, defenseTiming: 'bad' }, at, { random });
+  const result = defenseEvents.find((event) => event.type === 'round_result').data;
+  assert.equal(result.passLane, null);
+  assert.equal(result.outcome, 'closed-pass');
+  assert.deepEqual(result.points, [0, 0]);
+});
+
+test('non-report timers during the report grace period do not resolve the round early', () => {
+  const room = readyRoom();
+  const { deadline } = enterPlay(room);
+  const graceDeadline = deadline + ROOM_RULES.reportGraceMs;
+  const player = room.players[room.roles.defense];
+  player.peekGraceUntil = deadline + 500;
+  player.peeking = false;
+
+  advanceRoom(room, deadline + 500, { random });
+  assert.equal(room.phase, 'play');
+  assert.equal(room.reportDeadline, graceDeadline);
+  assert.equal(nextRoomDeadline(room), graceDeadline);
+
+  const results = advanceRoom(room, graceDeadline, { random });
+  assert.ok(results.some((event) => event.type === 'round_result'));
+  assert.equal(room.phase, 'call');
 });
 
 test('a complete two-player game advances through alternating call and play phases to the 150-second clock', () => {

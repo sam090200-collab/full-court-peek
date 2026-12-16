@@ -459,8 +459,7 @@ function reportOnlineTiming(result) {
   const offenseReport = Object.hasOwn(result, 'passLane') || Object.hasOwn(result, 'passTime') || Object.hasOwn(result, 'shotProgress')
     || Object.hasOwn(result, 'shotTimedOut') || Object.hasOwn(result, 'shotTiming');
   if (offenseReport !== (play.roles.offense === online.seat)) return;
-  G.onlineReported = true;
-  onlineClient?.reportTiming({ ...result, round: play.round });
+  if (onlineClient?.reportTiming({ ...result, round: play.round })) G.onlineReported = true;
 }
 
 function makeFinishHandler(mine, pw, pts, defense, online = false) {
@@ -750,7 +749,7 @@ function resolve() {
 }
 function shoot(timeout = false) {
   if (G.mode !== 'play' || pauseController.paused || G.phase !== 'play' || G.offenseStage !== 'shoot') return;
-  const progress = (G.pt - G.shotStart) / SHOT_WINDOW, result = shotResult(progress, timeout), lane = G.shotLane;
+  const progress = Math.max(0, Math.min(1, (G.pt - G.shotStart) / SHOT_WINDOW)), result = shotResult(progress, timeout), lane = G.shotLane;
   if (G.online) {
     G.shotResult = result; G.offenseStage = 'shot'; G.timingStage = null;
     onlineClient?.offenseAction({ round: G.onlinePlay.round, kind: 'shot', timing: result });

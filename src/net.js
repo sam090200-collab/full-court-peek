@@ -34,19 +34,26 @@ export function validTimingResult(result) {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
   const keys = Object.keys(result);
   const offenseKeys = ['passLane', 'passTime', 'shotProgress', 'shotTimedOut', 'shotTiming'];
-  const defenseKeys = ['defenseTiming'];
   if (!Number.isInteger(result.round) || result.round < 1) return false;
-  if (!keys.length || keys.some((key) => key !== 'round' && !offenseKeys.includes(key) && !defenseKeys.includes(key))) return false;
   const hasOffense = keys.some((key) => offenseKeys.includes(key));
   const hasDefense = Object.hasOwn(result, 'defenseTiming');
   if (hasOffense === hasDefense) return false;
   if (hasDefense) return DEFENSE_TIMING.has(result.defenseTiming);
-  if (!Number.isInteger(result.passLane) || result.passLane < 1 || result.passLane > 3) return false;
-  if (!Number.isFinite(result.passTime) || result.passTime < 0 || result.passTime > 5.3) return false;
+  const hasPassData = result.passLane != null || result.passTime != null;
+  if (hasPassData && (!Number.isInteger(result.passLane) || result.passLane < 1 || result.passLane > 3
+    || !Number.isFinite(result.passTime) || result.passTime < 0 || result.passTime > 5.3)) return false;
   if (Object.hasOwn(result, 'shotProgress') && (!Number.isFinite(result.shotProgress) || result.shotProgress < 0 || result.shotProgress > 1)) return false;
   if (Object.hasOwn(result, 'shotTimedOut') && typeof result.shotTimedOut !== 'boolean') return false;
   if (Object.hasOwn(result, 'shotTiming') && !SHOT_TIMING.has(result.shotTiming)) return false;
   return true;
+}
+
+function timingReportAction(result) {
+  const action = { type: 'report', round: result.round };
+  for (const key of ['passLane', 'passTime', 'shotProgress', 'shotTimedOut', 'shotTiming', 'defenseTiming']) {
+    if (Object.hasOwn(result, key) && result[key] !== undefined) action[key] = result[key];
+  }
+  return action;
 }
 
 export class DuelClient {
@@ -176,7 +183,7 @@ export class DuelClient {
 
   reportTiming(result) {
     if (!validTimingResult(result)) return this._invalid('invalid_report');
-    return this._sendRoom({ type: 'report', ...result });
+    return this._sendRoom(timingReportAction(result));
   }
 
   offenseAction(action) {
