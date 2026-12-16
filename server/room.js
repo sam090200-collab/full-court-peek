@@ -4,6 +4,7 @@ import { defensePlayResult } from '../src/defense.js';
 export const ROOM_RULES = Object.freeze({
   gameMs: 150_000,
   countdownMs: 3_000,
+  readyTimeoutMs: 60_000,
   firstCallMs: 7_500,
   callMs: 5_600,
   playMs: 5_300,
@@ -26,6 +27,7 @@ function makePlayer(nickname = null, connected = false) {
     nickname,
     score: 0,
     connected,
+    ready: false,
     ai: false,
     disconnectAt: null,
     lane: null,
@@ -57,11 +59,45 @@ function validNickname(value) {
   return typeof value === 'string' && /^[A-Za-z]{1,3}$/.test(value);
 }
 
+function allPlayersReady(room) {
+  return room.players.every((player) => !!player?.nickname && player.ready);
+}
+
+function startCountdown(room, at, events) {
+  if (!allPlayersReady(room)) return false;
+  room.phase = 'countdown';
+  room.deadline = at + ROOM_RULES.countdownMs;
+  emit(events, 'countdown', {
+    startsAt: at,
+    endsAt: room.deadline,
+    players: room.players.map((entry) => entry.nickname),
+  });
+  return true;
+}
+
+function startLoading(room, at, events) {
+  room.phase = 'loading';
+  room.deadline = at + ROOM_RULES.readyTimeoutMs;
+  emit(events, 'loading', {
+    deadline: room.deadline,
+    ready: room.players.map((player) => !!player.ready),
+  });
+  if (allPlayersReady(room)) startCountdown(room, at, events);
+}
+
+function emitChoiceResult(events, seat, kind, round, accepted, reason = null, lane = null) {
+  const data = { kind, round, accepted };
+  if (lane !== null) data.lane = lane;
+  if (reason) data.reason = reason;
+  emit(events, 'choice_result', data, seat);
+}
+
 function roomSnapshot(room, seat) {
   const players = room.players.map((player, index) => ({
     nickname: player.nickname,
     score: player.score,
     connected: player.connected,
+    ready: !!player.ready,
     ai: player.ai,
     disconnectAt: player.disconnectAt,
     lane: room.phase === 'call' && index !== seat ? null : player.lane,
@@ -398,10 +434,7 @@ export function createRoom({ code = 'TEST', players = [], now = 0, gameDuration 
       room.players[seat] = { ...makePlayer(entry.nickname.toUpperCase(), entry.connected !== false), ...entry };
     }
   }
-  if (room.players.every((player) => !!player.nickname)) {
-    room.phase = 'countdown';
-    room.deadline = now + ROOM_RULES.countdownMs;
-  }
+  if (room.players.every((player) => !!player.nickname)) startLoading(room, now, []);
   return room;
 }
 
@@ -460,6 +493,11 @@ export function advanceRoom(room, now, { random = Math.random } = {}) {
     const phaseDeadline = room.phase === 'play' && room.reportDeadline !== null ? room.reportDeadline : room.deadline;
     if (phaseDeadline !== null && phaseDeadline <= at) {
       if (room.phase === 'countdown') startGame(room, room.deadline, events);
+      else if (room.phase === 'loading') {
+        const unready = room.players.flatMap((player, seat) => player.ready ? [] : [seat]);
+        emit(events, 'loading_timeout', { unready, at: phaseDeadline });
+        finishMatch(room, phaseDeadline, 'loading_timeout', events, { unready });
+      }
       else if (room.phase === 'call') {
         for (let seat = 0; seat < 2; seat++) lockPlayer(room, seat, room.deadline, events, random, true);
       } else if (room.phase === 'play') {
@@ -487,6 +525,11 @@ export function roomAction(room, seat, action, now, { random = Math.random } = {
   const player = room.players[seat];
   const fail = (code) => emit(events, 'error', { code }, seat);
   if ((action.type === 'report' || action.type === 'offense_action') && Number.isInteger(action.round) && action.round < room.roundIndex) return events;
+  if (action.type === 'time_sync') {
+    if (!Number.isFinite(action.sentAt)) fail('invalid_time_sync');
+    else emit(events, 'time_sync', { sentAt: action.sentAt, serverNow: now }, seat);
+    return events;
+  }
   if (room.phase === 'ended' && action.type !== 'reconnect') {
     fail('game_ended');
     return events;
@@ -514,14 +557,20 @@ export function roomAction(room, seat, action, now, { random = Math.random } = {
       player.energyUpdatedAt = now;
       emit(events, 'player_joined', { seat, nickname: player.nickname }, 'both');
       if (room.players.every((entry) => !!entry.nickname)) {
-        room.phase = 'countdown';
-        room.deadline = now + ROOM_RULES.countdownMs;
-        emit(events, 'countdown', {
-          startsAt: now,
-          endsAt: room.deadline,
-          players: room.players.map((entry) => entry.nickname),
-        });
+        startLoading(room, now, events);
       } else emit(events, 'waiting', { occupied: room.players.map((entry) => !!entry.nickname) });
+      return events;
+    }
+    case 'ready': {
+      if (!player.nickname || !player.connected) return fail('not_connected'), events;
+      if (room.phase !== 'waiting' && room.phase !== 'loading') return fail('not_loading'), events;
+      player.ready = true;
+      emit(events, 'ready_status', {
+        ready: room.players.map((entry) => !!entry.ready),
+        deadline: room.deadline,
+        phase: room.phase,
+      });
+      if (room.phase === 'loading') startCountdown(room, now, events);
       return events;
     }
     case 'disconnect':
@@ -534,20 +583,52 @@ export function roomAction(room, seat, action, now, { random = Math.random } = {
       emit(events, 'disconnected', { seat, aiAt: player.disconnectAt });
       return events;
     case 'pick':
-      if (room.phase !== 'call') return fail('not_call_phase'), events;
-      if (!laneValue(action.lane)) return fail('invalid_lane'), events;
-      if (player.huddle || player.turned) return fail('huddle_locked'), events;
-      if (player.locked) return fail('card_locked'), events;
-      player.lane = action.lane;
-      emit(events, 'card', { lane: player.lane, locked: false }, seat);
-      const peeker = room.players[1 - seat];
-      if (peeker.peeking && player.turned) revealPeek(room, 1 - seat, events);
-      return events;
-    case 'lock':
-      if (room.phase !== 'call') return fail('not_call_phase'), events;
-      if (player.huddle || player.turned) return fail('huddle_locked'), events;
+    case 'lock': {
+      const kind = action.type;
+      if (!Number.isInteger(action.round)) {
+        emitChoiceResult(events, seat, kind, null, false, 'missing_round');
+        return events;
+      }
+      if (action.round !== room.roundIndex) {
+        emitChoiceResult(events, seat, kind, action.round, false, action.round < room.roundIndex ? 'stale_round' : 'future_round');
+        return events;
+      }
+      if (room.phase !== 'call') {
+        emitChoiceResult(events, seat, kind, action.round, false, 'window_closed');
+        return events;
+      }
+      if (kind === 'pick') {
+        if (!laneValue(action.lane)) {
+          emitChoiceResult(events, seat, kind, action.round, false, 'invalid_lane');
+          return events;
+        }
+        if (player.huddle || player.turned) {
+          emitChoiceResult(events, seat, kind, action.round, false, 'huddle_locked');
+          return events;
+        }
+        if (player.locked) {
+          emitChoiceResult(events, seat, kind, action.round, false, 'card_locked');
+          return events;
+        }
+        player.lane = action.lane;
+        emit(events, 'card', { lane: player.lane, locked: false }, seat);
+        emitChoiceResult(events, seat, kind, action.round, true, null, player.lane);
+        const peeker = room.players[1 - seat];
+        if (peeker.peeking && player.turned) revealPeek(room, 1 - seat, events);
+        return events;
+      }
+      if (player.huddle || player.turned) {
+        emitChoiceResult(events, seat, kind, action.round, false, 'huddle_locked');
+        return events;
+      }
+      if (player.locked) {
+        emitChoiceResult(events, seat, kind, action.round, false, 'card_locked');
+        return events;
+      }
+      emitChoiceResult(events, seat, kind, action.round, true, null, player.lane);
       lockPlayer(room, seat, now, events, random);
       return events;
+    }
     case 'huddle_start':
       if (room.phase !== 'call') return fail('not_call_phase'), events;
       if (player.locked || player.turned) return fail('cannot_huddle'), events;

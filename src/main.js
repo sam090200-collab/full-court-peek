@@ -13,10 +13,12 @@ import { DeferredStart } from './startup.js';
 import { PauseController, blockSpaceWhilePaused, handleVisibilityChange } from './pause.js';
 import { DuelClient } from './net.js';
 import { OnlineMenuFlow, resolveDuelUrl, sanitizeRoomCode } from './online-menu.js';
-import { applyOnlineMessage, canPickOnlineCard, createOnlineGame, onlineEnergy, onlineReadRate, onlineRemainingPower, setOnlineIntent } from './online-game.js';
+import { applyOnlineMessage, canPickOnlineCard, createOnlineGame, onlineEnergy, onlineReadRate, onlineRemainingPower, onlineTacticOptions, routeOnlineOffenseAction, setOnlineIntent, shouldDeferOnlineFormation } from './online-game.js';
 
 window.__fcpBooted = true;   // index.html 用這個判斷程式有沒有跑起來
 const Q = new URLSearchParams(location.search);
+const TRACE_ONLINE = Q.has('onlineTrace');
+const traceOnline = (...args) => { if (TRACE_ONLINE) console.info(...args); };
 const DUEL_URL = 'wss://fcp-duel.sam090200.workers.dev';
 const ONLINE_URL = resolveDuelUrl(DUEL_URL, location.search);
 const ONLINE_NICKNAME_KEY = 'fcp_duel_nickname_v1';
@@ -56,11 +58,12 @@ const hex = (n) => '#' + n.toString(16).padStart(6, '0');
 const G = { mode: 'load', paused: false };
 let world = null, coach = null, me = null, peekK = 0, lastT = 0, saved = null, idleT = 0;
 let onlineNickname = '', onlineProName = '', pendingOnlineMessages = [];
+let assetsReady = false, onlineReadyKey = null;
 try { onlineNickname = localStorage.getItem(ONLINE_NICKNAME_KEY) || ''; } catch (_) { /* 私密模式存不了就算了 */ }
 if (!/^[A-Za-z]{3}$/.test(onlineNickname)) onlineNickname = '';
 let onlineNickLetters = [...(onlineNickname || 'AAA')], onlineNickIndex = 0, onlineClient = null, onlineMenuOpen = false;
 const lowFpsMonitor = new SustainedLowFpsMonitor();
-const startGate = new DeferredStart(() => newGame(false));
+const startGate = new DeferredStart(() => { if (!G.online) newGame(false); });
 const pauseController = new PauseController({
   onPause() { G.paused = true; G.hold = false; document.body.classList.add('paused'); ui.setPaused(true); },
   onResume() { G.paused = false; G.hold = false; document.body.classList.remove('paused'); ui.setPaused(false); lastT = performance.now(); },
@@ -104,6 +107,22 @@ function hideOnlinePanelForMatch() {
   ui.setOnlineMatchNote(false);
   ui.setOnlineStatus('');
   ui.setOnlinePanelOpen(false);
+}
+function showOnlineLoading(message = 'LOADING… WAITING FOR PLAYERS') {
+  G.mode = 'load';
+  ui.el.attract.hidden = true; ui.el.over.hidden = true; ui.el.hud.hidden = true;
+  ui.el.loading.hidden = false; ui.el.progress.hidden = true;
+  ui.el.loading.textContent = message;
+}
+function sendOnlineReady() {
+  const online = G.online;
+  if (!assetsReady || !online || online.ready?.[online.seat]) return false;
+  const key = `${online.code}:${online.matchId ?? ''}`;
+  if (onlineReadyKey === key) return false;
+  if (!onlineClient?.ready()) return false;
+  onlineReadyKey = key;
+  traceOnline('[online:main] client assets ready', { round: online.round, seat: online.seat, phase: online.phase });
+  return true;
 }
 function startSinglePlayerFallback() {
   closeOnlinePanel();
@@ -283,9 +302,9 @@ function beginOnlineMatch(match, owner = false) {
   G.online = createOnlineGame({ seat, nickname, opponent, kind: isPro ? 'pro' : 'match', playerName });
   G.online.code = match.code;
   G.online.matchId = match.matchId ?? null;
+  onlineReadyKey = null;
   hideOnlinePanelForMatch();
-  if (world && coach && me) newOnlineGame();
-  ui.setConnectionNotice('Waiting for opponent…');
+  if (assetsReady) showOnlineLoading();
 }
 
 function handleOnlineMessage(message) {
@@ -305,17 +324,56 @@ function handleOnlineMessage(message) {
   if (!G.online) return;
   if (!world || !coach || !me) { pendingOnlineMessages.push(message); return; }
   const ownSeat = G.online.seat;
+  if (['round_call', 'round_play', 'offense_action', 'round_result'].includes(message.type)) {
+    traceOnline('[online:main] received', {
+      type: message.type, round: message.round, seat: ownSeat, phase: G.online.phase,
+      roles: message.roles, openLane: message.openLane, openWindow: message.openWindow,
+      kind: message.kind, lane: message.lane, passTime: message.passTime,
+      timing: message.timing, passLane: message.passLane, outcome: message.outcome, scores: message.scores,
+    });
+  }
   applyOnlineMessage(G.online, message, Date.now());
   switch (message.type) {
+    case 'waiting':
+      if (assetsReady) {
+        showOnlineLoading('LOADING… WAITING FOR OPPONENT');
+        sendOnlineReady();
+      }
+      break;
+    case 'loading':
+    case 'ready_status': {
+      if (assetsReady) {
+        const ready = G.online.ready.filter(Boolean).length;
+        showOnlineLoading(`LOADING… ${ready}/2 PLAYERS READY`);
+        sendOnlineReady();
+      }
+      break;
+    }
     case 'countdown':
       G.phase = 'countdown';
-      ui.setConnectionNotice('TIP-OFF IN 3…');
+      if (assetsReady) showOnlineLoading('TIP-OFF IN 3…');
       break;
     case 'game_start':
       G.phase = 'call';
       ui.setConnectionNotice('');
       newOnlineGame();
       ui.pop('TIP-OFF!', '1 / 2 / 3 call · H HUDDLE · F FAKE TURN', 'var(--us)');
+      break;
+    case 'choice_result': {
+      traceOnline('[online:main] choice result', message);
+      if (message.pending) ui.setConnectionNotice(`CHOICE SENT · ROUND ${message.round} · WAITING FOR SERVER`);
+      else if (message.accepted) ui.setConnectionNotice(`CHOICE SENT · ROUND ${message.round}`);
+      else {
+        const reasons = {
+          stale_round: 'A NEW ROUND STARTED', future_round: 'ROUND NOT OPEN YET', window_closed: 'ROUND WINDOW CLOSED',
+          card_locked: 'YOUR CARD IS LOCKED', huddle_locked: 'RELEASE HUDDLE FIRST', round_not_ready: 'WAIT FOR THE NEXT ROUND', not_sent: 'NETWORK NOT READY',
+        };
+        ui.setConnectionNotice(`CHOICE EXPIRED · ${reasons[message.reason] || message.reason || 'NOT ACCEPTED'}`);
+      }
+      break;
+    }
+    case 'loading_timeout':
+      ui.setConnectionNotice('LOADING TIMEOUT · A PLAYER DID NOT FINISH LOADING');
       break;
     case 'round_call':
       startOnlineCall(message);
@@ -330,7 +388,9 @@ function handleOnlineMessage(message) {
       G.phase = 'result';
       G.onlinePlay = null;
       G.onlineResultRound = message.round;
+      G.onlineLastResult = { round: message.round, passLane: message.passLane };
       renderOnlineScore();
+      traceOnline('[online:main] result applied', { round: message.round, scores: G.online.scores, points: message.points, passLane: message.passLane, outcome: message.outcome });
       ui.pop((message.outcome || 'ROUND COMPLETE').replaceAll('-', ' ').toUpperCase(),
         `PASS ${message.passLane ? LANES[message.passLane - 1] : 'CLOSED'} · YOU +${message.points?.[ownSeat] || 0} · OPPONENT +${message.points?.[1 - ownSeat] || 0}`,
         message.points?.[ownSeat] > 0 ? US : THEM);
@@ -382,14 +442,16 @@ function newOnlineGame() {
     endT: 0, lastBeat: 0, peekCounted: false, hints: 0, tellAt: -1, react: [], offenseStage: null,
     timingStage: null, shotStart: -1, shotResult: null, shotLane: -1, finishPlay: null,
     bot: { on: 0, off: 0, shotDecision: null, blockDecision: null }, online, onlinePlay: null,
+    onlineLastResult: null, onlinePendingFormation: null,
   });
   G.scout = null;
+  ui.el.loading.hidden = true; ui.el.progress.hidden = true;
   ui.el.attract.hidden = true; ui.el.over.hidden = true; ui.el.hud.hidden = false; ui.el.demoTag.hidden = true;
   ui.setOnlineControls(true); ui.setPauseAvailable(false);
   ui.setClock(CFG.secs);
   ui.setScore(online.scores[online.seat], online.scores[1 - online.seat]);
   ui.setTechs(online.techFouls[online.seat]);
-  ui.setCall('off', 'call', false, online.round);
+  ui.setCall(online.roles.offense === online.seat ? 'off' : 'def', 'call', false, online.round || 1);
   ui.setOffenseMode(null); ui.setShotTiming(0, false);
   ui.setOnlinePlayers(online.players[online.seat].displayName, online.players[1 - online.seat].displayName);
   world.formation('us', 0); coach.reset();
@@ -444,9 +506,17 @@ function startOnlineCall(message) {
   G.onlineReplay = false;
   if (message.callMs) online.callMs = message.callMs;
   const role = message.roles.offense === online.seat ? 'off' : 'def';
+  ui.setConnectionNotice('');
   ui.setCall(role, 'call', false, message.round);
   world.setOpenLane(-1);
-  world.formation(role === 'off' ? 'us' : 'them', 0.65);
+  const formationTeam = role === 'off' ? 'us' : 'them';
+  if (shouldDeferOnlineFormation(world, G.onlineLastResult, message.round)) {
+    G.onlinePendingFormation = { round: message.round, team: formationTeam, remaining: 4.2 };
+    traceOnline('[online:main] preserving prior possession animation', { resultRound: G.onlineLastResult.round, nextRound: message.round, queuedEvents: world.events.length, offenseStage: world.offensePlay?.stage });
+  } else {
+    world.formation(formationTeam, 0.65);
+  }
+  G.onlineLastResult = null;
   ui.setOffenseMode(null); ui.setShotTiming(0, false);
   syncOnlineHud();
   if (online.phase === 'call' && !G.onlineResultRound) ui.pop(`ROUND ${message.round}`, role === 'off' ? 'YOU ATTACK' : 'YOU DEFEND', US);
@@ -462,8 +532,19 @@ function reportOnlineTiming(result) {
   if (onlineClient?.reportTiming({ ...result, round: play.round })) G.onlineReported = true;
 }
 
-function makeFinishHandler(mine, pw, pts, defense, online = false) {
+function makeFinishHandler(mine, pw, pts, defense, online = false, round = null) {
   return (ev, how, passTime, validPass) => {
+    const activeOnlineRound = !online || (G.onlinePlay?.round === round && G.online?.round === round && G.online.phase === 'play');
+    if (online && !activeOnlineRound) {
+      if (ev === 'score') {
+        sfx.swish();
+        if (mine) { sfx.cheer(pw ? 0.3 : 0.22); swell(pw ? 0.45 : 0.34); me.react('cheer', 2.6); }
+        else sfx.groan();
+      } else if (ev === 'stop') sfx.block();
+      else if (ev === 'foul') sfx.whistle();
+      return;
+    }
+    if (online) traceOnline('[online:main] world event', { round: G.onlinePlay?.round ?? G.onlineResultRound, event: ev, detail: how, passTime, validPass });
     if (ev === 'block-window' && (online ? !mine : defense?.timing)) {
       G.timingStage = 'block'; G.shotStart = G.pt; G.shotResult = null; G.bot.blockDecision = null;
       ui.clearStopHint(); ui.setOffenseMode('block'); ui.setShotTiming(0, true, true);
@@ -473,6 +554,7 @@ function makeFinishHandler(mine, pw, pts, defense, online = false) {
       sfx.pass();
       if (online && mine) {
         G.onlinePassLane = how + 1; G.onlinePassTime = passTime;
+        G.onlinePlay.passLane = how;
         if (!G.onlineReplay) onlineClient?.offenseAction({ round: G.onlinePlay.round, kind: 'pass', lane: how + 1, passTime });
         if (!validPass) reportOnlineTiming({ passLane: how + 1, passTime, shotProgress: 0.5, shotTimedOut: true });
       }
@@ -515,6 +597,10 @@ function makeFinishHandler(mine, pw, pts, defense, online = false) {
 function startOnlinePlay(message, reported = false) {
   const online = G.online;
   if (!online) return;
+  if (G.onlinePendingFormation) {
+    world.formation(G.onlinePendingFormation.team, 0);
+    G.onlinePendingFormation = null;
+  }
   G.r = message.round - 1; G.rounds = Math.max(G.rounds, message.round); G.phase = 'play'; G.pt = 0;
   G.timingStage = null; G.offenseStage = null; G.shotStart = -1; G.onlineReported = reported; G.onlinePassLane = null; G.onlinePassTime = null;
   G.onlinePlay = { round: message.round, roles: { ...message.roles } };
@@ -524,10 +610,11 @@ function startOnlinePlay(message, reported = false) {
   const ownOffense = offenseSeat === online.seat;
   const offensePower = !!message.powers.offense, defensePower = !!message.powers.defense;
   const correct = offenseLane === defenseLane;
-  const finish = makeFinishHandler(ownOffense, offensePower, offensePower ? 3 : 2, ownOffense ? null : { timing: correct && !defensePower }, true);
+  const finish = makeFinishHandler(ownOffense, offensePower, offensePower ? 3 : 2, ownOffense ? null : { timing: correct && !defensePower }, true, message.round);
   G.finishPlay = finish;
   G.onlinePlay.offenseLane = offenseLane; G.onlinePlay.defenseLane = defenseLane;
   G.onlinePlay.offensePower = offensePower; G.onlinePlay.defensePower = defensePower; G.onlinePlay.correct = correct;
+  traceOnline('[online:main] starting possession', { round: message.round, seat: online.seat, offenseSeat, offenseLane, openLane: message.openLane, openWindow: message.openWindow, playSeed: message.playSeed, offensePower, defensePower });
   ui.setCall(ownOffense ? 'off' : 'def', 'play', ownOffense ? offensePower : defensePower, message.round);
   ui.setOffenseMode(null); ui.setShotTiming(0, false);
   if (ownOffense) {
@@ -535,7 +622,7 @@ function startOnlinePlay(message, reported = false) {
     ui.setOffenseMode('pass');
   } else if (!correct || defensePower) reportOnlineTiming({ defenseTiming: 'normal' });
   world.runOffense(offenseLane, message.openLane - 1, finish, offensePower, {
-    team: ownOffense ? 'us' : 'them', window: message.openWindow, seed: message.playSeed, tolerance: 0.15, autoPass: false,
+    ...onlineTacticOptions(message, ownOffense), trace: TRACE_ONLINE,
   });
   if (!ownOffense) {
     ui.setOffenseMode(null);
@@ -543,26 +630,29 @@ function startOnlinePlay(message, reported = false) {
   const passAction = message.offenseActions?.find((action) => action.kind === 'pass');
   const shotAction = message.offenseActions?.find((action) => action.kind === 'shot');
   if (passAction) {
+    const activePlay = G.onlinePlay;
     G.onlineReplay = true;
+    activePlay.passLane = passAction.lane - 1;
     world.passOffense(passAction.lane - 1, passAction.passTime);
     G.onlineReplay = false;
-    if (shotAction) world.at(world.playT + (passAction.lane === 2 ? 0.2 : 0.65), () => playRemoteShot(shotAction, G.onlinePlay, true));
+    if (shotAction) world.at(world.playT + (passAction.lane === 2 ? 0.2 : 0.65), () => playRemoteShot(shotAction, activePlay, true));
   }
   syncOnlineHud();
 }
 
 function playRemoteOffenseAction(message) {
   const online = G.online, play = G.onlinePlay;
-  if (!online || !play || message.round !== play.round || play.roles.offense === online.seat) return;
-  if (message.kind === 'pass') world.passOffense(message.lane - 1, message.passTime);
-  else if (message.kind === 'shot') playRemoteShot(message, play);
+  if (!online || !play) return;
+  const handled = routeOnlineOffenseAction(world, message, play, online.seat, (action, activePlay) => playRemoteShot(action, activePlay));
+  traceOnline('[online:main] offense action processed', { round: message.round, kind: message.kind, lane: message.lane, passTime: message.passTime, handled, worldStage: world.offensePlay?.stage });
 }
 
 function playRemoteShot(message, play, replay = false) {
   const online = G.online;
-  if (!online || !play) return;
+  if (!online || !play || G.onlinePlay !== play || online.round !== play.round) return;
+  const shotLane = play.passLane ?? play.offenseLane;
   if (world.offensePlay?.stage !== 'shoot') {
-    world.at(world.playT + (play.offenseLane === 1 ? 0.2 : 0.65), () => playRemoteShot(message, play, replay));
+    world.at(world.playT + (shotLane === 1 ? 0.2 : 0.65), () => playRemoteShot(message, play, replay));
     return;
   }
   let made = message.timing !== 'bad';
@@ -574,7 +664,8 @@ function playRemoteShot(message, play, replay = false) {
       reportOnlineTiming({ passLane: G.onlinePassLane, passTime: G.onlinePassTime, shotProgress: progress, shotTimedOut: false });
     }
   }
-  world.shootOffense(play.offenseLane, made, G.finishPlay, play.offensePower, {
+  traceOnline('[online:main] remote shot scheduled', { round: play.round, timing: message.timing, made, offenseLane: shotLane });
+  world.shootOffense(shotLane, made, G.finishPlay, play.offensePower, {
     timedDefense: play.correct && !play.defensePower,
   });
 }
@@ -584,12 +675,15 @@ function restoreOnlineSnapshot() {
   if (!online) return;
   const opponent = online.players[1 - online.seat];
   renderOnlineScore();
-  if (online.phase === 'waiting') {
+  if (online.phase === 'waiting' || online.phase === 'loading') {
     G.phase = 'waiting';
-    ui.setConnectionNotice('Waiting for opponent…');
+    if (assetsReady) {
+      showOnlineLoading(online.phase === 'loading' ? `LOADING… ${online.ready.filter(Boolean).length}/2 PLAYERS READY` : 'LOADING… WAITING FOR OPPONENT');
+      sendOnlineReady();
+    }
   } else if (online.phase === 'countdown') {
     G.phase = 'countdown';
-    ui.setConnectionNotice('TIP-OFF IN 3…');
+    if (assetsReady) showOnlineLoading('TIP-OFF IN 3…');
   } else if (online.phase === 'call') {
     startOnlineCall({ round: online.round, roles: online.roles, deadline: online.deadline, callMs: online.callMs || (online.round === 1 ? CFG.call0 * 1000 : CFG.call * 1000) });
   } else if (online.phase === 'play') {
@@ -610,16 +704,18 @@ function endOnlineMatch(result) {
   if (!online) return;
   const own = online.seat, other = 1 - own;
   const winner = result.winner == null ? null : result.winner;
+  const loadingTimeout = result.reason === 'loading_timeout';
+  const unready = (result.unready || []).map((seat) => seat === own ? 'YOU' : online.players[seat]?.displayName || 'OPPONENT').join(' & ');
   ui.el.hud.hidden = true; ui.el.attract.hidden = true; ui.el.over.hidden = false;
   ui.el.entry.hidden = true; ui.el.lbFull.hidden = true; ui.el.again.hidden = true;
   ui.el.onlineRematch.hidden = false; ui.el.onlineBackTitle.hidden = false;
   ui.setOnlineControls(false); ui.setConnectionNotice('');
-  ui.el.ovT.textContent = winner == null ? 'TIE GAME' : winner === own ? 'YOU WIN!' : `${online.players[other].displayName} WINS`;
+  ui.el.ovT.textContent = loadingTimeout ? 'LOADING TIMEOUT' : winner == null ? 'TIE GAME' : winner === own ? 'YOU WIN!' : `${online.players[other].displayName} WINS`;
   ui.el.ovS.innerHTML = `<span class="u">${online.scores[own]}</span> – <span class="t">${online.scores[other]}</span>`;
-  ui.setStats('ONLINE FINAL', [
+  ui.setStats(loadingTimeout ? 'MATCH CANCELLED · LOADING DID NOT COMPLETE' : 'ONLINE FINAL', [
     ['TECHNICAL FOULS', `${online.techFouls[own]} – ${online.techFouls[other]}`, 'YOU – OPPONENT'],
     ['READ RATE', `${onlineReadRate(online)}%`, `${online.correctReads} / ${online.readAttempts} accurate peeks`],
-    ['ROUNDS', result.rounds ?? online.round, 'server result'],
+    ['ROUNDS', result.rounds ?? online.round, loadingTimeout ? `NOT READY: ${unready || 'UNKNOWN'}` : 'server result'],
   ]);
   ui.setOnlinePlayers(online.players[own].displayName, online.players[other].displayName);
   G.mode = 'over'; G.endT = 0;
@@ -643,7 +739,9 @@ function beginOnlineRematch() {
 }
 
 function lockOnlineCard() {
-  if (canPickOnlineCard(G.online)) onlineClient?.lock();
+  if (!G.online) return;
+  if (canPickOnlineCard(G.online)) onlineClient?.lock(G.online.round);
+  else ui.setConnectionNotice(G.online.phase === 'call' ? 'CHOICE EXPIRED · YOUR CARD IS LOCKED' : 'CHOICE EXPIRED · ROUND WINDOW CLOSED');
 }
 
 function setOnlineHuddle(held) {
@@ -697,10 +795,13 @@ function pick(lane) {
   if (G.mode !== 'play' || pauseController.paused) return;
   if (G.online) {
     if (G.phase === 'call' && canPickOnlineCard(G.online)) {
-      G.pick = lane; sfx.pick(); onlineClient?.pick(lane + 1);
+      G.pick = lane; sfx.pick(); onlineClient?.pick(lane + 1, G.online.round);
+    } else if (G.phase === 'call') {
+      ui.setConnectionNotice(G.online.phase === 'call' ? 'CHOICE EXPIRED · YOUR CARD IS LOCKED' : 'CHOICE EXPIRED · WAIT FOR ROUND UPDATE');
     } else if (G.phase === 'play' && G.timingStage === 'block') block();
     else if (G.phase === 'play' && G.online.roles.offense === G.online.seat && G.offenseStage === 'pass') world.passOffense(lane);
     else if (G.phase === 'play' && G.online.roles.offense === G.online.seat && G.offenseStage === 'shoot') shoot();
+    else if (G.online.phase !== 'call') ui.setConnectionNotice('CHOICE EXPIRED · WAIT FOR ROUND UPDATE');
     return;
   }
   if (G.phase === 'call') {
@@ -922,6 +1023,17 @@ function tickActive(dt) {
     else if (G.mode === 'attract' && idleT > CFG.attract && !Q.has('nodemo') && !KEYART) newGame(true);
   }
   world.setPeek(peekK); world.update(dt * world.ts * (G.demo ? DEMO_RATE : 1), dt, coach.state);
+  if (G.onlinePendingFormation) {
+    G.onlinePendingFormation.remaining -= dt;
+    if ((!world.events.length && !world.offensePlay && !world.defenseTiming) || G.onlinePendingFormation.remaining <= 0) {
+      const { round, team } = G.onlinePendingFormation;
+      G.onlinePendingFormation = null;
+      if (G.online?.phase === 'call' && G.online.round === round) {
+        traceOnline('[online:main] applying deferred formation', { round, team });
+        world.formation(team, 0);
+      }
+    }
+  }
 }
 function paint() {
   if (G.mode === 'play') {
@@ -1108,11 +1220,14 @@ async function boot() {
   world.renderer.compile(world.scene, world.cam);
   ui.setLoadingProgress(++done, total, 'Warming up…');
   await new Promise((ok) => requestAnimationFrame(ok));
-  ui.el.loading.hidden = true; ui.el.progress.hidden = true; G.mode = 'attract';
+  assetsReady = true;
   if (G.online) {
-    world.setKeyart(false); coach.setKeyart(false); me.actor.root.visible = true; newOnlineGame();
+    world.setKeyart(false); coach.setKeyart(false); me.actor.root.visible = true;
+    showOnlineLoading();
     for (const message of pendingOnlineMessages.splice(0)) handleOnlineMessage(message);
+    sendOnlineReady();
   } else {
+    ui.el.loading.hidden = true; ui.el.progress.hidden = true; G.mode = 'attract';
     world.setKeyart(true, KEYART); coach.setKeyart(true, KEYART); me.actor.root.visible = false;
   }
   window.__fcp = { G, CFG, world, coach, me, startGate, pauseController, newGame, pick, shoot, togglePower, setHold, togglePause, tick, paint, step(dt, n) { for (let i = 0; i < (n || 1); i++) tick(dt); paint(); } };

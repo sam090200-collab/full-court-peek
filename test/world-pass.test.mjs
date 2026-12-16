@@ -10,7 +10,7 @@ const worldBundle = await esbuild.build({
   bundle: true, format: 'esm', platform: 'browser', write: false,
   alias: { three: fileURLToPath(new URL('../vendor/three.module.js', import.meta.url)) },
 });
-const { Actor, Ball, outlineMat } = await import('data:text/javascript;base64,' + Buffer.from(worldBundle.outputFiles[0].text).toString('base64'));
+const { Actor, Ball, MIN_CARRIER_GAP, World, outlineMat, separateFromBallCarrier } = await import('data:text/javascript;base64,' + Buffer.from(worldBundle.outputFiles[0].text).toString('base64'));
 const source = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
 
 function actor() {
@@ -156,6 +156,50 @@ test('ball gathers from its current dribble position and releases from the paire
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;
   }
+});
+
+test('defenders keep minimum spacing from the ball carrier, including overlap and zero distance', () => {
+  const carrier = { team: 0, pos: new THREE.Vector3(0, 0, 0) };
+  const close = { team: 1, pos: new THREE.Vector3(0.2, 0, 0), mv: { x1: 0.1, z1: 0 } };
+  const overlapping = { team: 1, pos: new THREE.Vector3(0, 0, 0) };
+  const teammate = { team: 0, pos: new THREE.Vector3(0.1, 0, 0) };
+
+  assert.equal(separateFromBallCarrier(carrier, [close, overlapping, teammate]), 2);
+  assert.ok(Math.hypot(close.pos.x - carrier.pos.x, close.pos.z - carrier.pos.z) >= MIN_CARRIER_GAP);
+  assert.ok(Math.hypot(overlapping.pos.x - carrier.pos.x, overlapping.pos.z - carrier.pos.z) >= MIN_CARRIER_GAP);
+  assert.ok(Math.hypot(close.mv.x1 - carrier.pos.x, close.mv.z1 - carrier.pos.z) >= MIN_CARRIER_GAP);
+  assert.deepEqual(teammate.pos.toArray(), [0.1, 0, 0]);
+  assert.match(source, /separateFromBallCarrier\(this\.ball\.owner, this\.ball\.owner\.team === 0 \? this\.them : this\.us\)/);
+});
+
+test('a failed pass recovery animation does not emit a second gameplay pass event', () => {
+  const makePlayer = () => ({
+    pos: new THREE.Vector3(), idle: 'ready', clearPassPose() {}, play() {}, faceTo() {}, setPassPose() {},
+  });
+  const world = Object.create(World.prototype);
+  world.us = Array.from({ length: 3 }, makePlayer);
+  world.them = Array.from({ length: 3 }, makePlayer);
+  world.actors = [...world.us, ...world.them];
+  world.ball = { pos: new THREE.Vector3(), gather() {} };
+  world._v = new THREE.Vector3();
+  world.events = [];
+  world.playT = 0;
+  world.playing = true;
+  world.setOpenLane = () => {};
+  world.at = (t, fn) => { world.events.push({ t, fn }); };
+  const events = [];
+  world.offensePlay = {
+    stage: 'pass', passRequested: false, team: 'us', on: (...args) => events.push(args),
+    three: false, openLane: 1, window: { start: 0.1, end: 0.2 }, tolerance: 0,
+    random: () => 0.1,
+  };
+
+  assert.equal(world.passOffense(0, 0.5), true);
+  assert.deepEqual(events, [['pass', 0, 0.5, false]]);
+  const recoveryPass = world.events.find((event) => event.t === 0.05);
+  assert.ok(recoveryPass, 'the recovery play still schedules its pass animation');
+  recoveryPass.fn();
+  assert.deepEqual(events, [['pass', 0, 0.5, false]], 'the animation-only pass does not produce another gameplay event');
 });
 
 test('open-lane marker is a large green OPEN! banner above HOME with a pulsing green foot ring', () => {

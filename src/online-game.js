@@ -34,6 +34,8 @@ export function createOnlineGame({ seat, nickname, opponent, kind = 'match', pla
     kind,
     players: nicknames.map((name, index) => makePlayer(name, names[index])),
     phase: 'waiting',
+    ready: [false, false],
+    loadingDeadline: null,
     round: 0,
     roles: { offense: 0, defense: 1 },
     deadline: null,
@@ -41,6 +43,7 @@ export function createOnlineGame({ seat, nickname, opponent, kind = 'match', pla
     gameEndAt: null,
     startedAt: null,
     serverOffset: 0,
+    serverOffsetSyncedAt: null,
     scores: [0, 0],
     techFouls: [0, 0],
     powers: { offense: false, defense: false },
@@ -54,6 +57,7 @@ export function createOnlineGame({ seat, nickname, opponent, kind = 'match', pla
     readAttempts: 0,
     correctReads: 0,
     result: null,
+    choiceFeedback: null,
     disconnectedAt: null,
     aiTakeover: null,
     huddleIntent: false,
@@ -67,16 +71,22 @@ function syncScores(state, scores) {
   state.players.forEach((player, seat) => { player.score = scores[seat]; });
 }
 
+function setFallbackServerOffset(state, serverAt, now) {
+  if (!Number.isFinite(state.serverOffsetSyncedAt) && Number.isFinite(serverAt)) state.serverOffset = serverAt - now;
+}
+
 function applySnapshot(state, snapshot, now) {
   if (!snapshot || typeof snapshot !== 'object') return;
   state.phase = snapshot.phase || state.phase;
+  state.ready = snapshot.players?.map((player) => !!player?.ready) || state.ready;
+  state.loadingDeadline = snapshot.phase === 'loading' ? snapshot.deadline : null;
   state.round = snapshot.roundIndex ?? state.round;
   state.roles = snapshot.roles || state.roles;
   state.deadline = snapshot.deadline ?? null;
   state.callMs = snapshot.callMs ?? state.callMs;
   state.gameEndAt = snapshot.gameEndAt ?? state.gameEndAt;
   state.startedAt = snapshot.startedAt ?? state.startedAt;
-  if (Number.isFinite(snapshot.at)) state.serverOffset = snapshot.at - now;
+  setFallbackServerOffset(state, snapshot.at, now);
   syncScores(state, snapshot.scores);
   if (Array.isArray(snapshot.techFouls)) {
     state.techFouls = [...snapshot.techFouls];
@@ -85,7 +95,7 @@ function applySnapshot(state, snapshot, now) {
   snapshot.players?.forEach((source, seat) => {
     const player = state.players[seat];
     if (!player || !source) return;
-    for (const key of ['nickname', 'connected', 'ai', 'disconnectAt', 'lane', 'locked', 'huddle', 'turned', 'turnKind', 'fakeTurnEndsAt', 'fakeTurns', 'energy', 'energyUpdatedAt', 'powerActive', 'powerUses', 'techFouls', 'peekGraceUntil']) {
+    for (const key of ['nickname', 'connected', 'ready', 'ai', 'disconnectAt', 'lane', 'locked', 'huddle', 'turned', 'turnKind', 'fakeTurnEndsAt', 'fakeTurns', 'energy', 'energyUpdatedAt', 'powerActive', 'powerUses', 'techFouls', 'peekGraceUntil']) {
       if (source[key] !== undefined && source[key] !== null) player[key] = source[key];
     }
   });
@@ -136,18 +146,37 @@ export function applyOnlineMessage(state, message, now = Date.now()) {
     case 'waiting':
       state.phase = 'waiting';
       break;
+    case 'loading':
+      state.phase = 'loading';
+      state.loadingDeadline = message.deadline;
+      if (Array.isArray(message.ready)) state.ready = [...message.ready];
+      break;
+    case 'ready_status':
+      if (Array.isArray(message.ready)) state.ready = [...message.ready];
+      if (message.phase) state.phase = message.phase;
+      if (message.phase === 'waiting' || message.phase === 'countdown') state.loadingDeadline = null;
+      else if (Number.isFinite(message.deadline)) state.loadingDeadline = message.deadline;
+      break;
     case 'countdown':
       state.phase = 'countdown';
+      state.ready = [true, true];
+      state.loadingDeadline = null;
       state.deadline = message.endsAt;
-      if (Number.isFinite(message.startsAt)) state.serverOffset = message.startsAt - now;
+      setFallbackServerOffset(state, message.startsAt, now);
       if (Array.isArray(message.players)) message.players.forEach((nickname, seat) => { state.players[seat].nickname = nickname; });
       break;
     case 'game_start':
       state.phase = 'call';
       state.startedAt = message.startedAt;
       state.gameEndAt = message.endsAt;
-      state.serverOffset = message.startedAt - now;
+      setFallbackServerOffset(state, message.startedAt, now);
       state.deadline = message.endsAt;
+      break;
+    case 'time_sync':
+      if (Number.isFinite(message.sentAt) && Number.isFinite(message.serverNow)) {
+        state.serverOffset = message.serverNow - (message.sentAt + now) / 2;
+        state.serverOffsetSyncedAt = now;
+      }
       break;
     case 'round_call':
       state.phase = 'call';
@@ -155,11 +184,12 @@ export function applyOnlineMessage(state, message, now = Date.now()) {
       state.roles = message.roles;
       state.deadline = message.deadline;
       state.callMs = message.callMs ?? state.callMs;
-      if (Number.isFinite(message.callMs)) state.serverOffset = message.deadline - message.callMs - now;
+      if (Number.isFinite(message.callMs)) setFallbackServerOffset(state, message.deadline - message.callMs, now);
       state.players.forEach((player) => { player.lane = null; player.locked = false; player.powerActive = false; });
       state.ownPowerActive = false;
       state.powers = { offense: false, defense: false };
       state.roundData = null;
+      state.choiceFeedback = null;
       state.ownPowerActive = false;
       state.peek = { valid: false, lane: null };
       state.peekReadLane = null;
@@ -174,12 +204,22 @@ export function applyOnlineMessage(state, message, now = Date.now()) {
     case 'card_locked':
       if (message.seat === state.seat) own.locked = true;
       break;
+    case 'choice_result':
+      state.choiceFeedback = {
+        kind: message.kind,
+        round: message.round,
+        accepted: message.accepted,
+        pending: !!message.pending,
+        reason: message.reason || null,
+        lane: message.lane ?? null,
+      };
+      break;
     case 'round_play':
       state.phase = 'play';
       state.round = message.round;
       state.roles = message.roles;
       state.deadline = message.deadline;
-      if (Number.isFinite(message.deadline)) state.serverOffset = message.deadline - 5300 - now;
+      if (Number.isFinite(message.deadline)) setFallbackServerOffset(state, message.deadline - 5300, now);
       state.powers = message.powers || state.powers;
       state.roundData = {
         openLane: validLane(message.openLane) ? message.openLane : null,
@@ -242,7 +282,7 @@ export function applyOnlineMessage(state, message, now = Date.now()) {
       own.powerActive = !!message.active;
       break;
     case 'peek_result':
-      if (Number.isFinite(message.at)) state.serverOffset = message.at - now;
+      setFallbackServerOffset(state, message.at, now);
       state.peek = { valid: message.valid === true && validLane(message.lane), lane: message.valid === true && validLane(message.lane) ? message.lane : null };
       if (state.peek.valid) {
         state.peekReadLane = state.peek.lane;
@@ -293,6 +333,11 @@ export function applyOnlineMessage(state, message, now = Date.now()) {
       }
       state.result = { ...message };
       break;
+    case 'loading_timeout':
+      state.phase = 'ended';
+      state.deadline = null;
+      state.result = { reason: 'loading_timeout', unready: message.unready || [] };
+      break;
     default:
       break;
   }
@@ -323,6 +368,36 @@ export function onlineRemainingPower(state, role) {
   if (state?.powerLeft && Number.isFinite(state.powerLeft[role])) return state.powerLeft[role];
   const uses = state?.players?.[state.seat]?.powerUses;
   return uses && Number.isFinite(uses[role]) ? Math.max(0, 2 - uses[role]) : 2;
+}
+
+export function onlineTacticOptions(message, ownOffense) {
+  return {
+    team: ownOffense ? 'us' : 'them',
+    window: message.openWindow,
+    seed: message.playSeed,
+    tolerance: 0.15,
+    autoPass: ownOffense,
+    online: true,
+    round: message.round,
+  };
+}
+
+export function shouldDeferOnlineFormation(world, lastResult, nextRound) {
+  return lastResult?.round === nextRound - 1 && lastResult.passLane != null
+    && (world.events?.length > 0 || world.offensePlay?.stage === 'shoot');
+}
+
+export function routeOnlineOffenseAction(world, message, play, seat, onShot) {
+  if (!world || !message || !play || message.round !== play.round || play.roles.offense === seat) return false;
+  if (message.kind === 'pass') {
+    play.passLane = message.lane - 1;
+    return world.passOffense(play.passLane, message.passTime);
+  }
+  if (message.kind === 'shot') {
+    onShot?.(message, play);
+    return true;
+  }
+  return false;
 }
 
 export function onlineReadRate(state) {

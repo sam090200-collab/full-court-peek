@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { DuelClient, validTimingResult } from '../src/net.js';
-import { applyOnlineMessage, canPickOnlineCard, createOnlineGame, onlineEnergy, onlineReadRate } from '../src/online-game.js';
+import { applyOnlineMessage, canPickOnlineCard, createOnlineGame, onlineEnergy, onlineReadRate, onlineTacticOptions, routeOnlineOffenseAction, shouldDeferOnlineFormation } from '../src/online-game.js';
 import { advanceLobby, createLobby, disconnectLobby, lobbyAction, verifyTicket } from '../server/lobby.js';
 import { advanceRoom, createRoom, nextRoomDeadline, ROOM_RULES, roomAction } from '../server/room.js';
 
@@ -243,9 +243,9 @@ function capture(client, event) {
   return entries;
 }
 
-async function quickPair(server) {
-  const first = clientFor(server);
-  const second = clientFor(server);
+async function quickPair(server, clientOptions = [{}, {}]) {
+  const first = clientFor(server, clientOptions[0] || {});
+  const second = clientFor(server, clientOptions[1] || {});
   const firstMatches = capture(first, 'matched');
   const secondMatches = capture(second, 'matched');
   first.quickMatch('ONE');
@@ -253,6 +253,9 @@ async function quickPair(server) {
   await until(() => firstMatches.length && secondMatches.length, 'both clients to match');
   await until(() => first.room && second.room
     && server.rooms.get(first.roomCode)?.players.every((player) => player.nickname), 'both room tickets to join');
+  assert.equal(first.ready(), true);
+  assert.equal(second.ready(), true);
+  await flush();
   return { first, second, firstMatches, secondMatches, code: first.roomCode };
 }
 
@@ -266,9 +269,70 @@ test('two clients quick-match, receive private tickets, and join the same server
   assert.equal(Object.hasOwn(firstMatches[0], 'ticket'), false);
   assert.equal(Object.hasOwn(first, 'roomTicket'), false);
   assert.equal(server.rooms.get(code).phase, 'countdown');
+  assert.deepEqual(server.rooms.get(code).players.map((player) => player.ready), [true, true]);
   assert.deepEqual(server.rooms.get(code).players.map((player) => player.nickname), ['ONE', 'TWO']);
   first.close();
   second.close();
+});
+
+test('two ready clients select and lock every route across alternating server roles', async () => {
+  const server = new LocalDuelServer();
+  const pair = await quickPair(server);
+  const clients = [pair.first, pair.second];
+  const states = clients.map((client) => createOnlineGame({ seat: client.ownSeat, nickname: 'PLAYER', opponent: 'RIVAL' }));
+  const received = clients.map(() => []);
+  const errors = clients.map((client) => capture(client, 'error'));
+  clients.forEach((client, seat) => client.on('state', (message) => {
+    received[seat].push(message);
+    applyOnlineMessage(states[seat], message, server.clock.now);
+  }));
+
+  await server.advanceRoomTo(pair.code, 3_001);
+  const room = server.rooms.get(pair.code);
+  for (let index = 0; index < 4; index++) {
+    const round = room.roundIndex;
+    const offense = room.roles.offense, defense = room.roles.defense;
+    assert.equal(room.phase, 'call');
+    assert.equal(offense, index % 2);
+    assert.equal(defense, 1 - offense);
+    assert.equal(states.filter((state) => state.roles.offense === state.seat).length, 1);
+    for (const state of states) {
+      assert.equal(state.phase, 'call');
+      assert.equal(state.round, round);
+      assert.deepEqual(state.roles, room.roles);
+      assert.equal(canPickOnlineCard(state), true, 'the previous round lock does not leak into this call window');
+    }
+
+    clients[0].pick(index % 3 + 1, round);
+    clients[1].pick((index + 1) % 3 + 1, round);
+    clients[0].lock(round);
+    clients[1].lock(round);
+    await flush();
+
+    assert.equal(room.phase, 'play');
+    for (let seat = 0; seat < 2; seat++) {
+      assert.deepEqual(states[seat].roles, room.roles);
+      assert.equal(states[seat].phase, 'play');
+      assert.equal(states[seat].players[seat].locked, true);
+      const results = received[seat].filter((message) => message.type === 'choice_result' && message.round === round && !message.pending);
+      assert.equal(results.length, 2);
+      assert.equal(results.every((message) => message.accepted === true), true);
+    }
+    for (const client of clients) {
+      const actions = client.room.socket.sent.map((encoded) => JSON.parse(encoded));
+      assert.ok(actions.some((action) => action.type === 'pick' && action.round === round));
+      assert.ok(actions.some((action) => action.type === 'lock' && action.round === round));
+    }
+    assert.equal(errors.every((entries) => entries.length === 0), true);
+
+    clients[offense].reportTiming({ round, shotProgress: 0.5 });
+    clients[defense].reportTiming({ round, defenseTiming: 'normal' });
+    await flush();
+    assert.equal(room.phase, 'call');
+    assert.equal(room.roundIndex, round + 1);
+  }
+  pair.first.close();
+  pair.second.close();
 });
 
 test('valid timing results allow no-pass reports and ignore unsupported fields', () => {
@@ -277,6 +341,17 @@ test('valid timing results allow no-pass reports and ignore unsupported fields',
   assert.equal(validTimingResult({ round: 1, passLane: null, passTime: null, shotProgress: 0.5, passOpen: true }), true);
   assert.equal(validTimingResult({ round: 1, passLane: 2, shotProgress: 0.5 }), false);
   assert.equal(validTimingResult({ round: 0, passLane: 2, passTime: 1.2, shotProgress: 0.5 }), false);
+});
+
+test('time-sync midpoint corrects client clock skew and later server events cannot replace it', () => {
+  const state = createOnlineGame({ seat: 0, nickname: 'ONE', opponent: 'TWO' });
+  applyOnlineMessage(state, { type: 'game_start', startedAt: 1_000, endsAt: 151_000 }, 1_200);
+  assert.equal(state.serverOffset, -200);
+
+  applyOnlineMessage(state, { type: 'time_sync', sentAt: 2_000, serverNow: 2_130 }, 2_200);
+  assert.equal(state.serverOffset, 30);
+  applyOnlineMessage(state, { type: 'round_call', round: 1, roles: { offense: 0, defense: 1 }, deadline: 8_500, callMs: 5_600 }, 50_000);
+  assert.equal(state.serverOffset, 30);
 });
 
 test('clients send a sanitized no-pass report and settle it normally', async () => {
@@ -340,6 +415,164 @@ test('a rejected report defaults at the server cutoff and clients follow the nex
   }
   pair.first.close();
   pair.second.close();
+});
+
+test('two clients start the shared tactic, replay pass and shot, and apply the server score', async () => {
+  const server = new LocalDuelServer();
+  const pair = await quickPair(server);
+  const clients = [pair.first, pair.second];
+  const states = clients.map((client) => createOnlineGame({ seat: client.ownSeat, nickname: 'PLAYER', opponent: 'RIVAL' }));
+  const worlds = clients.map(() => ({
+    events: [], tactics: [], passes: [], shots: [], offensePlay: null,
+    runOffense(plannedLane, openLane, finish, three, options) {
+      this.tactics.push({ plannedLane, openLane, finish: typeof finish, three, options });
+      this.offensePlay = { stage: 'pass' };
+      this.events.push({ pending: true });
+    },
+    passOffense(lane, passTime) {
+      this.passes.push({ lane, passTime });
+      this.offensePlay.stage = 'shoot';
+      return true;
+    },
+    shootOffense(lane, timing) {
+      this.shots.push({ lane, timing });
+      this.offensePlay.stage = 'shot';
+    },
+  }));
+  const plays = [null, null];
+  const lastResults = [null, null], deferredFormations = [false, false];
+  for (const client of clients) {
+    const seat = client.ownSeat;
+    client.on('state', (message) => {
+      applyOnlineMessage(states[seat], message, server.clock.now);
+      if (message.type === 'round_play') {
+        const offenseSeat = message.roles.offense;
+        plays[seat] = { round: message.round, roles: message.roles, offenseLane: message.picks[offenseSeat] - 1 };
+        worlds[seat].runOffense(message.picks[offenseSeat] - 1, message.openLane - 1, () => {}, !!message.powers.offense,
+          onlineTacticOptions(message, offenseSeat === seat));
+      } else if (message.type === 'offense_action') {
+        routeOnlineOffenseAction(worlds[seat], message, plays[seat], seat,
+          (action, play) => worlds[seat].shootOffense(play.passLane ?? play.offenseLane, action.timing));
+      } else if (message.type === 'round_result') {
+        lastResults[seat] = { round: message.round, passLane: message.passLane };
+      } else if (message.type === 'round_call' && lastResults[seat]) {
+        deferredFormations[seat] = shouldDeferOnlineFormation(worlds[seat], lastResults[seat], message.round);
+      }
+    });
+  }
+
+  await server.advanceRoomTo(pair.code, 3_001);
+  const room = server.rooms.get(pair.code);
+  const offenseSeat = room.roles.offense, defenseSeat = room.roles.defense;
+  clients[offenseSeat].pick(1);
+  clients[defenseSeat].pick(2);
+  clients[offenseSeat].lock();
+  clients[defenseSeat].lock();
+  await flush();
+
+  const round = room.roundIndex, passLane = room.round.openLane;
+  const passTime = (room.round.openWindow.start + room.round.openWindow.end) / 2;
+  assert.equal(worlds[0].tactics.length, 1);
+  assert.equal(worlds[1].tactics.length, 1);
+  assert.equal(worlds[offenseSeat].tactics[0].options.autoPass, true);
+  assert.equal(worlds[defenseSeat].tactics[0].options.autoPass, false);
+  worlds[offenseSeat].passOffense(passLane - 1, passTime);
+  assert.equal(clients[offenseSeat].offenseAction({ round, kind: 'pass', lane: passLane, passTime }), true);
+  await flush();
+  assert.deepEqual(worlds[defenseSeat].passes, [{ lane: passLane - 1, passTime }]);
+
+  worlds[offenseSeat].shootOffense(passLane - 1, 'perfect');
+  assert.equal(clients[offenseSeat].offenseAction({ round, kind: 'shot', timing: 'perfect' }), true);
+  await flush();
+  assert.deepEqual(worlds[defenseSeat].shots, [{ lane: passLane - 1, timing: 'perfect' }]);
+  clients[offenseSeat].reportTiming({ round, passLane, passTime, shotProgress: 0.5 });
+  clients[defenseSeat].reportTiming({ round, defenseTiming: 'normal' });
+  await flush();
+
+  const result = states[offenseSeat].lastResult;
+  assert.equal(result.outcome, 'score');
+  assert.equal(result.passLane, passLane);
+  assert.ok(states[0].scores[offenseSeat] > 0);
+  assert.deepEqual(states[0].scores, states[1].scores);
+  assert.equal(deferredFormations[0], true);
+  assert.equal(deferredFormations[1], true);
+  clients.forEach((client) => client.close());
+});
+
+test('two skewed clients follow server clocks, roles, and scores across alternating rounds', async () => {
+  const server = new LocalDuelServer();
+  const clockSkews = [-175, 260];
+  const pair = await quickPair(server, clockSkews.map((skew) => ({ now: () => server.clock.now + skew })));
+  const clients = [pair.first, pair.second];
+  const localNow = clients.map((_, seat) => () => server.clock.now + clockSkews[seat]);
+  const states = clients.map((client) => createOnlineGame({ seat: client.ownSeat, nickname: 'PLAYER', opponent: 'RIVAL' }));
+  const errors = clients.map((client) => capture(client, 'error'));
+  clients.forEach((client, seat) => client.on('state', (message) => applyOnlineMessage(states[seat], message, localNow[seat]())));
+  clients.forEach((client) => assert.equal(client.syncTime(), true));
+  await flush();
+
+  for (let seat = 0; seat < 2; seat++) {
+    assert.equal(states[seat].serverOffset, -clockSkews[seat]);
+    assert.equal(localNow[seat]() + states[seat].serverOffset, server.clock.now);
+  }
+
+  await server.advanceRoomTo(pair.code, 3_001);
+  const room = server.rooms.get(pair.code);
+  for (let completed = 0; completed < 4; completed++) {
+    const round = room.roundIndex;
+    const offenseSeat = room.roles.offense, defenseSeat = room.roles.defense;
+    assert.equal(offenseSeat, completed % 2);
+    assert.equal(room.phase, 'call');
+    for (let seat = 0; seat < 2; seat++) {
+      assert.equal(states[seat].phase, 'call');
+      assert.equal(states[seat].round, round);
+      assert.deepEqual(states[seat].roles, room.roles);
+      assert.equal(states[seat].deadline, room.deadline);
+      assert.equal(localNow[seat]() + states[seat].serverOffset, server.clock.now);
+    }
+
+    clients[offenseSeat].pick(1);
+    clients[defenseSeat].pick(2);
+    clients[offenseSeat].lock();
+    clients[defenseSeat].lock();
+    await flush();
+    assert.equal(room.phase, 'play', JSON.stringify(errors.map((entries) => entries.map(({ code }) => code))));
+    assert.equal(states[0].phase, 'play');
+    assert.equal(states[1].phase, 'play');
+    assert.deepEqual(states[0].roles, states[1].roles);
+
+    const passLane = room.round.openLane;
+    const passTime = (room.round.openWindow.start + room.round.openWindow.end) / 2;
+    assert.equal(clients[offenseSeat].offenseAction({ round, kind: 'pass', lane: passLane, passTime }), true);
+    if (completed === 0) {
+      clients[offenseSeat].offenseAction({ round, kind: 'pass', lane: passLane, passTime });
+      await flush();
+      assert.equal(errors[offenseSeat].some((error) => error.code === 'invalid_pass_action'), true);
+    }
+    assert.equal(clients[offenseSeat].offenseAction({ round, kind: 'shot', timing: 'perfect' }), true);
+    await flush();
+    assert.deepEqual(states[defenseSeat].roundData.offenseActions.map(({ kind }) => kind), ['pass', 'shot']);
+    clients[offenseSeat].reportTiming({ round, passLane, passTime, shotProgress: 0.5 });
+    clients[defenseSeat].reportTiming({ round, defenseTiming: 'normal' });
+    await flush();
+
+    assert.equal(states[0].lastResult.round, round);
+    assert.equal(states[1].lastResult.round, round);
+    assert.ok(states[0].scores.some((score) => score > 0));
+    assert.deepEqual(states[0].scores, states[1].scores);
+    assert.deepEqual(states[0].scores, room.players.map((player) => player.score));
+    assert.equal(room.phase, 'call');
+    assert.equal(room.roundIndex, round + 1);
+    assert.equal(states[0].round, room.roundIndex);
+    assert.equal(states[1].round, room.roundIndex);
+    assert.deepEqual(states[0].roles, room.roles);
+    assert.deepEqual(states[1].roles, room.roles);
+    assert.equal(states[0].deadline, room.deadline);
+    assert.equal(states[1].deadline, room.deadline);
+    for (let seat = 0; seat < 2; seat++) assert.equal(localNow[seat]() + states[seat].serverOffset, server.clock.now);
+  }
+  assert.equal(errors.flat().some((error) => error.code === 'invalid_offense_action'), false);
+  clients.forEach((client) => client.close());
 });
 
 test('quick match emits fallback_ai at 15 seconds using the fake clock', async () => {
@@ -485,9 +718,9 @@ test('peek hides an upright opponent route, reveals a turned route, and huddle r
     createOnlineGame({ seat: 0, nickname: 'ONE', opponent: 'TWO' }),
     createOnlineGame({ seat: 1, nickname: 'TWO', opponent: 'ONE' }),
   ];
+  const targetStates = capture(target, 'state');
   clients.forEach((client) => client.on('state', (message) => applyOnlineMessage(states[client.ownSeat], message, server.clock.now)));
   const peekResults = capture(peeker, 'peek_result');
-  const errors = capture(target, 'error');
   await server.advanceRoomTo(pair.code, 3_001);
 
   assert.equal(canPickOnlineCard(states[1]), true);
@@ -503,7 +736,9 @@ test('peek hides an upright opponent route, reveals a turned route, and huddle r
   assert.deepEqual(states[0].peek, { valid: true, lane: 2 });
   assert.equal(onlineEnergy(states[1], 5_001), 50);
   target.pick(3);
-  assert.equal(errors.at(-1).code, 'huddle_locked');
+  await flush();
+  const huddleRejection = targetStates.find((message) => message.type === 'choice_result' && message.accepted === false);
+  assert.equal(huddleRejection.reason, 'huddle_locked');
   assert.equal(server.rooms.get(pair.code).players[1].lane, 2);
   await server.advanceRoomTo(pair.code, 5_001);
   target.huddle(false);
@@ -645,15 +880,23 @@ test('online results bypass the local leaderboard save path', () => {
 
 test('online call resets offense UI and court clicks use the online role', () => {
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const newGame = main.match(/function newOnlineGame\(\) \{[\s\S]*?\n\}/)?.[0];
   const call = main.match(/function startOnlineCall\(message\) \{[\s\S]*?\n\}/)?.[0];
   const press = main.match(/function courtPress\(e\) \{[\s\S]*?\n\}/)?.[0];
   const play = main.match(/function startOnlinePlay\(message, reported = false\) \{[\s\S]*?\n\}/)?.[0];
+  const choiceStatus = main.match(/case 'choice_result': \{[\s\S]*?\n    \}/)?.[0];
   assert.match(call, /ui\.setOffenseMode\(null\); ui\.setShotTiming\(0, false\)/);
   assert.match(call, /G\.offenseStage = null/);
   assert.match(call, /G\.timingStage = null/);
   assert.match(call, /G\.shotStart = -1/);
   assert.match(press, /G\.online \? G\.online\.roles\.offense === G\.online\.seat : play\(G\.r\)\.type === 'off'/);
+  assert.match(newGame, /ui\.setCall\(online\.roles\.offense === online\.seat \? 'off' : 'def'/);
   assert.match(play, /if \(!ownOffense\) \{\s*ui\.setOffenseMode\(null\)/);
+  assert.match(play, /const activePlay = G\.onlinePlay/);
+  assert.match(main, /G\.onlinePlay !== play \|\| online\.round !== play\.round/);
+  assert.match(choiceStatus, /CHOICE SENT/);
+  assert.match(choiceStatus, /CHOICE EXPIRED/);
+  assert.match(readFileSync(new URL('../src/net.js', import.meta.url), 'utf8'), /'pick', 'lock', 'ready', 'choice_result'/);
 });
 
 test('argument validation, event unsubscription, and the 20-message rolling limit are enforced', async () => {

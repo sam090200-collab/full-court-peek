@@ -4,6 +4,7 @@ const DEFENSE_TIMING = new Set(['perfect', 'normal', 'bad', 'STUFF', 'FOUL']);
 const SHOT_TIMING = new Set(['perfect', 'normal', 'bad']);
 const MAX_MESSAGE_BYTES = 2_048;
 const MAX_MESSAGES_PER_SECOND = 20;
+const TRACE_ONLINE = typeof location !== 'undefined' && new URLSearchParams(location.search).has('onlineTrace');
 
 function defaultCreateSocket(url) {
   if (typeof WebSocket !== 'function') throw new Error('WebSocket is not available');
@@ -56,6 +57,16 @@ function timingReportAction(result) {
   return action;
 }
 
+function traceRoundMessage(direction, message) {
+  if (!TRACE_ONLINE) return;
+  if (!['round_call', 'round_play', 'offense_action', 'round_result', 'report', 'pick', 'lock', 'ready', 'choice_result', 'loading', 'ready_status', 'loading_timeout', 'countdown', 'error'].includes(message.type)) return;
+  const trace = { direction, type: message.type };
+  for (const key of ['round', 'roles', 'picks', 'powers', 'openLane', 'openWindow', 'playSeed', 'kind', 'lane', 'passTime', 'timing', 'passLane', 'shotTiming', 'outcome', 'points', 'scores', 'accepted', 'reason', 'ready', 'deadline', 'phase', 'code']) {
+    if (Object.hasOwn(message, key)) trace[key] = message[key];
+  }
+  console.info('[online:net] round message', trace);
+}
+
 export class DuelClient {
   #roomTicket = null;
   constructor({
@@ -83,6 +94,7 @@ export class DuelClient {
     this.hasConnectedLobby = false;
     this.roomCode = null;
     this.ownSeat = null;
+    this.roomRound = 0;
     this.roomFinished = false;
     this.roomGeneration = 0;
     this.lobbyAttempts = 0;
@@ -154,13 +166,18 @@ export class DuelClient {
     return this._sendLobby(action);
   }
 
-  pick(lane) {
-    if (!Number.isInteger(lane) || lane < 1 || lane > 3) return this._invalid('invalid_lane');
-    return this._sendRoom({ type: 'pick', lane });
+  ready() {
+    traceRoundMessage('send', { type: 'ready' });
+    return this._sendRoom({ type: 'ready' });
   }
 
-  lock() {
-    return this._sendRoom({ type: 'lock' });
+  pick(lane, round = this.roomRound) {
+    if (!Number.isInteger(lane) || lane < 1 || lane > 3) return this._invalid('invalid_lane');
+    return this._sendChoice({ type: 'pick', lane, round });
+  }
+
+  lock(round = this.roomRound) {
+    return this._sendChoice({ type: 'lock', round });
   }
 
   huddle(on) {
@@ -181,9 +198,15 @@ export class DuelClient {
     return this._sendRoom({ type: 'power' });
   }
 
+  syncTime() {
+    return this._requestTimeSync(this.room, true);
+  }
+
   reportTiming(result) {
     if (!validTimingResult(result)) return this._invalid('invalid_report');
-    return this._sendRoom(timingReportAction(result));
+    const action = timingReportAction(result);
+    traceRoundMessage('send', action);
+    return this._sendRoom(action);
   }
 
   offenseAction(action) {
@@ -193,10 +216,12 @@ export class DuelClient {
       if (Object.keys(action).some((key) => !['round', 'kind', 'lane', 'passTime'].includes(key))) return this._invalid('invalid_offense_action');
       if (!Number.isInteger(action.lane) || action.lane < 1 || action.lane > 3
         || !Number.isFinite(action.passTime) || action.passTime < 0 || action.passTime > 5.3) return this._invalid('invalid_offense_action');
+      traceRoundMessage('send', { type: 'offense_action', ...action });
       return this._sendRoom({ type: 'offense_action', ...action });
     }
     if (action.kind === 'shot' && SHOT_TIMING.has(action.timing)) {
       if (Object.keys(action).some((key) => !['round', 'kind', 'timing'].includes(key))) return this._invalid('invalid_offense_action');
+      traceRoundMessage('send', { type: 'offense_action', ...action });
       return this._sendRoom({ type: 'offense_action', ...action });
     }
     return this._invalid('invalid_offense_action');
@@ -210,6 +235,7 @@ export class DuelClient {
     this.lobbyTimer = null;
     this.roomTimer = null;
     this.lobby?.socket.close(1000, 'client closed');
+    this._clearTimeSync(this.room);
     this.room?.socket.close(1000, 'client closed');
   }
 
@@ -335,6 +361,7 @@ export class DuelClient {
     this.room = null;
     this.roomGeneration++;
     if (previousRoom) previousRoom.socket.close(1000, 'switching rooms');
+    this._clearTimeSync(previousRoom);
     if (this.roomTimer !== null) this.clearTimeout(this.roomTimer);
     this.roomTimer = null;
     this.roomCode = code;
@@ -357,13 +384,14 @@ export class DuelClient {
       return;
     }
     const generation = ++this.roomGeneration;
-    const connection = { socket, queue: [], sentAt: [], opened: false };
+    const connection = { socket, queue: [], sentAt: [], opened: false, timeSyncSentAt: null, timeSyncTimer: null };
     this.room = connection;
     listen(socket, 'open', () => this._handleRoomOpen(connection));
     listen(socket, 'message', (event) => this._handleRoomMessage(connection, event.data));
     listen(socket, 'error', (event) => this._emit('error', { code: 'socket_error', event }));
     listen(socket, 'close', () => {
       if (this.closed || this.room !== connection || generation !== this.roomGeneration) return;
+      this._clearTimeSync(connection);
       this.room = null;
       this._emit('reconnecting', { roomCode: this.roomCode, attempt: this.roomAttempts + 1 });
       this._scheduleRoomReconnect();
@@ -391,11 +419,21 @@ export class DuelClient {
     if (this.room !== connection) return;
     const message = this._parseMessage(raw);
     if (!message) return;
+    traceRoundMessage('receive', message);
     if (message.type === 'error') {
+      traceRoundMessage('reject', { type: 'error', code: message.code });
       if (message.code !== 'game_ended') this._emit('error', { ...message });
       return;
     }
+    if (message.type === 'time_sync') {
+      if (message.sentAt === connection.timeSyncSentAt) {
+        connection.timeSyncSentAt = null;
+        this._scheduleTimeSync(connection);
+      }
+    } else this._requestTimeSync(connection);
     if (message.type === 'player_joined' || message.type === 'reconnected') this.roomAttempts = 0;
+    if (message.type === 'round_call' && Number.isInteger(message.round)) this.roomRound = message.round;
+    if (message.type === 'snapshot' && Number.isInteger(message.roundIndex)) this.roomRound = message.roundIndex;
     if (message.type === 'challenge_next' && this.ownSeat === 0) this.roomFinished = false;
     const state = { ...message };
     this._emit('state', state);
@@ -415,6 +453,7 @@ export class DuelClient {
         break;
       case 'game_end':
         this.roomFinished = true;
+        this._clearTimeSync(connection);
         this._emit('game_over', data);
         break;
     }
@@ -449,6 +488,55 @@ export class DuelClient {
       if (activeMessages.length >= MAX_MESSAGES_PER_SECOND - 1) return this._invalid('rate_limited');
     }
     return this._send(this.room, action);
+  }
+
+  _sendChoice(action) {
+    if (!Number.isInteger(action.round) || action.round < 1) {
+      const result = { type: 'choice_result', kind: action.type, round: action.round ?? null, accepted: false, reason: 'round_not_ready' };
+      traceRoundMessage('reject', result);
+      this._emit('state', result);
+      return false;
+    }
+    const sentAction = { ...action };
+    if (!this._sendRoom(sentAction)) {
+      const result = { type: 'choice_result', kind: action.type, round: action.round, accepted: false, reason: 'not_sent' };
+      traceRoundMessage('reject', result);
+      this._emit('state', result);
+      return false;
+    }
+    traceRoundMessage('send', sentAction);
+    this._emit('state', { type: 'choice_result', kind: action.type, round: action.round, accepted: null, pending: true });
+    return true;
+  }
+
+  _requestTimeSync(connection, force = false) {
+    if (this.closed || !connection || this.room !== connection || !connection.opened || connection.timeSyncSentAt !== null
+      || (!force && connection.timeSyncTimer !== null)) return false;
+    if (connection.timeSyncTimer !== null) {
+      this.clearTimeout(connection.timeSyncTimer);
+      connection.timeSyncTimer = null;
+    }
+    const sentAt = this.now();
+    connection.timeSyncSentAt = sentAt;
+    if (this._send(connection, { type: 'time_sync', sentAt })) return true;
+    connection.timeSyncSentAt = null;
+    return false;
+  }
+
+  _scheduleTimeSync(connection) {
+    if (this.closed || this.roomFinished || this.room !== connection || connection.timeSyncTimer !== null) return;
+    connection.timeSyncTimer = this.setTimeout(() => {
+      connection.timeSyncTimer = null;
+      this._requestTimeSync(connection);
+    }, 10_000);
+  }
+
+  _clearTimeSync(connection) {
+    if (connection?.timeSyncTimer !== null && connection?.timeSyncTimer !== undefined) {
+      this.clearTimeout(connection.timeSyncTimer);
+      connection.timeSyncTimer = null;
+    }
+    if (connection) connection.timeSyncSentAt = null;
   }
 
   _send(connection, action) {

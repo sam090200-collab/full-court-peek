@@ -255,7 +255,8 @@ export class DuelRoom extends DurableObject {
   }
 
   dispatch(events) {
-    for (const event of events) this.sendToSeat(event.to, { type: event.type, ...event.data });
+    const serverNow = Date.now();
+    for (const event of events) this.sendToSeat(event.to, { type: event.type, ...event.data, serverNow });
   }
 
   async verifyTicket(ticket, code) {

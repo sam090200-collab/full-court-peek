@@ -23,6 +23,32 @@ function seededRandom(seed) {
     return ((result ^ (result >>> 14)) >>> 0) / 0x1_0000_0000;
   };
 }
+export const MIN_CARRIER_GAP = 0.82;
+export function separateFromBallCarrier(carrier, defenders, minDistance = MIN_CARRIER_GAP) {
+  if (!carrier?.pos || !Array.isArray(defenders)) return 0;
+  let separated = 0;
+  defenders.forEach((defender, index) => {
+    if (!defender?.pos || defender.team === carrier.team) return;
+    const dx = defender.pos.x - carrier.pos.x, dz = defender.pos.z - carrier.pos.z;
+    const distance = Math.hypot(dx, dz);
+    const direction = distance > 1e-5 ? [dx / distance, dz / distance] : [index % 2 ? -1 : 1, 0];
+    if (defender.mv) {
+      const tx = defender.mv.x1 - carrier.pos.x, tz = defender.mv.z1 - carrier.pos.z;
+      const targetDistance = Math.hypot(tx, tz);
+      if (targetDistance < minDistance) {
+        const targetDirection = targetDistance > 1e-5 ? [tx / targetDistance, tz / targetDistance] : direction;
+        defender.mv.x1 = carrier.pos.x + targetDirection[0] * minDistance;
+        defender.mv.z1 = carrier.pos.z + targetDirection[1] * minDistance;
+      }
+    }
+    if (distance < minDistance) {
+      defender.pos.x = carrier.pos.x + direction[0] * minDistance;
+      defender.pos.z = carrier.pos.z + direction[1] * minDistance;
+      separated++;
+    }
+  });
+  return separated;
+}
 const loader = new GLTFLoader();
 const GRADE_ENABLED = gradeEnabledFromSearch(typeof location === 'undefined' ? '' : location.search);
 
@@ -911,7 +937,8 @@ export class World {
     const offense = team === 'us' ? this.us : this.them, defense = team === 'us' ? this.them : this.us;
     const window = options.window || openWindow(plannedLane, openLane);
     this.openStart = window.start; this.openEnd = window.end;
-    const state = this.offensePlay = { plannedLane, openLane, window, on, three, team, tolerance: options.tolerance || 0, random: options.seed == null ? Math.random : seededRandom(options.seed), autoPass: options.autoPass !== false, stage: 'pass', passRequested: false };
+    const state = this.offensePlay = { plannedLane, openLane, window, on, three, team, round: options.round, online: !!options.online, trace: !!options.trace, tolerance: options.tolerance || 0, random: options.seed == null ? Math.random : seededRandom(options.seed), autoPass: options.autoPass !== false, stage: 'pass', passRequested: false };
+    if (state.trace) console.info('[online:world] tactic started', { round: state.round, team, plannedLane, openLane, window, seed: options.seed, autoPass: state.autoPass });
     const receiver = offense[openLane], defender = defense[openLane], ax = LANE_X[openLane];
     offense.forEach((a, i) => {
       a.idle = i === 1 ? 'dribble' : 'ready'; a.faceTo(HOOP);
@@ -941,15 +968,17 @@ export class World {
     state.passRequested = true; state.stage = 'travel'; this.setOpenLane(-1);
     const O = state.team === 'us' ? this.us : this.them;
     const { on, three, openLane, window } = state, valid = passIsOpen(lane, openLane, passTime, window, state.tolerance);
+    if (state.trace) console.info('[online:world] pass processed', { round: state.round, lane: lane + 1, passTime, openLane: openLane + 1, window, valid });
     on('pass', lane, passTime, valid);
     if (!valid) {
-      this.runPlay(state.team, lane, false, (ev, how) => { this.offensePlay = null; this.setOpenLane(-1); on(ev, how); }, three, 'block', false, false, state.random);
+      this.runPlay(state.team, lane, false, (ev, how) => { this.offensePlay = null; this.setOpenLane(-1); on(ev, how); }, three, 'block', false, false, state.random, false);
       return true;
     }
     const from = O[1], to = O[lane], ball = this.ball, v = this._v, start = this.playT;
     const caught = () => {
       if (this.offensePlay !== state) return;
       to.setPassExtension(0.38); ball.hold(to, false); state.stage = 'shoot'; on('catch', lane);
+      if (state.trace) console.info('[online:world] catch processed', { round: state.round, lane: lane + 1, playT: this.playT });
       this.at(this.playT + 0.16, () => to.clearPassPose());
     };
     if (lane === 1) {
@@ -975,6 +1004,7 @@ export class World {
     const shooter = O[lane], guard = D[lane], ball = this.ball, ax = LANE_X[lane], wing = lane !== 1;
     const rim = new THREE.Vector3(HOOP.x, HOOP.y + 0.3, HOOP.z), miss = new THREE.Vector3(HOOP.x + (ax >= 0 ? 0.75 : -0.75), HOOP.y + 0.05, HOOP.z + 0.35);
     const start = this.playT, flight = three ? 0.8 : 0.68;
+    if (state.trace) console.info('[online:world] shot scheduled', { round: state.round, lane: lane + 1, made, playT: start, timedDefense: !!options.timedDefense });
     this.at(start + 0.06, () => {
       shooter.clearPassPose(); shooter.faceTo(HOOP); shooter.play(wing ? 'jump' : 'runjump', { once: true, fade: 0.08, ts: 1.2 }); shooter.armsT = 1;
       if (three) shooter.moveTo(ax * 0.95, -7.5, 0.34, { face: HOOP });
@@ -984,8 +1014,8 @@ export class World {
     const finishShot = () => {
       shooter.armsT = 0;
       ball.fly(made ? rim : miss, flight, three ? 2.2 : 1.15, () => {
-        if (made) { ball.free(0, -2.5, 0); this.netKick = 1; this.burst(state.team === 'us' ? this.usColor : this.themColor); on('score'); }
-        else { ball.free(wing ? ax * 2.2 : 0.8, 3.2, 2.4); this.shake = 0.18; on('stop', 'miss'); }
+        if (made) { ball.free(0, -2.5, 0); this.netKick = 1; this.burst(state.team === 'us' ? this.usColor : this.themColor); if (state.trace) console.info('[online:world] shot scored', { round: state.round, team: state.team }); on('score'); }
+        else { ball.free(wing ? ax * 2.2 : 0.8, 3.2, 2.4); this.shake = 0.18; if (state.trace) console.info('[online:world] shot missed', { round: state.round, team: state.team }); on('stop', 'miss'); }
       });
     };
     this.at(start + 0.34, () => {
@@ -1016,7 +1046,7 @@ export class World {
    * on(type, how)：'pass'、'score'、'stop' 發生時通知外面；timedDefense 會在對手起跳時等待結果
    * 每次會隨機挑一種打法：切入上籃、急停跳投、空切接高吊球、三分球；守住的方式也有三種。
    */
-  runPlay(off, lane, scored, on, three, forcedHow, timedDefense = false, timedThree = false, random = Math.random) {
+  runPlay(off, lane, scored, on, three, forcedHow, timedDefense = false, timedThree = false, random = Math.random, notifyPass = true) {
     const O = off === 'us' ? this.us : this.them, D = off === 'us' ? this.them : this.us, ball = this.ball;
     const A = O[lane], H = O[1], G = D[lane], ax = LANE_X[lane], v = this._v, side = ax > 0 ? 1 : ax < 0 ? -1 : (random() < 0.5 ? 1 : -1), R = random();
     this.events.length = 0; this.playT = 0; this.playing = true; this.defenseTiming = null; this.camMode = 'follow';
@@ -1048,7 +1078,7 @@ export class World {
         });
       });
       this.at(start + 0.25, () => from.clearPassPose());
-      on('pass');
+      if (notifyPass) on('pass');
     });
     const score = (t, dur, arc) => { this.at(t, () => { this.camMode = 'shot'; this.slow = dur > 0.5 ? 0.45 : 0.25; }); this.at(t, () => ball.fly(rim.clone(), dur, arc, () => { ball.free(0, -2.5, 0); this.netKick = 1; this.burst(off === 'us' ? this.usColor : this.themColor); on('score'); })); done(t + dur + 0.45, true); };
     const swat = (t, from) => { this.at(t - 0.12, () => { this.camMode = 'shot'; this.slow = 0.4; }); this.at(t, () => ball.fly(from, 0.1, 0.05, () => { ball.free(side * (wing ? 5.5 : 4), 3.5, 5); this.shake = 0.25; on('stop', 'block'); })); done(t + 0.6, false); };
@@ -1169,6 +1199,7 @@ export class World {
       a.update(dt);
       if (cover && a.team === 0) this.applyCoverPose(this.coverPoses[a.number === 4 ? 0 : a.number === 7 ? 1 : 2], coverWeight);
     }
+    if (this.ball.owner) separateFromBallCarrier(this.ball.owner, this.ball.owner.team === 0 ? this.them : this.us);
     if (this.openLane >= 0) {
       const actors = this.openTeam === 'them' ? this.them : this.us;
       const ring = actors[this.openLane]?.openRing;

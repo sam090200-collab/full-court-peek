@@ -9,7 +9,9 @@ function readyRoom(options = {}) {
   const room = createRoom({ code: 'ABCD', now: 0, ...options });
   roomAction(room, 0, { type: 'join', nickname: 'ONE' }, 0, { random });
   roomAction(room, 1, { type: 'join', nickname: 'TWO' }, 1, { random });
-  advanceRoom(room, 3_001, { random });
+  roomAction(room, 0, { type: 'ready' }, 1, { random });
+  roomAction(room, 1, { type: 'ready' }, 2, { random });
+  advanceRoom(room, 3_002, { random });
   assert.equal(room.phase, 'call');
   return room;
 }
@@ -17,12 +19,60 @@ function readyRoom(options = {}) {
 function enterPlay(room, picks = [1, 2]) {
   const at = room.lastNow;
   for (let seat = 0; seat < 2; seat++) {
-    roomAction(room, seat, { type: 'pick', lane: picks[seat] }, at, { random });
-    roomAction(room, seat, { type: 'lock' }, at, { random });
+    roomAction(room, seat, { type: 'pick', round: room.roundIndex, lane: picks[seat] }, at, { random });
+    roomAction(room, seat, { type: 'lock', round: room.roundIndex }, at, { random });
   }
   assert.equal(room.phase, 'play');
   return { round: room.roundIndex, deadline: room.deadline, at };
 }
+
+test('server starts the loading timeout when both players join and countdown only after both are ready', () => {
+  const room = createRoom({ code: 'ABCD', now: 0 });
+  roomAction(room, 0, { type: 'join', nickname: 'ONE' }, 0, { random });
+  roomAction(room, 0, { type: 'ready' }, 1, { random });
+  assert.equal(room.phase, 'waiting');
+
+  const joined = roomAction(room, 1, { type: 'join', nickname: 'TWO' }, 100, { random });
+  assert.equal(room.phase, 'loading');
+  assert.equal(room.deadline, 100 + ROOM_RULES.readyTimeoutMs);
+  assert.deepEqual(room.players.map((player) => player.ready), [true, false]);
+  assert.equal(joined.some((event) => event.type === 'countdown'), false);
+
+  const ready = roomAction(room, 1, { type: 'ready' }, 450, { random });
+  assert.equal(room.phase, 'countdown');
+  assert.equal(room.deadline, 450 + ROOM_RULES.countdownMs);
+  assert.deepEqual(ready.find((event) => event.type === 'countdown').data, {
+    startsAt: 450,
+    endsAt: 450 + ROOM_RULES.countdownMs,
+    players: ['ONE', 'TWO'],
+  });
+});
+
+test('a client that does not finish loading gets a timeout result instead of a stuck room', () => {
+  const room = createRoom({ code: 'ABCD', now: 0 });
+  roomAction(room, 0, { type: 'join', nickname: 'ONE' }, 0, { random });
+  roomAction(room, 1, { type: 'join', nickname: 'TWO' }, 1, { random });
+  const events = advanceRoom(room, 1 + ROOM_RULES.readyTimeoutMs, { random });
+
+  assert.equal(room.phase, 'ended');
+  assert.equal(room.endReason, 'loading_timeout');
+  assert.deepEqual(events.find((event) => event.type === 'loading_timeout').data.unready, [0, 1]);
+  assert.equal(events.find((event) => event.type === 'game_end').data.reason, 'loading_timeout');
+});
+
+test('pick and lock choices report a closed window and reject a stale round', () => {
+  const room = readyRoom();
+  const { round, at } = enterPlay(room);
+  const latePick = roomAction(room, 0, { type: 'pick', round, lane: 1 }, at, { random });
+  const lateLock = roomAction(room, 1, { type: 'lock', round }, at, { random });
+  assert.equal(latePick.find((event) => event.type === 'choice_result').data.reason, 'window_closed');
+  assert.equal(lateLock.find((event) => event.type === 'choice_result').data.reason, 'window_closed');
+
+  roomAction(room, room.roles.offense, { type: 'report', round, shotProgress: 0.5 }, at, { random });
+  roomAction(room, room.roles.defense, { type: 'report', round, defenseTiming: 'normal' }, at, { random });
+  const stale = roomAction(room, 0, { type: 'pick', round, lane: 2 }, at, { random });
+  assert.equal(stale.find((event) => event.type === 'choice_result').data.reason, 'stale_round');
+});
 
 function playRound(room, picks = [1, 2], reports = {}) {
   const { round, at } = enterPlay(room, picks);
@@ -60,6 +110,20 @@ test('round_play fixes the open lane and window, and the server alone validates 
   const result = results.find((event) => event.type === 'round_result').data;
   assert.equal(result.passLane, 2);
   assert.equal(result.outcome, 'score');
+});
+
+test('room errors distinguish a malformed pass from an unsupported offense action and time sync stays private', () => {
+  const room = readyRoom();
+  const { round, at } = enterPlay(room);
+  const offense = room.roles.offense, defense = room.roles.defense;
+
+  assert.deepEqual(roomAction(room, defense, { type: 'time_sync', sentAt: 123 }, at), [
+    { to: defense, type: 'time_sync', data: { sentAt: 123, serverNow: at } },
+  ]);
+  const malformedPass = roomAction(room, offense, { type: 'offense_action', round, kind: 'pass' }, at);
+  assert.equal(malformedPass.find((event) => event.type === 'error')?.data.code, 'invalid_pass_action');
+  const unsupported = roomAction(room, offense, { type: 'offense_action', round, kind: 'recovery' }, at);
+  assert.equal(unsupported.find((event) => event.type === 'error')?.data.code, 'invalid_offense_action');
 });
 
 test('a pass beyond the 150ms tolerance is closed on the server', () => {
@@ -122,6 +186,8 @@ test('a complete two-player game advances through alternating call and play phas
   const room = createRoom({ code: 'ABCD', now: 0 });
   roomAction(room, 0, { type: 'join', nickname: 'ONE' }, 0, { random });
   roomAction(room, 1, { type: 'join', nickname: 'TWO' }, 1, { random });
+  roomAction(room, 0, { type: 'ready' }, 1, { random });
+  roomAction(room, 1, { type: 'ready' }, 2, { random });
   const events = advanceRoom(room, 3_001, { random });
   while (room.phase !== 'ended') {
     const deadline = nextRoomDeadline(room);
@@ -215,10 +281,10 @@ test('HUDDLE blocks card changes, fills ace energy, and a 3-POINTER uses the exi
   const room = readyRoom();
   const at = room.lastNow;
   const offenseSeat = room.roles.offense;
-  roomAction(room, offenseSeat, { type: 'pick', lane: 2 }, at, { random });
+  roomAction(room, offenseSeat, { type: 'pick', round: room.roundIndex, lane: 2 }, at, { random });
   roomAction(room, offenseSeat, { type: 'huddle_start' }, at, { random });
-  const blocked = roomAction(room, offenseSeat, { type: 'pick', lane: 3 }, at + 100, { random });
-  assert.ok(blocked.some((event) => event.type === 'error' && event.data.code === 'huddle_locked'));
+  const blocked = roomAction(room, offenseSeat, { type: 'pick', round: room.roundIndex, lane: 3 }, at + 100, { random });
+  assert.equal(blocked.find((event) => event.type === 'choice_result').data.reason, 'huddle_locked');
 
   const chargedAt = at + (ROOM_RULES.energyMax / ROOM_RULES.energyPerSecond) * 1_000;
   const chargeEvents = advanceRoom(room, chargedAt, { random });
@@ -228,9 +294,9 @@ test('HUDDLE blocks card changes, fills ace energy, and a 3-POINTER uses the exi
   roomAction(room, offenseSeat, { type: 'power' }, chargedAt, { random });
 
   const defenseSeat = room.roles.defense;
-  roomAction(room, defenseSeat, { type: 'pick', lane: 3 }, chargedAt, { random });
-  roomAction(room, offenseSeat, { type: 'lock' }, chargedAt, { random });
-  const playEvents = roomAction(room, defenseSeat, { type: 'lock' }, chargedAt, { random });
+  roomAction(room, defenseSeat, { type: 'pick', round: room.roundIndex, lane: 3 }, chargedAt, { random });
+  roomAction(room, offenseSeat, { type: 'lock', round: room.roundIndex }, chargedAt, { random });
+  const playEvents = roomAction(room, defenseSeat, { type: 'lock', round: room.roundIndex }, chargedAt, { random });
   assert.equal(room.round.powers.offense, true);
   assert.equal(room.players[offenseSeat].energy, 0);
   const passTime = room.round.openWindow.start + 0.2;
@@ -244,15 +310,15 @@ test('HUDDLE blocks card changes, fills ace energy, and a 3-POINTER uses the exi
 
 test('a peek reveals only the current route while the opponent is turned, and releasing inside grace avoids a technical', () => {
   const room = readyRoom();
-  roomAction(room, 1, { type: 'pick', lane: 1 }, 3_100, { random });
+  roomAction(room, 1, { type: 'pick', round: room.roundIndex, lane: 1 }, 3_100, { random });
   roomAction(room, 1, { type: 'huddle_start' }, 3_101, { random });
   const peekEvents = roomAction(room, 0, { type: 'peek_start' }, 3_102, { random });
   const reveal = peekEvents.find((event) => event.type === 'peek_result');
   assert.deepEqual(reveal, { to: 0, type: 'peek_result', data: { valid: true, target: 1, lane: 1, at: 3_102 } });
   assert.equal(peekEvents.some((event) => event.to === 'both' && event.data.lane === 1), false);
 
-  const cannotChange = roomAction(room, 1, { type: 'pick', lane: 2 }, 3_103, { random });
-  assert.ok(cannotChange.some((event) => event.type === 'error' && event.data.code === 'huddle_locked'));
+  const cannotChange = roomAction(room, 1, { type: 'pick', round: room.roundIndex, lane: 2 }, 3_103, { random });
+  assert.equal(cannotChange.find((event) => event.type === 'choice_result').data.reason, 'huddle_locked');
   roomAction(room, 1, { type: 'huddle_end' }, 3_200, { random });
   roomAction(room, 0, { type: 'peek_end' }, 3_449, { random });
   advanceRoom(room, 3_500, { random });
@@ -262,7 +328,7 @@ test('a peek reveals only the current route while the opponent is turned, and re
 
 test('holding a peek beyond the 250ms grace awards two points and two technicals eject the offender', () => {
   const room = readyRoom();
-  roomAction(room, 0, { type: 'pick', lane: 2 }, 3_100, { random });
+  roomAction(room, 0, { type: 'pick', round: room.roundIndex, lane: 2 }, 3_100, { random });
   roomAction(room, 1, { type: 'huddle_start' }, 3_101, { random });
   roomAction(room, 0, { type: 'peek_start' }, 3_102, { random });
   roomAction(room, 1, { type: 'huddle_end' }, 3_200, { random });
@@ -284,7 +350,7 @@ test('holding a peek beyond the 250ms grace awards two points and two technicals
 
 test('a fake turn exposes the lane briefly, then returns forward and starts the peek grace period', () => {
   const room = readyRoom();
-  roomAction(room, 1, { type: 'pick', lane: 3 }, 3_100, { random });
+  roomAction(room, 1, { type: 'pick', round: room.roundIndex, lane: 3 }, 3_100, { random });
   const fakeEvents = roomAction(room, 1, { type: 'fake_turn' }, 3_101, { random });
   assert.equal(fakeEvents.find((event) => event.type === 'turn').data.remaining, 2);
   const peekEvents = roomAction(room, 0, { type: 'peek_start' }, 3_200, { random });
@@ -315,10 +381,10 @@ test('offense and defense aces are each limited to two uses per match', () => {
     const defense = room.roles.defense;
     roomAction(room, offense, { type: 'power' }, at, { random });
     roomAction(room, defense, { type: 'power' }, at, { random });
-    roomAction(room, offense, { type: 'pick', lane: 1 }, at, { random });
-    roomAction(room, defense, { type: 'pick', lane: 1 }, at, { random });
-    roomAction(room, offense, { type: 'lock' }, at, { random });
-    roomAction(room, defense, { type: 'lock' }, at, { random });
+    roomAction(room, offense, { type: 'pick', round: room.roundIndex, lane: 1 }, at, { random });
+    roomAction(room, defense, { type: 'pick', round: room.roundIndex, lane: 1 }, at, { random });
+    roomAction(room, offense, { type: 'lock', round: room.roundIndex }, at, { random });
+    roomAction(room, defense, { type: 'lock', round: room.roundIndex }, at, { random });
     const passTime = room.round.openWindow.start + 0.2;
     roomAction(room, offense, { type: 'offense_action', round: room.roundIndex, kind: 'pass', lane: room.round.openLane, passTime }, at, { random });
     roomAction(room, offense, { type: 'report', round: room.roundIndex, passLane: room.round.openLane, passTime, shotProgress: 0.5 }, at, { random });
@@ -351,8 +417,8 @@ test('disconnected players are replaced by AI after ten seconds', () => {
 
 test('a reconnect receives a private current-state snapshot without the opponent call lane', () => {
   const room = readyRoom();
-  roomAction(room, 0, { type: 'pick', lane: 1 }, room.lastNow + 1, { random });
-  roomAction(room, 1, { type: 'pick', lane: 3 }, room.lastNow + 1, { random });
+  roomAction(room, 0, { type: 'pick', round: room.roundIndex, lane: 1 }, room.lastNow + 1, { random });
+  roomAction(room, 1, { type: 'pick', round: room.roundIndex, lane: 3 }, room.lastNow + 1, { random });
   const disconnectedAt = room.lastNow + 1;
   roomAction(room, 0, { type: 'disconnect' }, disconnectedAt, { random });
   const events = roomAction(room, 0, { type: 'join', nickname: 'ONE' }, disconnectedAt + 1, { random });
