@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { openWindow } from '../src/offense.js';
 import { advanceRoom, createRoom, nextRoomDeadline, ROOM_RULES, roomAction } from '../server/room.js';
 
 const random = () => 0.4;
@@ -27,9 +28,64 @@ function playRound(room, picks = [1, 2], reports = {}) {
   const { round, at } = enterPlay(room, picks);
   const offense = room.roles.offense;
   const defense = room.roles.defense;
-  roomAction(room, offense, { type: 'report', round, passOpen: true, shotProgress: 0.5, ...reports.offense }, at, { random });
+  const passLane = reports.offense?.passLane ?? room.round.openLane;
+  const window = room.round.openWindow ?? { start: 1, end: 1.55 };
+  const passTime = reports.offense?.passTime ?? (window.start + window.end) / 2;
+  roomAction(room, offense, { type: 'offense_action', round, kind: 'pass', lane: passLane, passTime }, at, { random });
+  roomAction(room, offense, { type: 'report', round, passLane, passTime, shotProgress: 0.5, ...reports.offense }, at, { random });
   return roomAction(room, defense, { type: 'report', round, defenseTiming: 'normal', ...reports.defense }, at, { random });
 }
+
+test('round_play fixes the open lane and window, and the server alone validates pass reports', () => {
+  const room = readyRoom();
+  const { round, at } = enterPlay(room, [1, 2]);
+  const offense = room.roles.offense, defense = room.roles.defense;
+  const expectedWindow = openWindow(0, 1, random);
+  assert.equal(room.round.openLane, 2);
+  assert.deepEqual(room.round.openWindow, expectedWindow);
+
+  const passTime = expectedWindow.start - 0.15;
+  const actionEvents = roomAction(room, offense, { type: 'offense_action', round, kind: 'pass', lane: 2, passTime }, at, { random });
+  assert.deepEqual(actionEvents.filter((event) => event.type === 'offense_action'), [
+    { to: defense, type: 'offense_action', data: { round, kind: 'pass', lane: 2, passTime } },
+  ]);
+  assert.equal(actionEvents.some((event) => event.to === offense && event.type === 'offense_action'), false);
+  const shotEvents = roomAction(room, offense, { type: 'offense_action', round, kind: 'shot', timing: 'perfect' }, at, { random });
+  assert.deepEqual(shotEvents.filter((event) => event.type === 'offense_action'), [
+    { to: defense, type: 'offense_action', data: { round, kind: 'shot', timing: 'perfect' } },
+  ]);
+
+  roomAction(room, offense, { type: 'report', round, passLane: 2, passTime, shotProgress: 0.5 }, at, { random });
+  const results = roomAction(room, defense, { type: 'report', round, defenseTiming: 'normal' }, at, { random });
+  const result = results.find((event) => event.type === 'round_result').data;
+  assert.equal(result.passLane, 2);
+  assert.equal(result.outcome, 'score');
+});
+
+test('a pass beyond the 150ms tolerance is closed on the server', () => {
+  const room = readyRoom();
+  const { round, at } = enterPlay(room, [1, 2]);
+  const offense = room.roles.offense, defense = room.roles.defense;
+  const passLane = room.round.openLane;
+  const passTime = room.round.openWindow.end + 0.151;
+  roomAction(room, offense, { type: 'offense_action', round, kind: 'pass', lane: passLane, passTime }, at, { random });
+  roomAction(room, offense, { type: 'report', round, passLane, passTime, shotProgress: 0.5 }, at, { random });
+  const results = roomAction(room, defense, { type: 'report', round, defenseTiming: 'normal' }, at, { random });
+  assert.equal(results.find((event) => event.type === 'round_result').data.outcome, 'closed-pass');
+});
+
+test('a report cannot replace the server-recorded pass lane or use the obsolete passOpen field', () => {
+  const room = readyRoom();
+  const { round, at } = enterPlay(room, [1, 2]);
+  const offense = room.roles.offense;
+  const passTime = room.round.openWindow.start + 0.2;
+  roomAction(room, offense, { type: 'offense_action', round, kind: 'pass', lane: 2, passTime }, at, { random });
+  const forged = roomAction(room, offense, { type: 'report', round, passLane: 1, passTime, shotProgress: 0.5 }, at, { random });
+  assert.ok(forged.some((event) => event.type === 'error'));
+
+  const legacy = roomAction(room, offense, { type: 'report', round, passOpen: true, shotProgress: 0.5 }, at, { random });
+  assert.ok(legacy.some((event) => event.type === 'error'));
+});
 
 test('a complete two-player game advances through alternating call and play phases to the 150-second clock', () => {
   const room = createRoom({ code: 'ABCD', now: 0 });
@@ -65,9 +121,9 @@ test('client timing reports use offense and defense scoring modules for open sho
   assert.equal(room.players[offenseSeat].score, 0);
 });
 
-test('a closed pass does not score, while a client-reported foul awards the offense one point', () => {
+test('a server-closed pass does not score, while a client-reported foul awards the offense one point', () => {
   const room = readyRoom();
-  const closed = playRound(room, [1, 2], { offense: { passOpen: false } });
+  const closed = playRound(room, [1, 2], { offense: { passLane: 1 } });
   assert.deepEqual(closed.find((event) => event.type === 'round_result').data.points, [0, 0]);
 
   const offenseSeat = room.roles.offense;
@@ -86,7 +142,9 @@ test('reports received during the 1500ms play grace period count toward the roun
   assert.equal(room.phase, 'play');
   assert.equal(atDeadline.some((event) => event.type === 'round_result'), false);
 
-  roomAction(room, offense, { type: 'report', round, passOpen: true, shotProgress: 0.5 }, deadline + 1_000, { random });
+  const passTime = room.round.openWindow.start + 0.2;
+  roomAction(room, offense, { type: 'offense_action', round, kind: 'pass', lane: room.round.openLane, passTime }, deadline + 1_000, { random });
+  roomAction(room, offense, { type: 'report', round, passLane: room.round.openLane, passTime, shotProgress: 0.5 }, deadline + 1_000, { random });
   const resultEvents = roomAction(room, defense, { type: 'report', round, defenseTiming: 'normal' }, deadline + 1_000, { random });
   const result = resultEvents.find((event) => event.type === 'round_result');
   assert.ok(result);
@@ -110,12 +168,14 @@ test('reports from an older round are silently ignored after the next round star
   const room = readyRoom();
   const { round, at } = enterPlay(room);
   const offense = room.roles.offense, defense = room.roles.defense;
-  roomAction(room, offense, { type: 'report', round, passOpen: true, shotProgress: 0.5 }, at, { random });
+  const passTime = room.round.openWindow.start + 0.2;
+  roomAction(room, offense, { type: 'offense_action', round, kind: 'pass', lane: room.round.openLane, passTime }, at, { random });
+  roomAction(room, offense, { type: 'report', round, passLane: room.round.openLane, passTime, shotProgress: 0.5 }, at, { random });
   const events = roomAction(room, defense, { type: 'report', round, defenseTiming: 'normal' }, at, { random });
   assert.ok(events.some((event) => event.type === 'round_result'));
   assert.equal(room.phase, 'call');
 
-  const stale = roomAction(room, room.roles.offense, { type: 'report', round, passOpen: true, shotProgress: 0.5 }, room.lastNow, { random });
+  const stale = roomAction(room, room.roles.offense, { type: 'report', round, passLane: 1, passTime: 1, shotProgress: 0.5 }, room.lastNow, { random });
   assert.equal(stale.some((event) => event.type === 'error'), false);
   assert.deepEqual(room.round.reports, [null, null]);
 });
@@ -142,7 +202,9 @@ test('HUDDLE blocks card changes, fills ace energy, and a 3-POINTER uses the exi
   const playEvents = roomAction(room, defenseSeat, { type: 'lock' }, chargedAt, { random });
   assert.equal(room.round.powers.offense, true);
   assert.equal(room.players[offenseSeat].energy, 0);
-  roomAction(room, offenseSeat, { type: 'report', round: room.roundIndex, passOpen: true, shotProgress: 0.5 }, chargedAt, { random });
+  const passTime = room.round.openWindow.start + 0.2;
+  roomAction(room, offenseSeat, { type: 'offense_action', round: room.roundIndex, kind: 'pass', lane: room.round.openLane, passTime }, chargedAt, { random });
+  roomAction(room, offenseSeat, { type: 'report', round: room.roundIndex, passLane: room.round.openLane, passTime, shotProgress: 0.5 }, chargedAt, { random });
   const resultEvents = roomAction(room, defenseSeat, { type: 'report', round: room.roundIndex, defenseTiming: 'normal' }, chargedAt, { random });
   assert.ok(playEvents.some((event) => event.type === 'round_play'));
   assert.equal(resultEvents.find((event) => event.type === 'round_result').data.points[offenseSeat], 4);
@@ -226,7 +288,9 @@ test('offense and defense aces are each limited to two uses per match', () => {
     roomAction(room, defense, { type: 'pick', lane: 1 }, at, { random });
     roomAction(room, offense, { type: 'lock' }, at, { random });
     roomAction(room, defense, { type: 'lock' }, at, { random });
-    roomAction(room, offense, { type: 'report', round: room.roundIndex, passOpen: true, shotProgress: 0.5 }, at, { random });
+    const passTime = room.round.openWindow.start + 0.2;
+    roomAction(room, offense, { type: 'offense_action', round: room.roundIndex, kind: 'pass', lane: room.round.openLane, passTime }, at, { random });
+    roomAction(room, offense, { type: 'report', round: room.roundIndex, passLane: room.round.openLane, passTime, shotProgress: 0.5 }, at, { random });
     const events = roomAction(room, defense, { type: 'report', round: room.roundIndex, defenseTiming: 'normal' }, at, { random });
     outcomes.push(events.find((event) => event.type === 'round_result').data.points[defense]);
   }

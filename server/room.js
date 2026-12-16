@@ -1,4 +1,4 @@
-import { shotPoints, shotResult } from '../src/offense.js';
+import { openWindow, passIsOpen, shotPoints, shotResult } from '../src/offense.js';
 import { defensePlayResult } from '../src/defense.js';
 
 export const ROOM_RULES = Object.freeze({
@@ -19,6 +19,7 @@ export const ROOM_RULES = Object.freeze({
 const LANES = new Set([1, 2, 3]);
 const SHOT_PROGRESS = new Set(['perfect', 'normal', 'bad']);
 const DEFENSE_TIMING = new Set(['perfect', 'normal', 'bad']);
+const PASS_TIME_TOLERANCE = 0.15;
 
 function makePlayer(nickname = null, connected = false) {
   return {
@@ -100,6 +101,10 @@ function roomSnapshot(room, seat) {
       powers: { ...room.round.powers },
       locked: room.players.map((player) => player.locked),
       reportsReceived: room.round.reports.map(Boolean),
+      openLane: room.round.openLane,
+      openWindow: room.round.openWindow ? { ...room.round.openWindow } : null,
+      playSeed: room.round.playSeed,
+      offenseActions: room.round.offenseActions.map((action) => ({ ...action })),
     } : null,
   };
 }
@@ -164,7 +169,10 @@ function startCall(room, at, events) {
   room.roles = { offense: (room.roundIndex - 1) % 2, defense: room.roundIndex % 2 };
   room.deadline = at + (room.roundIndex === 1 ? ROOM_RULES.firstCallMs : ROOM_RULES.callMs);
   room.reportDeadline = null;
-  room.round = { picks: [null, null], reports: [null, null], powers: { offense: false, defense: false } };
+  room.round = {
+    picks: [null, null], reports: [null, null], powers: { offense: false, defense: false },
+    openLane: null, openWindow: null, playSeed: null, passAction: null, shotAction: null, offenseActions: [],
+  };
   for (const player of room.players) {
     if (!player) continue;
     if (player.turned) turnedBack(room, room.players.indexOf(player), at, events);
@@ -192,7 +200,7 @@ function playerPowerIsAvailable(player, role) {
   return player.powerActive && player.energy >= ROOM_RULES.energyMax && player.powerUses[role] < ROOM_RULES.powerLimit;
 }
 
-function startPlay(room, at, events) {
+function startPlay(room, at, events, random = Math.random) {
   if (room.phase !== 'call') return;
   for (let seat = 0; seat < 2; seat++) {
     const player = room.players[seat];
@@ -206,6 +214,11 @@ function startPlay(room, at, events) {
   const defense = room.roles.defense;
   const offPower = playerPowerIsAvailable(room.players[offense], 'offense');
   const defPower = playerPowerIsAvailable(room.players[defense], 'defense');
+  const offenseLane = room.players[offense].lane - 1;
+  const defenseLane = room.players[defense].lane - 1;
+  room.round.openLane = defenseLane + 1;
+  room.round.openWindow = openWindow(offenseLane, defenseLane, random);
+  room.round.playSeed = Math.floor(random() * 0x1_0000_0000);
   room.round.powers = { offense: offPower, defense: defPower };
   for (const [seat, role, enabled] of [[offense, 'offense', offPower], [defense, 'defense', defPower]]) {
     const player = room.players[seat];
@@ -221,6 +234,9 @@ function startPlay(room, at, events) {
     roles: room.roles,
     picks: [...room.round.picks],
     powers: { ...room.round.powers },
+    openLane: room.round.openLane,
+    openWindow: { ...room.round.openWindow },
+    playSeed: room.round.playSeed,
     deadline: room.deadline,
     reportDeadline: room.reportDeadline,
   });
@@ -250,7 +266,7 @@ function resolvePlay(room, at, events) {
   const defenseSeat = room.roles.defense;
   const offense = room.players[offenseSeat];
   const defense = room.players[defenseSeat];
-  const attackReport = room.round.reports[offenseSeat] ?? { passOpen: false, shotTiming: 'normal' };
+  const attackReport = room.round.reports[offenseSeat] ?? { passLane: null, passTime: null, shotTiming: 'normal' };
   const defendReport = room.round.reports[defenseSeat] ?? { defenseTiming: 'normal' };
   const correct = offense.lane === defense.lane;
   const rule = defensePlayResult(correct, room.round.powers.defense, defendReport.defenseTiming);
@@ -261,7 +277,13 @@ function resolvePlay(room, at, events) {
   if (correct) {
     points[defenseSeat] += rule.us;
     points[offenseSeat] += rule.them;
-  } else if (attackReport.passOpen) {
+  } else if (room.round.passAction && passIsOpen(
+    room.round.passAction.lane - 1,
+    room.round.openLane - 1,
+    room.round.passAction.passTime,
+    room.round.openWindow,
+    PASS_TIME_TOLERANCE,
+  )) {
     if (room.round.powers.defense) {
       points[offenseSeat] += rule.them;
       outcome = 'double-team-missed';
@@ -277,7 +299,8 @@ function resolvePlay(room, at, events) {
     roles: room.roles,
     picks: room.players.map((player) => player.lane),
     correct,
-    passOpen: attackReport.passOpen,
+    passLane: room.round.passAction?.lane ?? null,
+    passTime: room.round.passAction?.passTime ?? null,
     shotTiming: shot,
     defenseTiming: defendReport.defenseTiming,
     powers: { ...room.round.powers },
@@ -298,7 +321,7 @@ function lockPlayer(room, seat, at, events, random = Math.random, timedOut = fal
   player.locked = true;
   emit(events, 'card_locked', { seat, auto: timedOut }, 'both');
   emit(events, 'card', { lane: player.lane, locked: true }, seat);
-  if (room.players.every((entry) => entry?.locked)) startPlay(room, at, events);
+  if (room.players.every((entry) => entry?.locked)) startPlay(room, at, events, random);
 }
 
 function commitTechnicalFoul(room, peekerSeat, at, events, random) {
@@ -325,7 +348,7 @@ function commitTechnicalFoul(room, peekerSeat, at, events, random) {
     finishMatch(room, at, 'ejection', events, { ejected: peekerSeat });
     return;
   }
-  if (room.phase === 'call' && room.players.every((player) => player.locked)) startPlay(room, at, events);
+  if (room.phase === 'call' && room.players.every((player) => player.locked)) startPlay(room, at, events, random);
 }
 
 function takeOverWithAi(room, seat, at, events, random) {
@@ -342,7 +365,7 @@ function takeOverWithAi(room, seat, at, events, random) {
     lockPlayer(room, seat, at, events, random, true);
   } else if (room.phase === 'play' && !room.round.reports[seat]) {
     room.round.reports[seat] = seat === room.roles.offense
-      ? { passOpen: true, shotTiming: 'normal', ai: true }
+      ? { passLane: null, passTime: null, shotTiming: 'normal', ai: true }
       : { defenseTiming: 'normal', ai: true };
     emit(events, 'timing_reported', { seat, ai: true }, 'both');
     if (room.round.reports.every(Boolean)) resolvePlay(room, at, events);
@@ -442,7 +465,7 @@ export function advanceRoom(room, now, { random = Math.random } = {}) {
         } else {
           for (let seat = 0; seat < 2; seat++) {
             if (!room.round.reports[seat]) room.round.reports[seat] = seat === room.roles.offense
-              ? { passOpen: false, shotTiming: 'normal', timeout: true }
+              ? { passLane: null, passTime: null, shotTiming: 'normal', timeout: true }
               : { defenseTiming: 'normal', timeout: true };
           }
           resolvePlay(room, room.reportDeadline ?? room.deadline, events);
@@ -464,7 +487,7 @@ export function roomAction(room, seat, action, now, { random = Math.random } = {
   }
   const player = room.players[seat];
   const fail = (code) => emit(events, 'error', { code }, seat);
-  if (action.type === 'report' && Number.isInteger(action.round) && action.round < room.roundIndex) return events;
+  if ((action.type === 'report' || action.type === 'offense_action') && Number.isInteger(action.round) && action.round < room.roundIndex) return events;
   if (room.phase === 'ended' && action.type !== 'reconnect') {
     fail('game_ended');
     return events;
@@ -591,15 +614,23 @@ export function roomAction(room, seat, action, now, { random = Math.random } = {
       if (room.phase !== 'play') return fail('not_play_phase'), events;
       if (room.round.reports[seat]) return fail('report_already_received'), events;
       if (seat === room.roles.offense) {
-        if (typeof action.passOpen !== 'boolean') return fail('invalid_pass_report'), events;
+        const allowed = new Set(['type', 'round', 'passLane', 'passTime', 'shotProgress', 'shotTimedOut', 'shotTiming']);
+        if (Object.keys(action).some((key) => !allowed.has(key))) return fail('invalid_pass_report'), events;
+        const pass = room.round.passAction;
+        if (!pass || !laneValue(action.passLane) || !Number.isFinite(action.passTime)
+          || action.passLane !== pass.lane || action.passTime !== pass.passTime) return fail('invalid_pass_report'), events;
+        if (action.shotTimedOut !== undefined && typeof action.shotTimedOut !== 'boolean') return fail('invalid_shot_progress'), events;
+        if (action.shotTiming !== undefined && !SHOT_PROGRESS.has(action.shotTiming)) return fail('invalid_shot_progress'), events;
         const progress = action.shotProgress === undefined ? 0.5 : action.shotProgress;
         if (typeof progress !== 'number' || !Number.isFinite(progress) || progress < 0 || progress > 1) return fail('invalid_shot_progress'), events;
         const timedOut = action.shotTimedOut === true;
         const timing = SHOT_PROGRESS.has(action.shotTiming)
           ? action.shotTiming
           : shotResult(progress, timedOut);
-        room.round.reports[seat] = { passOpen: action.passOpen, shotTiming: timing };
+        room.round.reports[seat] = { passLane: pass.lane, passTime: pass.passTime, shotTiming: timing };
       } else {
+        const allowed = new Set(['type', 'round', 'defenseTiming', 'timing']);
+        if (Object.keys(action).some((key) => !allowed.has(key))) return fail('invalid_defense_timing'), events;
         const submitted = action.defenseTiming ?? action.timing;
         const timing = submitted === 'STUFF' ? 'perfect' : submitted === 'FOUL' ? 'bad' : submitted;
         if (!DEFENSE_TIMING.has(timing)) return fail('invalid_defense_timing'), events;
@@ -607,6 +638,31 @@ export function roomAction(room, seat, action, now, { random = Math.random } = {
       }
       emit(events, 'timing_reported', { seat }, 'both');
       if (room.round.reports.every(Boolean)) resolvePlay(room, now, events);
+      return events;
+    }
+    case 'offense_action': {
+      if (!Number.isInteger(action.round) || action.round !== room.roundIndex) return fail('invalid_offense_action_round'), events;
+      if (room.phase !== 'play') return fail('not_play_phase'), events;
+      if (seat !== room.roles.offense) return fail('wrong_role'), events;
+      if (room.round.reports[seat]) return fail('report_already_received'), events;
+      if (action.kind === 'pass') {
+        const allowed = new Set(['type', 'round', 'kind', 'lane', 'passTime']);
+        if (Object.keys(action).some((key) => !allowed.has(key))) return fail('invalid_pass_action'), events;
+        if (room.round.passAction || !laneValue(action.lane) || !Number.isFinite(action.passTime)
+          || action.passTime < 0 || action.passTime > ROOM_RULES.playMs / 1_000) return fail('invalid_pass_action'), events;
+        room.round.passAction = { lane: action.lane, passTime: action.passTime };
+        const forwarded = { round: room.roundIndex, kind: 'pass', lane: action.lane, passTime: action.passTime };
+        room.round.offenseActions.push(forwarded);
+        emit(events, 'offense_action', forwarded, room.roles.defense);
+      } else if (action.kind === 'shot') {
+        const allowed = new Set(['type', 'round', 'kind', 'timing']);
+        if (Object.keys(action).some((key) => !allowed.has(key))) return fail('invalid_shot_action'), events;
+        if (!room.round.passAction || room.round.shotAction || !SHOT_PROGRESS.has(action.timing)) return fail('invalid_shot_action'), events;
+        room.round.shotAction = { timing: action.timing };
+        const forwarded = { round: room.roundIndex, kind: 'shot', timing: action.timing };
+        room.round.offenseActions.push(forwarded);
+        emit(events, 'offense_action', forwarded, room.roles.defense);
+      } else return fail('invalid_offense_action'), events;
       return events;
     }
     default:

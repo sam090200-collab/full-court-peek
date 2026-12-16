@@ -53,7 +53,7 @@ test('no-input automatic pass on a wrong formation fails into a block, while a t
     assert.equal(passIsOpen(open, open, timelyPass, window), true);
     assert.equal(shotPoints(false, 'normal'), 2);
   }
-  assert.match(world, /this\.runPlay\('us', lane, false, \(ev, how\) => \{[\s\S]*?\}, three, 'block'\);/);
+  assert.match(world, /this\.runPlay\(state\.team, lane, false, \(ev, how\) => \{[\s\S]*?\}, three, 'block', false, false, state\.random\);/);
 });
 
 test('open-lane card flashes green and resolving a play clears the peek-only hint', () => {

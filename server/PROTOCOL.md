@@ -49,7 +49,7 @@ The first frame on `/room/<CODE>` must be `{ "type": "join", "ticket": "..." }`.
 
 Within each round, attack and defense alternate by round, beginning with seat `0` on offense. The server sends `round_call` with `round`, `roles`, `deadline`, and `callMs`. The first call window is 7.5 seconds; later call windows are 5.6 seconds. Each player selects a lane `1`, `2`, or `3` with `{ "type": "pick", "lane": 1 }`; a player can change it until `{ "type": "lock" }`. A lane is acknowledged privately with `card`; `card_locked` announces only the seat and whether the lock was automatic, not its lane. If no lane is selected by the call deadline, the server chooses a random lane.
 
-Once both cards are locked, `round_play` reveals both `picks`, the `roles`, power-card flags, and a 5.3-second deadline. That deadline remains the client-visible play deadline. If either seat has not reported when it expires, the server waits up to 1,500ms for the missing report(s); reports received during this grace period are used, and only still-missing reports receive the neutral timeout defaults when the grace expires. One `round_result` follows with correctness, reported timing, points, outcome, and cumulative scores, then the next `round_call` begins. The whole game clock takes precedence over a later phase or report-grace deadline.
+Once both cards are locked, `round_play` reveals both `picks`, the `roles`, power-card flags, and a 5.3-second deadline. It also contains the server-selected `openLane` (1-based), `openWindow` (`start` and `end`, in seconds from the start of play), and `playSeed`; both clients use these exact values to animate the same possession. The defense's picked lane is the open lane, and the server computes the window from both picks. That deadline remains the client-visible play deadline. If either seat has not reported when it expires, the server waits up to 1,500ms for the missing report(s); reports received during this grace period are used, and only still-missing reports receive the neutral timeout defaults when the grace expires. One `round_result` follows with correctness, the actual `passLane`, reported timing, points, outcome, and cumulative scores, then the next `round_call` begins. The whole game clock takes precedence over a later phase or report-grace deadline.
 
 ## Room client actions
 
@@ -68,24 +68,26 @@ Once both cards are locked, `round_play` reveals both `picks`, the `roles`, powe
 
 ### Play timing reports
 
-During `play`, each seat may submit one `report`, and only for its current role. Include the 1-based `round` from the latest `round_play`; reports for older rounds are silently ignored, and reports for a future or otherwise mismatched round are rejected. The offense reports whether its client-side pass fell inside the open window and the shot timing:
+During `play`, the offense first sends an `offense_action` for each actual pass and shot. Pass `lane` is 1-based and `passTime` is `world.playT` in seconds:
 
 ```json
-{ "type": "report", "round": 3, "passOpen": true, "shotProgress": 0.5 }
+{ "type": "offense_action", "round": 3, "kind": "pass", "lane": 2, "passTime": 1.2 }
 ```
 
-`passOpen` is a boolean and gates an offense shot when the defense called a different lane; a closed pass produces no offense points. A correct defensive call still resolves through the defense timing rules. `shotProgress` is optional and ranges from `0` to `1`; the server applies the existing offense timing rule (`perfect`, `normal`, or `bad`). `shotTimedOut: true` selects the existing timeout timing. A client may instead report `shotTiming` as one of those three values. The defense reports:
+The server stores the pass and forwards an `offense_action` containing its `kind`, `lane`, and `passTime` only to the defending seat. A shot action uses `{ "type": "offense_action", "round": 3, "kind": "shot", "timing": "perfect" }`; its timing is also forwarded only to the defense so it can play the actual shot. The server validates action roles, lanes, ordering, and timing.
 
 ```json
-{ "type": "report", "round": 3, "defenseTiming": "STUFF" }
+{ "type": "report", "round": 3, "passLane": 2, "passTime": 1.2, "shotProgress": 0.5 }
 ```
 
-Accepted defense values are `perfect`, `normal`, `bad`, `STUFF` (perfect block), and `FOUL` (bad/late block). The server uses the existing `defensePlayResult` and `shotPoints` functions; it does not duplicate their point tables. The server trusts these timing details from the client, so timing reports are not anti-cheat proof. Reports cannot change the seat's role, picks, or active ace card.
+The server requires the report's `passLane` and `passTime` to match the recorded pass, and calculates whether it was open using `openLane`/`openWindow` with a 0.15-second tolerance. Clients must not send the obsolete `passOpen` field; it is rejected. `shotProgress` is optional and ranges from `0` to `1`; the server applies the existing offense timing rule (`perfect`, `normal`, or `bad`). `shotTimedOut: true` selects the existing timeout timing.
+
+The defense reports `{ "type": "report", "round": 3, "defenseTiming": "perfect" }`. Accepted values are `perfect`, `normal`, and `bad`. The server uses the existing `defensePlayResult` and `shotPoints` functions; it does not duplicate their point tables. The server trusts shot and defense timing details from the client, so timing reports are not anti-cheat proof. Reports cannot change the seat's role, picks, or active ace card.
 
 ## Disconnect and errors
 
-On socket close, the seat is marked disconnected. If it has not reconnected within 10 seconds, `ai_takeover` announces the seat and the room AI supplies its missing call/report actions. A valid pre-takeover reconnect uses the same private ticket and sends the normal `join` frame again. The server follows the `reconnected` event with a seat-private `snapshot` containing the current phase, timing, roles, scores, player state, and round state. During `call`, the snapshot includes only the recipient's selected lane; opponent lanes remain `null` until the normal `round_play` reveal. Private energy, power-use, and peek-grace fields are populated only for the recipient and `null` for the opponent.
+On socket close, the seat is marked disconnected. If it has not reconnected within 10 seconds, `ai_takeover` announces the seat and the room AI supplies its missing call/report actions. A valid pre-takeover reconnect uses the same private ticket and sends the normal `join` frame again. The server follows the `reconnected` event with a seat-private `snapshot` containing the current phase, timing, roles, scores, player state, and round state, including the selected open lane/window, seed, and offense actions already received. During `call`, the snapshot includes only the recipient's selected lane; opponent lanes remain `null` until the normal `round_play` reveal. Private energy, power-use, and peek-grace fields are populated only for the recipient and `null` for the opponent.
 
 For challenge rooms, a disconnected owner's public listing grace period is 60 seconds (independent of the room's 10-second AI takeover). The lobby's durable alarm removes an expired listing and notifies queued challengers with `challenge_closed`.
 
-Room errors use `{ "type": "error", "code": "..." }`. Relevant codes include `invalid_ticket`, `seat_in_use`, `game_ended`, `invalid_lane`, `huddle_locked`, `energy_not_full`, `power_limit`, `invalid_report_round`, `invalid_pass_report`, `invalid_shot_progress`, `invalid_defense_timing`, and `report_already_received`. A late report after `game_end` may receive `game_ended`; clients can safely ignore it as an expected end-of-match response.
+Room errors use `{ "type": "error", "code": "..." }`. Relevant codes include `invalid_ticket`, `seat_in_use`, `game_ended`, `invalid_lane`, `huddle_locked`, `energy_not_full`, `power_limit`, `invalid_report_round`, `invalid_pass_report`, `invalid_pass_action`, `invalid_shot_action`, `invalid_offense_action`, `invalid_offense_action_round`, `invalid_shot_progress`, `invalid_defense_timing`, and `report_already_received`. A late report after `game_end` may receive `game_ended`; clients can safely ignore it as an expected end-of-match response.

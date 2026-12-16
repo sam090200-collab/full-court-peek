@@ -33,7 +33,7 @@ function validPlayerName(value) {
 export function validTimingResult(result) {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
   const keys = Object.keys(result);
-  const offenseKeys = ['passOpen', 'shotProgress', 'shotTimedOut', 'shotTiming'];
+  const offenseKeys = ['passLane', 'passTime', 'shotProgress', 'shotTimedOut', 'shotTiming'];
   const defenseKeys = ['defenseTiming'];
   if (!Number.isInteger(result.round) || result.round < 1) return false;
   if (!keys.length || keys.some((key) => key !== 'round' && !offenseKeys.includes(key) && !defenseKeys.includes(key))) return false;
@@ -41,11 +41,12 @@ export function validTimingResult(result) {
   const hasDefense = Object.hasOwn(result, 'defenseTiming');
   if (hasOffense === hasDefense) return false;
   if (hasDefense) return DEFENSE_TIMING.has(result.defenseTiming);
-  if (Object.hasOwn(result, 'passOpen') && typeof result.passOpen !== 'boolean') return false;
+  if (!Number.isInteger(result.passLane) || result.passLane < 1 || result.passLane > 3) return false;
+  if (!Number.isFinite(result.passTime) || result.passTime < 0 || result.passTime > 5.3) return false;
   if (Object.hasOwn(result, 'shotProgress') && (!Number.isFinite(result.shotProgress) || result.shotProgress < 0 || result.shotProgress > 1)) return false;
   if (Object.hasOwn(result, 'shotTimedOut') && typeof result.shotTimedOut !== 'boolean') return false;
   if (Object.hasOwn(result, 'shotTiming') && !SHOT_TIMING.has(result.shotTiming)) return false;
-  return Object.hasOwn(result, 'passOpen');
+  return true;
 }
 
 export class DuelClient {
@@ -176,6 +177,22 @@ export class DuelClient {
   reportTiming(result) {
     if (!validTimingResult(result)) return this._invalid('invalid_report');
     return this._sendRoom({ type: 'report', ...result });
+  }
+
+  offenseAction(action) {
+    if (!action || typeof action !== 'object' || Array.isArray(action)
+      || !Number.isInteger(action.round) || action.round < 1) return this._invalid('invalid_offense_action');
+    if (action.kind === 'pass') {
+      if (Object.keys(action).some((key) => !['round', 'kind', 'lane', 'passTime'].includes(key))) return this._invalid('invalid_offense_action');
+      if (!Number.isInteger(action.lane) || action.lane < 1 || action.lane > 3
+        || !Number.isFinite(action.passTime) || action.passTime < 0 || action.passTime > 5.3) return this._invalid('invalid_offense_action');
+      return this._sendRoom({ type: 'offense_action', ...action });
+    }
+    if (action.kind === 'shot' && SHOT_TIMING.has(action.timing)) {
+      if (Object.keys(action).some((key) => !['round', 'kind', 'timing'].includes(key))) return this._invalid('invalid_offense_action');
+      return this._sendRoom({ type: 'offense_action', ...action });
+    }
+    return this._invalid('invalid_offense_action');
   }
 
   close() {

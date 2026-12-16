@@ -44,6 +44,7 @@ export function createOnlineGame({ seat, nickname, opponent, kind = 'match', pla
     scores: [0, 0],
     techFouls: [0, 0],
     powers: { offense: false, defense: false },
+    roundData: null,
     powerLeft: { offense: 2, defense: 2 },
     energyRate: 25,
     ownPowerActive: false,
@@ -92,6 +93,12 @@ function applySnapshot(state, snapshot, now) {
   state.snapshotReportsReceived = round?.reportsReceived || null;
   if (round) {
     state.powers = round.powers || state.powers;
+    state.roundData = {
+      openLane: round.openLane ?? null,
+      openWindow: round.openWindow ? { ...round.openWindow } : null,
+      playSeed: round.playSeed ?? null,
+      offenseActions: Array.isArray(round.offenseActions) ? round.offenseActions.map((action) => ({ ...action })) : [],
+    };
     if (Array.isArray(round.picks)) round.picks.forEach((lane, seat) => {
       if (validLane(lane)) state.players[seat].lane = lane;
     });
@@ -152,6 +159,7 @@ export function applyOnlineMessage(state, message, now = Date.now()) {
       state.players.forEach((player) => { player.lane = null; player.locked = false; player.powerActive = false; });
       state.ownPowerActive = false;
       state.powers = { offense: false, defense: false };
+      state.roundData = null;
       state.ownPowerActive = false;
       state.peek = { valid: false, lane: null };
       state.peekReadLane = null;
@@ -173,6 +181,13 @@ export function applyOnlineMessage(state, message, now = Date.now()) {
       state.deadline = message.deadline;
       if (Number.isFinite(message.deadline)) state.serverOffset = message.deadline - 5300 - now;
       state.powers = message.powers || state.powers;
+      state.roundData = {
+        openLane: validLane(message.openLane) ? message.openLane : null,
+        openWindow: message.openWindow && Number.isFinite(message.openWindow.start) && Number.isFinite(message.openWindow.end)
+          ? { start: message.openWindow.start, end: message.openWindow.end } : null,
+        playSeed: Number.isInteger(message.playSeed) ? message.playSeed : null,
+        offenseActions: [],
+      };
       const ownRole = state.roles.offense === state.seat ? 'offense' : 'defense';
       state.ownPowerActive = !!state.powers[ownRole];
       if (message.powers && !state.powerAccountedForRound?.[message.round]) {
@@ -184,6 +199,9 @@ export function applyOnlineMessage(state, message, now = Date.now()) {
         state.players[seat].lane = validLane(lane) ? lane : null;
         state.players[seat].locked = true;
       });
+      break;
+    case 'offense_action':
+      if (state.phase === 'play' && message.round === state.round && state.roundData) state.roundData.offenseActions.push({ ...message });
       break;
     case 'round_result':
       state.phase = 'result';

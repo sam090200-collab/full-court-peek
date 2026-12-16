@@ -10,8 +10,8 @@ export function openWindow(plannedLane, openLane, random = Math.random) {
   return { start, end: start + OPEN_DURATION };
 }
 
-export function passIsOpen(targetLane, openLane, time, window) {
-  return targetLane === openLane && time >= window.start && time <= window.end;
+export function passIsOpen(targetLane, openLane, time, window, tolerance = 0) {
+  return targetLane === openLane && time >= window.start - tolerance && time <= window.end + tolerance;
 }
 
 export function automaticPassLane(plannedLane) { return plannedLane; }

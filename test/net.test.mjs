@@ -272,9 +272,10 @@ test('two clients quick-match, receive private tickets, and join the same server
 });
 
 test('valid timing results accept a positive round field and reject an invalid round', () => {
-  assert.equal(validTimingResult({ round: 1, passOpen: true, shotProgress: 0.5 }), true);
+  assert.equal(validTimingResult({ round: 1, passLane: 2, passTime: 1.2, shotProgress: 0.5 }), true);
   assert.equal(validTimingResult({ round: 1, defenseTiming: 'normal' }), true);
-  assert.equal(validTimingResult({ round: 0, passOpen: true, shotProgress: 0.5 }), false);
+  assert.equal(validTimingResult({ round: 1, passOpen: true, shotProgress: 0.5 }), false);
+  assert.equal(validTimingResult({ round: 0, passLane: 2, passTime: 1.2, shotProgress: 0.5 }), false);
 });
 
 test('quick match emits fallback_ai at 15 seconds using the fake clock', async () => {
@@ -449,7 +450,10 @@ test('peek hides an upright opponent route, reveals a turned route, and huddle r
   peeker.peek(false);
   peeker.pick(1);
   target.lock(); peeker.lock();
-  peeker.reportTiming({ round: 1, passOpen: true, shotProgress: 0.5 });
+  const passTime = (states[0].roundData.openWindow.start + states[0].roundData.openWindow.end) / 2;
+  peeker.offenseAction({ round: 1, kind: 'pass', lane: states[0].roundData.openLane, passTime });
+  peeker.offenseAction({ round: 1, kind: 'shot', timing: 'perfect' });
+  peeker.reportTiming({ round: 1, passLane: states[0].roundData.openLane, passTime, shotProgress: 0.5 });
   target.reportTiming({ round: 1, defenseTiming: 'normal' });
   assert.equal(states[0].readAttempts, 1);
   assert.equal(states[0].correctReads, 1);
@@ -490,6 +494,10 @@ test('a dropped room socket reconnects with its ticket into the same active game
   room.players[0].techFouls = 1;
   const reconnected = capture(pair.first, 'state');
   const opponentDisconnects = capture(pair.second, 'opponent_disconnected');
+  pair.first.pick(1); pair.second.pick(2);
+  pair.first.lock(); pair.second.lock();
+  const passTime = (onlineState.roundData.openWindow.start + onlineState.roundData.openWindow.end) / 2;
+  pair.first.offenseAction({ round: onlineState.round, kind: 'pass', lane: onlineState.roundData.openLane, passTime });
 
   pair.first.room.socket.serverClose();
   await flush();
@@ -507,6 +515,10 @@ test('a dropped room socket reconnects with its ticket into the same active game
   assert.deepEqual(onlineState.scores, [7, 5]);
   assert.equal(onlineState.round, room.roundIndex);
   assert.equal(onlineState.phase, room.phase);
+  assert.equal(onlineState.roundData.openLane, room.round.openLane);
+  assert.deepEqual(onlineState.roundData.openWindow, room.round.openWindow);
+  assert.equal(onlineState.roundData.playSeed, room.round.playSeed);
+  assert.deepEqual(onlineState.roundData.offenseActions.map((action) => action.kind), ['pass']);
   assert.equal(onlineState.techFouls[0], 1);
   pair.first.close();
   pair.second.close();
@@ -527,7 +539,12 @@ test('both clients complete the full match and receive game_over', async () => {
         client.pick(client.ownSeat + 1);
         client.lock();
       } else if (state.type === 'round_play') {
-        if (state.roles.offense === client.ownSeat) client.reportTiming({ round: state.round, passOpen: true, shotProgress: 0.5 });
+        if (state.roles.offense === client.ownSeat) {
+          const passTime = (onlineStates[client.ownSeat].roundData.openWindow.start + onlineStates[client.ownSeat].roundData.openWindow.end) / 2;
+          client.offenseAction({ round: state.round, kind: 'pass', lane: onlineStates[client.ownSeat].roundData.openLane, passTime });
+          client.offenseAction({ round: state.round, kind: 'shot', timing: 'perfect' });
+          client.reportTiming({ round: state.round, passLane: onlineStates[client.ownSeat].roundData.openLane, passTime, shotProgress: 0.5 });
+        }
         else client.reportTiming({ round: state.round, defenseTiming: 'normal' });
       }
     });
@@ -560,6 +577,19 @@ test('online results bypass the local leaderboard save path', () => {
   const saveName = main.match(/function saveName\(\) \{[\s\S]*?\n\}/)?.[0];
   assert.match(end, /if \(G\.online\) return endOnlineMatch/);
   assert.match(saveName, /if \(saved \|\| G\.online\) return/);
+});
+
+test('online call resets offense UI and court clicks use the online role', () => {
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const call = main.match(/function startOnlineCall\(message\) \{[\s\S]*?\n\}/)?.[0];
+  const press = main.match(/function courtPress\(e\) \{[\s\S]*?\n\}/)?.[0];
+  const play = main.match(/function startOnlinePlay\(message, reported = false\) \{[\s\S]*?\n\}/)?.[0];
+  assert.match(call, /ui\.setOffenseMode\(null\); ui\.setShotTiming\(0, false\)/);
+  assert.match(call, /G\.offenseStage = null/);
+  assert.match(call, /G\.timingStage = null/);
+  assert.match(call, /G\.shotStart = -1/);
+  assert.match(press, /G\.online \? G\.online\.roles\.offense === G\.online\.seat : play\(G\.r\)\.type === 'off'/);
+  assert.match(play, /if \(!ownOffense\) \{\s*ui\.setOffenseMode\(null\)/);
 });
 
 test('argument validation, event unsubscription, and the 20-message rolling limit are enforced', async () => {
