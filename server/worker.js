@@ -5,6 +5,7 @@ import {
   createLobby,
   disconnectLobby,
   finishChallenge,
+  LOBBY_RULES,
   lobbyAction,
   verifyTicket,
 } from './lobby.js';
@@ -163,6 +164,9 @@ export class Lobby extends DurableObject {
     deadlines.push(...Object.values(this.lobby.rooms)
       .filter((room) => room.kind === 'private' && !room.matched)
       .map((room) => room.expiresAt));
+    deadlines.push(...Object.values(this.lobby.challenges)
+      .filter((challenge) => challenge.ownerDisconnectedAt != null)
+      .map((challenge) => challenge.ownerDisconnectedAt + LOBBY_RULES.challengeHostGraceMs));
     if (deadlines.length) await this.ctx.storage.setAlarm(Math.min(...deadlines));
     else await this.ctx.storage.deleteAlarm();
   }
@@ -201,7 +205,7 @@ export class Lobby extends DurableObject {
   async webSocketClose(socket) {
     const connectionId = socket.deserializeAttachment()?.connectionId;
     if (!connectionId) return;
-    this.dispatch(disconnectLobby(this.lobby, connectionId));
+    this.dispatch(disconnectLobby(this.lobby, connectionId, Date.now()));
     saveSnapshot(this.ctx, 'lobby', this.lobby);
     await this.scheduleAlarm();
   }

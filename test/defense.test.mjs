@@ -42,7 +42,7 @@ test('a wrong call keeps the rival score and exposes no timing; DOUBLE TEAM keep
   assert.deepEqual(defensePlayResult(false, true), { timing: false, outcome: 'score', us: 0, them: 3 });
   assert.deepEqual(defensePlayResult(true, true), { timing: false, outcome: 'double-team', us: 2, them: 0 });
   assert.match(main, /world\.runPlay\('them', p\.lane, !ok, finish, pw && !ok, undefined, defense\.timing\)/);
-  assert.match(world, /timedDefense && off === 'them' && !scored && !three/);
+  assert.match(world, /timedDefense && off === 'them' && !scored && \(!three \|\| timedThree\)/);
   assert.match(main, /else if \(pw\) \{ G\.us \+= 2;/);
   assert.match(main, /G\.them \+= pts/);
 });

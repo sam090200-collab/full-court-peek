@@ -7,12 +7,13 @@ import { Coach, UserCoach } from './coach.js';
 import * as ui from './ui.js';
 import { sfx, unlock, setMuted, setMusicTrack, setMusicMuted, musicMuted, setSoundMuted, soundMuted, ambience, swell } from './audio.js';
 import { qualityFromSearch, SustainedLowFpsMonitor } from './postprocessing.js';
-import { demoPassLane, demoShootDecision, SHOT_WINDOW, shotPoints, shotResult } from './offense.js';
+import { demoPassLane, demoShootDecision, passIsOpen, SHOT_WINDOW, shotPoints, shotResult } from './offense.js';
 import { defensePlayResult } from './defense.js';
 import { DeferredStart } from './startup.js';
 import { PauseController, blockSpaceWhilePaused, handleVisibilityChange } from './pause.js';
 import { DuelClient } from './net.js';
 import { OnlineMenuFlow, resolveDuelUrl, sanitizeRoomCode } from './online-menu.js';
+import { applyOnlineMessage, canPickOnlineCard, createOnlineGame, onlineEnergy, onlineReadRate, onlineRemainingPower, setOnlineIntent } from './online-game.js';
 
 window.__fcpBooted = true;   // index.html 用這個判斷程式有沒有跑起來
 const Q = new URLSearchParams(location.search);
@@ -54,7 +55,7 @@ const hex = (n) => '#' + n.toString(16).padStart(6, '0');
 
 const G = { mode: 'load', paused: false };
 let world = null, coach = null, me = null, peekK = 0, lastT = 0, saved = null, idleT = 0;
-let onlineNickname = '';
+let onlineNickname = '', onlineProName = '', pendingOnlineMessages = [];
 try { onlineNickname = localStorage.getItem(ONLINE_NICKNAME_KEY) || ''; } catch (_) { /* 私密模式存不了就算了 */ }
 if (!/^[A-Za-z]{3}$/.test(onlineNickname)) onlineNickname = '';
 let onlineNickLetters = [...(onlineNickname || 'AAA')], onlineNickIndex = 0, onlineClient = null, onlineMenuOpen = false;
@@ -78,11 +79,7 @@ const onlineFlow = new OnlineMenuFlow({
     onlineClient?.cancelQueue();
   },
   onFallback() { startSinglePlayerFallback(); },
-  onMatched(opponent) {
-    ui.setOnlineWaiting(false);
-    ui.setOnlineStatus(`Matched with ${opponent}`);
-    ui.setOnlineMatchNote(true);
-  },
+  onMatched() {},
   onReturn() { closeOnlinePanel(); },
 });
 
@@ -100,6 +97,14 @@ function closeOnlinePanel() {
   ui.setOnlinePanelOpen(false);
   closeOnlineClient();
 }
+function hideOnlinePanelForMatch() {
+  onlineFlow.close();
+  onlineMenuOpen = false;
+  ui.setOnlineWaiting(false);
+  ui.setOnlineMatchNote(false);
+  ui.setOnlineStatus('');
+  ui.setOnlinePanelOpen(false);
+}
 function startSinglePlayerFallback() {
   closeOnlinePanel();
   anyKeyStart();
@@ -113,7 +118,7 @@ function ensureOnlineClient() {
     ui.setOnlineStatus(`Connection error: ${error.message}`);
     return null;
   }
-  onlineClient.on('matched', (match) => onlineFlow.matched(match.opponent || match.nickname || match.playerName));
+  onlineClient.on('matched', (match) => beginOnlineMatch(match));
   onlineClient.on('fallback_ai', () => onlineFlow.fallback());
   onlineClient.on('queue_position', ({ position }) => {
     ui.setOnlineStatus(`You are #${position} in line`);
@@ -122,14 +127,28 @@ function ensureOnlineClient() {
     ui.setOnlineShareCode(code);
     ui.setOnlineStatus(kind === 'pro' ? `Your pro room ${code} · 0 waiting` : 'Room created');
   });
-  onlineClient.on('state', (message) => {
-    if (message.type === 'challenge_waiting') ui.setOnlineStatus(`Your pro room ${message.code} · 0 waiting`);
+  onlineClient.on('state', (message) => handleOnlineMessage(message));
+  onlineClient.on('reconnecting', () => {
+    if (G.online && G.online.phase !== 'ended') ui.setConnectionNotice('Reconnecting…');
   });
   onlineClient.on('pro_rooms', ({ rooms }) => {
     ui.renderProRooms(rooms, joinProRoom);
   });
   onlineClient.on('error', (error) => {
-    ui.setOnlineStatus(`Connection error: ${error.code || 'unknown error'}`);
+    if (G.online && G.mode === 'play') {
+      if (error.code === 'energy_not_full') ui.bumpPower();
+      else if (error.code === 'cannot_huddle') {
+        setOnlineIntent(G.online, 'huddle', false);
+        syncOnlineHud();
+        ui.pop('CARD LOCKED', 'release HUDDLE before changing cards', 'var(--warn)');
+      } else if (error.code === 'fake_turn_unavailable') {
+        setOnlineIntent(G.online, 'fake', false);
+        syncOnlineHud();
+        ui.pop('FAKE UNAVAILABLE', '3 turns per game', 'var(--warn)');
+      } else if (error.code === 'huddle_locked') ui.pop('CARD LOCKED', 'release HUDDLE before changing cards', 'var(--warn)');
+      else if (error.code === 'socket_error') ui.setConnectionNotice('Reconnecting…');
+      else if (error.code !== 'game_ended') ui.setConnectionNotice(`Connection issue: ${error.code || 'unknown error'}`);
+    } else ui.setOnlineStatus(`Connection error: ${error.code || 'unknown error'}`);
   });
   return onlineClient;
 }
@@ -247,14 +266,323 @@ function hostOnlineProRoom() {
   clearOnlineQueue();
   const name = ui.el.hostPlayerName.value.trim();
   const adminCode = ui.el.hostAdminCode.value;
+  onlineProName = name;
   ui.setOnlineStatus('Opening pro room…');
   ensureOnlineClient()?.hostProRoom(name, adminCode, onlineNickname);
   ui.el.hostAdminCode.value = '';
 }
 
+function beginOnlineMatch(match, owner = false) {
+  const isPro = match.type === 'challenge_matched' || match.type === 'challenge_opponent' || !!match.playerName;
+  const isOwner = owner || match.type === 'challenge_opponent';
+  const seat = isOwner ? 0 : (match.seat === 0 || match.seat === 1 ? match.seat : 0);
+  const nickname = isOwner ? onlineNickname : (match.nickname || onlineNickname);
+  const opponent = isOwner ? (match.nickname || 'opponent') : (match.opponent || 'opponent');
+  const playerName = isPro ? (match.playerName || (seat === 1 ? opponent : onlineProName)) : '';
+  if (G.online?.code === match.code && G.online.seat === seat && G.online.matchId === (match.matchId ?? null)) return;
+  G.online = createOnlineGame({ seat, nickname, opponent, kind: isPro ? 'pro' : 'match', playerName });
+  G.online.code = match.code;
+  G.online.matchId = match.matchId ?? null;
+  hideOnlinePanelForMatch();
+  if (world && coach && me) newOnlineGame();
+  ui.setConnectionNotice('Waiting for opponent…');
+}
+
+function handleOnlineMessage(message) {
+  if (message.type === 'challenge_waiting') {
+    ui.setOnlineStatus(`Your pro room ${message.code} · 0 waiting`);
+    return;
+  }
+  if (message.type === 'challenge_opponent') {
+    beginOnlineMatch({ ...message, type: 'challenge_opponent' }, true);
+    return;
+  }
+  if (message.type === 'challenge_closed') {
+    ui.setOnlineStatus('This pro room closed because its host disconnected');
+    ensureOnlineClient()?.listProRooms();
+    return;
+  }
+  if (!G.online) return;
+  if (!world || !coach || !me) { pendingOnlineMessages.push(message); return; }
+  const ownSeat = G.online.seat;
+  applyOnlineMessage(G.online, message, Date.now());
+  switch (message.type) {
+    case 'countdown':
+      G.phase = 'countdown';
+      ui.setConnectionNotice('TIP-OFF IN 3…');
+      break;
+    case 'game_start':
+      G.phase = 'call';
+      ui.setConnectionNotice('');
+      newOnlineGame();
+      ui.pop('TIP-OFF!', '1 / 2 / 3 call · H HUDDLE · F FAKE TURN', 'var(--us)');
+      break;
+    case 'round_call':
+      startOnlineCall(message);
+      break;
+    case 'round_play':
+      startOnlinePlay(message);
+      break;
+    case 'round_result':
+      G.phase = 'result';
+      renderOnlineScore();
+      ui.pop((message.outcome || 'ROUND COMPLETE').replaceAll('-', ' ').toUpperCase(), `ROUND ${message.round}`, message.points?.[ownSeat] > 0 ? US : THEM);
+      break;
+    case 'technical_foul':
+      renderOnlineScore();
+      ui.flashBad(); sfx.whistle();
+      ui.pop(message.offender === ownSeat ? 'TECHNICAL FOUL' : 'TECHNICAL FOUL', message.offender === ownSeat ? 'opponent +2' : `${G.online.players[ownSeat].displayName} +2`, 'var(--bad)');
+      break;
+    case 'disconnected':
+      if (message.seat !== ownSeat) ui.setConnectionNotice('Opponent disconnected — AI takes over in 10s');
+      break;
+    case 'reconnected':
+      if (message.seat === ownSeat) {
+        ui.setConnectionNotice('');
+        ui.pop('RECONNECTED', 'Match state restored');
+      } else ui.setConnectionNotice('');
+      break;
+    case 'ai_takeover':
+      if (message.seat !== ownSeat) ui.setConnectionNotice(`AI is coaching for ${G.online.players[message.seat].displayName}`);
+      break;
+    case 'snapshot':
+      restoreOnlineSnapshot();
+      break;
+    case 'game_end':
+      renderOnlineScore();
+      endOnlineMatch(message);
+      break;
+    case 'challenge_next':
+      ui.setConnectionNotice('Waiting for the next challenger…');
+      break;
+    default:
+      if (message.type === 'energy' || message.type === 'power' || message.type === 'turn' || message.type === 'card' || message.type === 'peek_result') {
+        syncOnlineHud();
+      }
+      break;
+  }
+}
+
+function newOnlineGame() {
+  if (!G.online || KEYART) return;
+  pauseController.resume();
+  if (world.keyartActive) { world.setKeyart(false); coach.setKeyart(false); me.actor.root.visible = true; }
+  const online = G.online;
+  Object.assign(G, {
+    mode: 'play', demo: false, paused: false, t: 0, us: 0, them: 0, r: 0, phase: 'call', pt: 0,
+    plays: [], intel: [], pick: -1, techs: 0, peeks: 0, good: 0, rounds: 0, reads: 0, perfects: 0,
+    power: { off: 2, def: 2 }, pw: false, pwUsed: 0, lockT: 0, hold: false, watchT: 0, ejected: false,
+    endT: 0, lastBeat: 0, peekCounted: false, hints: 0, tellAt: -1, react: [], offenseStage: null,
+    timingStage: null, shotStart: -1, shotResult: null, shotLane: -1, finishPlay: null,
+    bot: { on: 0, off: 0, shotDecision: null, blockDecision: null }, online,
+  });
+  G.scout = null;
+  ui.el.attract.hidden = true; ui.el.over.hidden = true; ui.el.hud.hidden = false; ui.el.demoTag.hidden = true;
+  ui.setOnlineControls(true); ui.setPauseAvailable(false);
+  ui.setClock(CFG.secs);
+  ui.setScore(online.scores[online.seat], online.scores[1 - online.seat]);
+  ui.setTechs(online.techFouls[online.seat]);
+  ui.setCall('off', 'call', false, online.round);
+  ui.setOffenseMode(null); ui.setShotTiming(0, false);
+  ui.setOnlinePlayers(online.players[online.seat].displayName, online.players[1 - online.seat].displayName);
+  world.formation('us', 0); coach.reset();
+  setMuted(false); setMusicTrack('match'); ambience(true); sfx.start();
+  syncOnlineHud();
+}
+
+function renderOnlineScore() {
+  const online = G.online;
+  if (!online) return;
+  ui.setOnlinePlayers(online.players[online.seat].displayName, online.players[1 - online.seat].displayName);
+  ui.setScore(online.scores[online.seat], online.scores[1 - online.seat]);
+  ui.setTechs(online.techFouls[online.seat]);
+  G.us = online.scores[online.seat]; G.them = online.scores[1 - online.seat];
+  G.techs = online.techFouls[online.seat];
+}
+
+function syncOnlineHud() {
+  const online = G.online;
+  if (!online) return;
+  const own = online.players[online.seat], opponent = online.players[1 - online.seat];
+  const role = online.roles.offense === online.seat ? 'off' : 'def';
+  const powerRole = role === 'off' ? 'offense' : 'defense';
+  ui.setCards(own.lane == null ? -1 : own.lane - 1, online.peek.valid ? online.peek.lane - 1 : -1, null);
+  ui.setOnlineHuddle(online.huddleIntent || own.huddle);
+  ui.setOnlineFakeTurns(own.fakeTurns);
+  ui.setOnlineEnergy(onlineEnergy(online));
+  ui.setPower(role, onlineRemainingPower(online, powerRole), online.ownPowerActive, online.phase === 'play' ? 'play' : 'call');
+  ui.el.cards.classList.toggle('locked', online.phase !== 'call' || !canPickOnlineCard(online));
+  const coachState = opponent.turned ? 'away' : 'watch';
+  ui.setPeek(coachState, G.hold, !!own.peekGraceUntil, false);
+  world.setPeek(G.hold && online.peek.valid && opponent.turned ? 1 : 0);
+}
+
+function renderOnlinePeek() {
+  const online = G.online;
+  if (!online || !G.hold || !online.peek.valid || !online.players[1 - online.seat].turned) {
+    ui.el.clip.classList.remove('on');
+    return;
+  }
+  const role = online.roles.offense === 1 - online.seat ? 'def' : 'off';
+  ui.drawClipboard([{ type: role, lane: online.peek.lane - 1, k: 1 }]);
+  ui.el.clip.classList.add('on');
+}
+
+function startOnlineCall(message) {
+  const online = G.online;
+  if (!online) return;
+  G.r = message.round - 1; G.rounds = Math.max(G.rounds, message.round - 1); G.phase = 'call'; G.pt = 0;
+  G.pick = -1; G.pw = false; G.hold = false; G.timingStage = null; G.offenseStage = null;
+  G.onlinePassOpen = false; G.onlineReported = false;
+  if (message.callMs) online.callMs = message.callMs;
+  const role = message.roles.offense === online.seat ? 'off' : 'def';
+  ui.setCall(role, 'call', false, message.round);
+  world.formation(role === 'off' ? 'us' : 'them', 0.65);
+  ui.setOffenseMode(null); ui.setShotTiming(0, false);
+  syncOnlineHud();
+  if (online.phase === 'call') ui.pop(`ROUND ${message.round}`, role === 'off' ? 'YOU ATTACK' : 'YOU DEFEND', US);
+}
+
+function reportOnlineTiming(result) {
+  if (G.onlineReported) return;
+  G.onlineReported = true;
+  onlineClient?.reportTiming(result);
+}
+
+function finishOnlinePlayEvent(event, how) {
+  if (event === 'pass') {
+    const play = world.offensePlay;
+    G.onlinePassOpen = !!(play && passIsOpen(how, play.openLane, world.playT, play.window));
+    if (!G.onlinePassOpen) reportOnlineTiming({ passOpen: false, shotProgress: 0.5, shotTimedOut: true });
+  } else if (event === 'catch') {
+    G.offenseStage = 'shoot'; G.timingStage = 'shoot'; G.shotStart = G.pt; G.shotLane = how;
+    ui.setOffenseMode('shoot'); ui.setShotTiming(0, true);
+  } else if (event === 'block-window') {
+    G.timingStage = 'block'; G.shotStart = G.pt;
+    ui.setOffenseMode('block'); ui.setShotTiming(0, true, true);
+  }
+}
+
+function startOnlinePlay(message) {
+  const online = G.online;
+  if (!online) return;
+  G.r = message.round - 1; G.rounds = Math.max(G.rounds, message.round); G.phase = 'play'; G.pt = 0;
+  G.timingStage = null; G.offenseStage = null; G.shotStart = -1; G.onlineReported = false; G.onlinePassOpen = false;
+  const offenseSeat = message.roles.offense;
+  const offenseLane = online.players[offenseSeat].lane - 1;
+  const defenseLane = online.players[1 - offenseSeat].lane - 1;
+  const ownOffense = offenseSeat === online.seat;
+  const offensePower = !!message.powers.offense, defensePower = !!message.powers.defense;
+  ui.setCall(ownOffense ? 'off' : 'def', 'play', ownOffense ? offensePower : defensePower, message.round);
+  ui.setShotTiming(0, false);
+  if (ownOffense) {
+    G.offenseStage = 'pass';
+    ui.setOffenseMode('pass');
+    world.runOffense(offenseLane, defenseLane, finishOnlinePlayEvent, offensePower);
+  } else {
+    const correct = offenseLane === defenseLane;
+    if (!correct || defensePower) reportOnlineTiming({ defenseTiming: 'normal' });
+    world.runPlay('them', offenseLane, !correct, finishOnlinePlayEvent, offensePower || (defensePower && !correct), undefined, correct && !defensePower, true);
+    ui.setOffenseMode(correct && !defensePower ? 'block' : null);
+  }
+  syncOnlineHud();
+}
+
+function restoreOnlineSnapshot() {
+  const online = G.online;
+  if (!online) return;
+  const opponent = online.players[1 - online.seat];
+  renderOnlineScore();
+  if (online.phase === 'waiting') {
+    G.phase = 'waiting';
+    ui.setConnectionNotice('Waiting for opponent…');
+  } else if (online.phase === 'countdown') {
+    G.phase = 'countdown';
+    ui.setConnectionNotice('TIP-OFF IN 3…');
+  } else if (online.phase === 'call') {
+    startOnlineCall({ round: online.round, roles: online.roles, deadline: online.deadline, callMs: online.callMs || (online.round === 1 ? CFG.call0 * 1000 : CFG.call * 1000) });
+  } else if (online.phase === 'play') {
+    const picks = online.players.map((player) => player.lane);
+    startOnlinePlay({ round: online.round, roles: online.roles, picks, powers: online.powers, deadline: online.deadline });
+    G.onlineReported = !!(online.snapshotReportsReceived?.[online.seat]);
+  } else if (online.phase === 'ended') endOnlineMatch(online.result || {});
+  if (opponent.ai) ui.setConnectionNotice(`AI is coaching for ${opponent.displayName}`);
+  else if (!opponent.connected) ui.setConnectionNotice('Opponent disconnected — AI takes over in 10s');
+  else if (online.phase === 'call' || online.phase === 'play') ui.setConnectionNotice('');
+  syncOnlineHud();
+}
+
+function endOnlineMatch(result) {
+  const online = G.online;
+  if (!online) return;
+  const own = online.seat, other = 1 - own;
+  const winner = result.winner == null ? null : result.winner;
+  ui.el.hud.hidden = true; ui.el.attract.hidden = true; ui.el.over.hidden = false;
+  ui.el.entry.hidden = true; ui.el.lbFull.hidden = true; ui.el.again.hidden = true;
+  ui.el.onlineRematch.hidden = false; ui.el.onlineBackTitle.hidden = false;
+  ui.setOnlineControls(false); ui.setConnectionNotice('');
+  ui.el.ovT.textContent = winner == null ? 'TIE GAME' : winner === own ? 'YOU WIN!' : `${online.players[other].displayName} WINS`;
+  ui.el.ovS.innerHTML = `<span class="u">${online.scores[own]}</span> – <span class="t">${online.scores[other]}</span>`;
+  ui.setStats('ONLINE FINAL', [
+    ['TECHNICAL FOULS', `${online.techFouls[own]} – ${online.techFouls[other]}`, 'YOU – OPPONENT'],
+    ['READ RATE', `${onlineReadRate(online)}%`, `${online.correctReads} / ${online.readAttempts} accurate peeks`],
+    ['ROUNDS', result.rounds ?? online.round, 'server result'],
+  ]);
+  ui.setOnlinePlayers(online.players[own].displayName, online.players[other].displayName);
+  G.mode = 'over'; G.endT = 0;
+  setMusicTrack(null); ambience(false);
+}
+
+function backToOnlineTitle() {
+  closeOnlineClient();
+  G.online = null;
+  ui.setConnectionNotice('');
+  ui.setOnlineControls(false);
+  toAttract();
+}
+
+function beginOnlineRematch() {
+  G.online = null;
+  ui.el.over.hidden = true;
+  G.mode = 'attract';
+  openOnlinePanel();
+  startQuickMatch();
+}
+
+function lockOnlineCard() {
+  if (canPickOnlineCard(G.online)) onlineClient?.lock();
+}
+
+function setOnlineHuddle(held) {
+  const online = G.online;
+  if (!online) return;
+  const own = online.players[online.seat];
+  if (held) {
+    if (online.phase !== 'call' || own.locked || online.fakeTurnIntent || own.turned) return;
+    setOnlineIntent(online, 'huddle', true);
+    ui.setOnlineHuddle(true);
+    onlineClient?.huddle(true);
+  } else if (online.huddleIntent || own.huddle) {
+    setOnlineIntent(online, 'huddle', false);
+    ui.setOnlineHuddle(false);
+    onlineClient?.huddle(false);
+  }
+}
+
+function fakeOnlineTurn() {
+  const online = G.online, own = G.online?.players[G.online.seat];
+  if (!online || online.phase !== 'call' || own.locked || own.turned || own.fakeTurns <= 0 || online.huddleIntent) return;
+  setOnlineIntent(online, 'fake', true);
+  onlineClient?.fakeTurn();
+}
+
 // ---------- 一局的狀態 ----------
 function newGame(demo) {
   if (KEYART) return;
+  G.online = null;
+  ui.setOnlineControls(false); ui.setConnectionNotice('');
+  ui.el.onlineRematch.hidden = true; ui.el.onlineBackTitle.hidden = true;
+  ui.el.entry.hidden = false; ui.el.lbFull.hidden = false; ui.el.again.hidden = true;
   pauseController.resume();
   if (world.keyartActive) { world.setKeyart(false); coach.setKeyart(false); me.actor.root.visible = true; }
   Object.assign(G, { mode: 'play', demo: !!demo, paused: false, t: 0, us: 0, them: 0, r: 0, phase: 'call', pt: 0, plays: [], intel: [], pick: -1, techs: 0, peeks: 0, good: 0, rounds: 0, reads: 0, perfects: 0,
@@ -274,6 +602,14 @@ const upcoming = () => (G.phase === 'call' ? G.r : G.r + 1);
 
 function pick(lane) {
   if (G.mode !== 'play' || pauseController.paused) return;
+  if (G.online) {
+    if (G.phase === 'call' && canPickOnlineCard(G.online)) {
+      G.pick = lane; sfx.pick(); onlineClient?.pick(lane + 1);
+    } else if (G.phase === 'play' && G.timingStage === 'block') block();
+    else if (G.phase === 'play' && G.online.roles.offense === G.online.seat && G.offenseStage === 'pass') world.passOffense(lane);
+    else if (G.phase === 'play' && G.online.roles.offense === G.online.seat && G.offenseStage === 'shoot') shoot();
+    return;
+  }
   if (G.phase === 'call') {
     if (G.pick === lane) return;
     G.pick = lane; sfx.pick();
@@ -290,6 +626,12 @@ function pick(lane) {
  */
 function togglePower() {
   if (G.mode !== 'play' || pauseController.paused || G.phase !== 'call') return;
+  if (G.online) {
+    if (!canPickOnlineCard(G.online)) return;
+    if (onlineEnergy(G.online) < 100 || onlineRemainingPower(G.online, G.online.roles.offense === G.online.seat ? 'offense' : 'defense') <= 0) { ui.bumpPower(); return; }
+    onlineClient?.usePower();
+    return;
+  }
   const t = play(G.r).type;
   if (!G.pw && G.power[t] <= 0) { ui.bumpPower(); return; }
   G.pw = !G.pw; sfx.power(G.pw); ui.setCall(t, 'call', G.pw);
@@ -343,6 +685,15 @@ function resolve() {
 function shoot(timeout = false) {
   if (G.mode !== 'play' || pauseController.paused || G.phase !== 'play' || G.offenseStage !== 'shoot') return;
   const progress = (G.pt - G.shotStart) / SHOT_WINDOW, result = shotResult(progress, timeout), lane = G.shotLane;
+  if (G.online) {
+    G.shotResult = result; G.offenseStage = 'shot'; G.timingStage = null;
+    reportOnlineTiming({ passOpen: !!G.onlinePassOpen, shotProgress: progress, shotTimedOut: timeout });
+    ui.setOffenseMode('shot'); ui.setShotTiming(progress, false);
+    if (result === 'perfect') ui.pop('PERFECT!', 'timing report sent', US);
+    else if (result === 'bad') ui.pop('NO GOOD!', 'timing report sent', 'var(--bad)');
+    world.shootOffense(lane, result !== 'bad', finishOnlinePlayEvent, !!G.online.powers.offense);
+    return;
+  }
   G.shotResult = result; G.offenseStage = 'shot'; G.timingStage = null;
   ui.setOffenseMode('shot'); ui.setShotTiming(progress, false);
   if (result === 'perfect') { G.perfects++; ui.pop('PERFECT!', '+1 point', US); }
@@ -352,6 +703,13 @@ function shoot(timeout = false) {
 function block(timeout = false) {
   if (G.mode !== 'play' || pauseController.paused || G.phase !== 'play' || G.timingStage !== 'block') return;
   const progress = (G.pt - G.shotStart) / SHOT_WINDOW, result = shotResult(progress, timeout), outcome = defensePlayResult(true, false, result);
+  if (G.online) {
+    G.shotResult = result; G.timingStage = null;
+    reportOnlineTiming({ defenseTiming: result === 'perfect' ? 'STUFF' : result === 'bad' ? 'FOUL' : result });
+    ui.setOffenseMode('blocked'); ui.setShotTiming(progress, false, true);
+    world.resolveDefenseTiming(outcome.outcome);
+    return;
+  }
   G.shotResult = result; G.timingStage = null;
   ui.setOffenseMode('blocked'); ui.setShotTiming(progress, false, true);
   if (outcome.outcome === 'stuffed') G.perfects++;
@@ -389,10 +747,12 @@ function report() {
   ]);
 }
 function end() {
+  if (G.online) return endOnlineMatch(G.online.result || {});
   if (G.demo) return toAttract();
   pauseController.resume(); ui.setPauseAvailable(false);
   G.mode = 'over'; G.hold = false; idleT = 0; saved = null; sfx.buzzer(); ambience(false); setMusicTrack('result');
   ui.el.hud.hidden = true; ui.el.over.hidden = false; ui.el.entry.hidden = false; ui.el.again.hidden = true;
+  ui.el.onlineRematch.hidden = true; ui.el.onlineBackTitle.hidden = true;
   const m = G.us - G.them;
   ui.el.ovT.textContent = G.ejected ? 'EJECTED!' : m > 0 ? 'YOU WIN!' : m < 0 ? TH.them + ' WIN' : 'TIE GAME';
   ui.el.ovS.innerHTML = `<span class="u">${G.us}</span> – <span class="t">${G.them}</span>`;
@@ -402,13 +762,14 @@ function end() {
 }
 function drawName() { ui.el.name.forEach((b, i) => { b.textContent = G.name[i]; b.classList.toggle('cur', i === G.ni && !saved); }); }
 function saveName() {
-  if (saved) return;
+  if (saved || G.online) return;
   saved = { n: G.name.join(''), us: G.us, them: G.them, t: Date.now() };
   ui.renderBoard(ui.el.lbFull, ui.saveScore(saved), saved, 8);
   ui.el.entry.hidden = true; ui.el.again.hidden = false; idleT = 0; sfx.reveal();
 }
 function toAttract() {
   pauseController.resume(); ui.setPauseAvailable(false);
+  ui.setOnlineControls(false); ui.setConnectionNotice('');
   G.mode = 'attract'; G.demo = false; idleT = 0; setMuted(false); setMusicTrack('title'); ambience(false);
   world.setKeyart(true, KEYART); coach.setKeyart(true, KEYART); me.actor.root.visible = false;
   ui.el.over.hidden = true; ui.el.hud.hidden = true; ui.el.attract.hidden = false;
@@ -440,63 +801,88 @@ function bot(dt) {
 function tick(dt) { pauseController.run(dt, tickActive); }
 function tickActive(dt) {
   const prog = G.mode === 'play' ? Math.min(1, G.t / CFG.secs) : 0.2;
-  const ev = coach.update(dt, prog);
-  me.update(dt, G.mode === 'play' && G.hold && G.lockT <= 0);
+  const online = G.online, own = online?.players[online.seat], opponent = online?.players[1 - online.seat];
+  const ev = coach.update(dt, prog, online ? opponent : null);
+  me.update(dt, online ? false : G.mode === 'play' && G.hold && G.lockT <= 0, !!(online && (own.turned || online.huddleIntent || online.fakeTurnIntent)));
   if (G.mode === 'play') {
-    const rate = G.demo ? DEMO_RATE : 1;
-    G.t += dt * rate; G.pt += (G.phase === 'play' ? dt * world.ts : dt) * rate; if (G.lockT > 0) G.lockT -= dt;   // 慢動作時，這一波的時間也跟著放慢
-    if (G.demo) bot(dt);
-    const peeking = G.hold && G.lockT <= 0 && !G.ejected;
-    if (peeking) {
-      if (!G.peekCounted) { G.peekCounted = true; G.peeks++; }
-      if (!coach.away) { G.watchT += dt; if (G.watchT > CFG.grace) caught(); }
-      else {
-        G.watchT = 0; if (!coach.sus) G.tellAt = -1;   // 假動作過了：不算反應時間
-        const r = upcoming(), was = G.intel[r] || 0;
-        if (was < 1) { G.intel[r] = Math.min(1, was + dt / CFG.reveal); if (G.intel[r] >= 1) { G.reads++; sfx.reveal(); } }
-        else { const w2 = G.intel[r + 1] || 0; play(r + 1); G.intel[r + 1] = Math.min(1, w2 + dt / CFG.reveal); if (w2 < 1 && G.intel[r + 1] >= 1) { G.reads++; sfx.reveal(); } }
-        if (coach.sus && G.t - G.lastBeat > 0.3) { G.lastBeat = G.t; sfx.heart(); }
+    if (online) {
+      const serverNow = Date.now() + online.serverOffset;
+      if (Number.isFinite(online.startedAt)) G.t = Math.max(0, (serverNow - online.startedAt) / 1000);
+      if ((online.phase === 'call' || online.phase === 'play') && Number.isFinite(online.deadline)) {
+        const duration = online.phase === 'call' ? (online.callMs || (online.round === 1 ? CFG.call0 : CFG.call) * 1000) : CFG.play * 1000;
+        G.pt = Math.max(0, duration - Math.max(0, online.deadline - serverNow) / 1000);
       }
+      const peeking = G.hold && !!online.peek.valid && !!opponent.turned;
+      if (G.phase === 'play' && G.timingStage === 'shoot' && G.pt - G.shotStart >= SHOT_WINDOW) shoot(true);
+      else if (G.phase === 'play' && G.timingStage === 'block' && G.pt - G.shotStart >= SHOT_WINDOW) block(true);
+      peekK += ((peeking ? 1 : 0) - peekK) * Math.min(1, dt * 7);
+      syncOnlineHud();
     } else {
-      // 剛放手：如果是看到「起疑」才放的，記下反應時間（結算用）
-      if (G.peekCounted && G.tellAt >= 0 && G.t - G.tellAt < 0.9 && G.lockT <= 0) G.react.push(G.t - G.tellAt);
-      if (G.peekCounted) G.tellAt = -1;
-      G.watchT = 0; G.peekCounted = false;
-      // 沒看完就放手：還沒看清楚的部分會慢慢忘掉（看清楚的不會）
-      for (const r of [upcoming(), upcoming() + 1]) if (G.intel[r] > 0 && G.intel[r] < 1) G.intel[r] = Math.max(0, G.intel[r] - dt * 0.8);
+      const rate = G.demo ? DEMO_RATE : 1;
+      G.t += dt * rate; G.pt += (G.phase === 'play' ? dt * world.ts : dt) * rate; if (G.lockT > 0) G.lockT -= dt;   // 慢動作時，這一波的時間也跟著放慢
+      if (G.demo) bot(dt);
+      const peeking = G.hold && G.lockT <= 0 && !G.ejected;
+      if (peeking) {
+        if (!G.peekCounted) { G.peekCounted = true; G.peeks++; }
+        if (!coach.away) { G.watchT += dt; if (G.watchT > CFG.grace) caught(); }
+        else {
+          G.watchT = 0; if (!coach.sus) G.tellAt = -1;   // 假動作過了：不算反應時間
+          const r = upcoming(), was = G.intel[r] || 0;
+          if (was < 1) { G.intel[r] = Math.min(1, was + dt / CFG.reveal); if (G.intel[r] >= 1) { G.reads++; sfx.reveal(); } }
+          else { const w2 = G.intel[r + 1] || 0; play(r + 1); G.intel[r + 1] = Math.min(1, w2 + dt / CFG.reveal); if (w2 < 1 && G.intel[r + 1] >= 1) { G.reads++; sfx.reveal(); } }
+          if (coach.sus && G.t - G.lastBeat > 0.3) { G.lastBeat = G.t; sfx.heart(); }
+        }
+      } else {
+        // 剛放手：如果是看到「起疑」才放的，記下反應時間（結算用）
+        if (G.peekCounted && G.tellAt >= 0 && G.t - G.tellAt < 0.9 && G.lockT <= 0) G.react.push(G.t - G.tellAt);
+        if (G.peekCounted) G.tellAt = -1;
+        G.watchT = 0; G.peekCounted = false;
+        // 沒看完就放手：還沒看清楚的部分會慢慢忘掉（看清楚的不會）
+        for (const r of [upcoming(), upcoming() + 1]) if (G.intel[r] > 0 && G.intel[r] < 1) G.intel[r] = Math.max(0, G.intel[r] - dt * 0.8);
+      }
+      if (ev === 'tell') { sfx.alert(); G.tellAt = peeking ? G.t : -1; }
+      if (ev === 'turn') { sfx.chime(); if (G.hints < 2 && !G.hold && G.phase === 'call' && !G.demo) { G.hints++; ui.pop('PEEK NOW!', 'his back is turned — hold SPACE', 'var(--ok)'); } }
+      if (G.phase === 'play' && G.timingStage === 'shoot' && G.pt - G.shotStart >= SHOT_WINDOW) shoot(true);
+      else if (G.phase === 'play' && G.timingStage === 'block' && G.pt - G.shotStart >= SHOT_WINDOW) block(true);
+      if (G.ejected) { G.endT -= dt; if (G.endT <= 0) end(); }
+      else if (G.phase === 'call') { if (G.pt >= (G.r === 0 ? CFG.call0 : CFG.call)) resolve(); }
+      else if (G.pt >= CFG.play) nextRound();
+      peekK += ((peeking ? 1 : 0) - peekK) * Math.min(1, dt * 7);
     }
-    if (ev === 'tell') { sfx.alert(); G.tellAt = peeking ? G.t : -1; }
-    if (ev === 'turn') { sfx.chime(); if (G.hints < 2 && !G.hold && G.phase === 'call' && !G.demo) { G.hints++; ui.pop('PEEK NOW!', 'his back is turned — hold SPACE', 'var(--ok)'); } }
-    if (G.phase === 'play' && G.timingStage === 'shoot' && G.pt - G.shotStart >= SHOT_WINDOW) shoot(true);
-    else if (G.phase === 'play' && G.timingStage === 'block' && G.pt - G.shotStart >= SHOT_WINDOW) block(true);
-    if (G.ejected) { G.endT -= dt; if (G.endT <= 0) end(); }
-    else if (G.phase === 'call') { if (G.pt >= (G.r === 0 ? CFG.call0 : CFG.call)) resolve(); }
-    else if (G.pt >= CFG.play) nextRound();
-    peekK += ((peeking ? 1 : 0) - peekK) * Math.min(1, dt * 7);
   } else {
     peekK += (0 - peekK) * Math.min(1, dt * 7);
     if (!onlineMenuOpen) idleT += dt;
-    if (G.mode === 'over' && idleT > (saved ? 14 : 30)) { if (!saved) saveName(); toAttract(); }
+    if (!online && G.mode === 'over' && idleT > (saved ? 14 : 30)) { if (!saved) saveName(); toAttract(); }
     else if (G.mode === 'attract' && idleT > CFG.attract && !Q.has('nodemo') && !KEYART) newGame(true);
   }
   world.setPeek(peekK); world.update(dt * world.ts * (G.demo ? DEMO_RATE : 1), dt, coach.state);
 }
 function paint() {
   if (G.mode === 'play') {
-    ui.setClock(CFG.secs - G.t);
-    const p = play(G.r), callDur = G.r === 0 ? CFG.call0 : CFG.call;
-    ui.setBar(G.phase === 'call' ? 1 - G.pt / callDur : 0);
-    ui.setShotTiming((G.pt - G.shotStart) / SHOT_WINDOW, G.phase === 'play' && (G.timingStage === 'shoot' || G.timingStage === 'block'), G.timingStage === 'block');
-    // 偷看到的情報：完全看清楚才標出答案；「對手防守」看到一半時，可以先排除一路
-    const k = G.intel[G.r] || 0; let out = null;
-    if (G.phase === 'call' && p.type === 'off' && k >= 0.42 && k < 1) { out = [0, 0, 0]; out[[0, 1, 2].filter((i) => i !== p.lane)[0]] = 1; }
-    ui.setCards(G.pick, G.phase === 'call' && k >= 1 ? p.lane : -1, out);
-    ui.setPower(p.type, G.power[p.type], G.pw, G.phase);
-    ui.setScout(dist(p.type), (p.type === 'def' ? 'SCOUTING · where they attack' : 'SCOUTING · the lane they leave open') + (G.scout.real ? ' · real pro data, ' + G.scout.n + ' plays' : ' · sample data'));
-    ui.setPeek(coach.sus ? 'sus' : coach.away ? 'away' : 'watch', G.hold && G.lockT <= 0, G.lockT > 0, G.phase === 'call');
-    const show = peekK > 0.25; ui.el.clip.classList.toggle('on', show);
-    const pr = ui.el.pip.getBoundingClientRect(); world.pipRect = { x: pr.left, y: pr.top, w: pr.width, h: pr.height };
-    if (show) { const r = upcoming(); ui.drawClipboard([{ ...play(r), k: G.intel[r] || 0 }, { ...play(r + 1), k: G.intel[r + 1] || 0 }]); }
+    if (G.online) {
+      const online = G.online, serverNow = Date.now() + online.serverOffset;
+      ui.setClock(Number.isFinite(online.gameEndAt) ? (online.gameEndAt - serverNow) / 1000 : CFG.secs);
+      const duration = online.phase === 'call' ? (online.callMs || (online.round === 1 ? CFG.call0 : CFG.call) * 1000) : CFG.play * 1000;
+      ui.setBar((online.phase === 'call' || online.phase === 'play') && Number.isFinite(online.deadline) ? (online.deadline - serverNow) / duration : 0);
+      ui.setShotTiming((G.pt - G.shotStart) / SHOT_WINDOW, G.phase === 'play' && (G.timingStage === 'shoot' || G.timingStage === 'block'), G.timingStage === 'block');
+      syncOnlineHud(); renderOnlinePeek();
+      const pr = ui.el.pip.getBoundingClientRect(); world.pipRect = { x: pr.left, y: pr.top, w: pr.width, h: pr.height };
+    } else {
+      ui.setClock(CFG.secs - G.t);
+      const p = play(G.r), callDur = G.r === 0 ? CFG.call0 : CFG.call;
+      ui.setBar(G.phase === 'call' ? 1 - G.pt / callDur : 0);
+      ui.setShotTiming((G.pt - G.shotStart) / SHOT_WINDOW, G.phase === 'play' && (G.timingStage === 'shoot' || G.timingStage === 'block'), G.timingStage === 'block');
+      // 偷看到的情報：完全看清楚才標出答案；「對手防守」看到一半時，可以先排除一路
+      const k = G.intel[G.r] || 0; let out = null;
+      if (G.phase === 'call' && p.type === 'off' && k >= 0.42 && k < 1) { out = [0, 0, 0]; out[[0, 1, 2].filter((i) => i !== p.lane)[0]] = 1; }
+      ui.setCards(G.pick, G.phase === 'call' && k >= 1 ? p.lane : -1, out);
+      ui.setPower(p.type, G.power[p.type], G.pw, G.phase);
+      ui.setScout(dist(p.type), (p.type === 'def' ? 'SCOUTING · where they attack' : 'SCOUTING · the lane they leave open') + (G.scout.real ? ' · real pro data, ' + G.scout.n + ' plays' : ' · sample data'));
+      ui.setPeek(coach.sus ? 'sus' : coach.away ? 'away' : 'watch', G.hold && G.lockT <= 0, G.lockT > 0, G.phase === 'call');
+      const show = peekK > 0.25; ui.el.clip.classList.toggle('on', show);
+      const pr = ui.el.pip.getBoundingClientRect(); world.pipRect = { x: pr.left, y: pr.top, w: pr.width, h: pr.height };
+      if (show) { const r = upcoming(); ui.drawClipboard([{ ...play(r), k: G.intel[r] || 0 }, { ...play(r + 1), k: G.intel[r + 1] || 0 }]); }
+    }
   } else world.pipRect = null;
   world.render();
 }
@@ -510,6 +896,7 @@ function frame(now) {
 /** 在開始畫面、示範中、或結算存好名字之後：任何按鍵或點擊都開始新的一局 */
 function anyKeyStart() {
   unlock();
+  if (G.online) return false;
   if (KEYART) return false;
   if (G.mode === 'load') { startGate.request(); ui.setStartWarming(true); return true; }
   if (G.mode === 'attract' || (G.mode === 'play' && G.demo) || (G.mode === 'over' && saved)) { newGame(false); return true; }
@@ -517,8 +904,20 @@ function anyKeyStart() {
 }
 function toggleMusic() { pauseController.touch(); setMusicMuted(!musicMuted); ui.setMusicMuted(musicMuted); }
 function toggleSound() { pauseController.touch(); setSoundMuted(!soundMuted); ui.setSoundMuted(soundMuted); }
-function togglePause() { return pauseController.toggle(G.mode === 'play' && !G.demo); }
-function setHold(on) { if (G.mode === 'play' && !G.demo && (!pauseController.paused || !on)) G.hold = on; }
+function togglePause() { return pauseController.toggle(G.mode === 'play' && !G.demo && !G.online); }
+function setHold(on) {
+  if (G.online) {
+    if (G.mode !== 'play' || pauseController.paused) return;
+    if (on && G.online.phase !== 'call') return;
+    if (G.hold === on) return;
+    G.hold = on;
+    onlineClient?.peek(on);
+    if (!on) { G.online.peek.valid = false; G.online.peek.lane = null; }
+    syncOnlineHud();
+    return;
+  }
+  if (G.mode === 'play' && !G.demo && (!pauseController.paused || !on)) G.hold = on;
+}
 function courtPress(e) {
   unlock(); idleT = 0;
   if (pauseController.paused) return;
@@ -534,7 +933,9 @@ addEventListener('keydown', (e) => {
   unlock(); idleT = 0;
   if (onlineMenuOpen) { handleOnlineKeydown(e); return; }
   if (e.code === 'KeyO' && ONLINE_URL && !KEYART && !Q.has('board') && (G.mode === 'load' || G.mode === 'attract')) { e.preventDefault(); openOnlinePanel(); return; }
+  if (e.code === 'KeyF' && G.online && G.mode === 'play') { e.preventDefault(); fakeOnlineTurn(); return; }
   if (e.code === 'KeyF' && G.mode !== 'over') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); return; }
+  if (G.mode === 'over' && G.online) return;
   if (G.mode === 'over' && !saved) {
     if (/^[a-zA-Z0-9]$/.test(e.key)) { G.name[G.ni] = e.key.toUpperCase(); G.ni = Math.min(2, G.ni + 1); sfx.tick(); }
     else if (e.key === 'Backspace') { G.ni = Math.max(0, G.ni - 1); G.name[G.ni] = 'A'; }
@@ -549,17 +950,27 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyN') { toggleSound(); return; }
   if (pauseController.paused) { blockSpaceWhilePaused(e, true); return; }
   if (G.mode === 'play' && G.demo) { e.preventDefault(); anyKeyStart(); return; }
-  if (e.code === 'Space' || e.key === 'Enter') { e.preventDefault(); if (!anyKeyStart() && e.code === 'Space') setHold(true); return; }
+  if (e.code === 'KeyH' && G.online) { e.preventDefault(); setOnlineHuddle(true); return; }
+  if (e.code === 'Space' || e.key === 'Enter') {
+    e.preventDefault();
+    if (e.code === 'Space') { if (!anyKeyStart()) setHold(true); }
+    else if (G.online) lockOnlineCard();
+    else anyKeyStart();
+    return;
+  }
   if (e.code === 'Digit4' || e.code === 'Numpad4') { e.preventDefault(); togglePower(); return; }
   const lane = { Digit1: 0, Digit2: 1, Digit3: 2, Numpad1: 0, Numpad2: 1, Numpad3: 2 }[e.code];
   if (lane != null) { e.preventDefault(); pick(lane); }
 });
-addEventListener('keyup', (e) => { if (e.code === 'Space') setHold(false); });
-addEventListener('blur', () => setHold(false));
+addEventListener('keyup', (e) => { if (e.code === 'Space') setHold(false); if (e.code === 'KeyH') setOnlineHuddle(false); });
+addEventListener('blur', () => { setHold(false); setOnlineHuddle(false); });
 ui.el.card.forEach((c) => c.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); if (G.demo) anyKeyStart(); else pick(+c.dataset.lane); }));
 ui.el.pw.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); if (G.demo) anyKeyStart(); else togglePower(); });
 ui.el.peek.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); idleT = 0; if (G.mode === 'play' && G.demo) { anyKeyStart(); return; } setHold(true); try { ui.el.peek.setPointerCapture(e.pointerId); } catch (_) { /* 沒差 */ } });
 for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) ui.el.peek.addEventListener(n, () => setHold(false));
+ui.el.huddle.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); setOnlineHuddle(true); try { ui.el.huddle.setPointerCapture(e.pointerId); } catch (_) { /* 沒差 */ } });
+for (const n of ['pointerup', 'pointercancel', 'lostpointercapture', 'pointerleave']) ui.el.huddle.addEventListener(n, () => setOnlineHuddle(false));
+ui.el.fake.addEventListener('click', () => { unlock(); fakeOnlineTurn(); });
 document.getElementById('gl').addEventListener('pointerdown', (e) => { e.preventDefault(); courtPress(e); });
 ui.el.start.addEventListener('click', anyKeyStart);
 ui.el.onlineEntry.addEventListener('click', openOnlinePanel);
@@ -582,6 +993,8 @@ ui.el.refreshProRooms.addEventListener('click', () => ensureOnlineClient()?.list
 ui.el.hostProRoom.addEventListener('click', hostOnlineProRoom);
 ui.el.onlineBack.addEventListener('click', closeOnlinePanel);
 ui.el.again.addEventListener('click', anyKeyStart);
+ui.el.onlineRematch.addEventListener('click', beginOnlineRematch);
+ui.el.onlineBackTitle.addEventListener('click', backToOnlineTitle);
 ui.el.music.addEventListener('click', () => { unlock(); toggleMusic(); });
 ui.el.sound.addEventListener('click', () => { unlock(); toggleSound(); });
 ui.el.pause.addEventListener('click', togglePause);
@@ -591,7 +1004,7 @@ ui.el.pauseSound.addEventListener('click', toggleSound);
 ui.el.pauseQuit.addEventListener('click', toAttract);
 ui.el.name.forEach((b, i) => b.addEventListener('click', () => { if (saved) return; G.ni = i; const c = G.name[i].charCodeAt(0) - 65; G.name[i] = String.fromCharCode(65 + ((c < 0 || c > 25 ? 0 : c) + 1) % 26); drawName(); }));
 document.addEventListener('visibilitychange', () => {
-  handleVisibilityChange(pauseController, document.visibilityState === 'hidden', G.mode === 'play' && !G.demo);
+  handleVisibilityChange(pauseController, document.visibilityState === 'hidden', G.mode === 'play' && !G.demo && !G.online);
 });
 addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -616,7 +1029,7 @@ async function boot() {
   ui.el.progress.hidden = false; ui.setLoadingProgress(done, total, 'Loading models…');
   const prog = (p) => p.then((x) => { ui.setLoadingProgress(++done, total, 'Loading models…'); return x; });
   // 對手情報檔是選用的（不進 repo），找不到就算了
-  if (!PLAIN) await new Promise((ok) => { const s = document.createElement('script'); s.src = 'scouting.local.js'; s.onload = s.onerror = ok; document.head.append(s); });
+  if (!PLAIN && !ONLINE_URL) await new Promise((ok) => { const s = document.createElement('script'); s.src = 'scouting.local.js'; s.onload = s.onerror = ok; document.head.append(s); });
   if (location.protocol === 'file:' || Q.has('embedded')) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'assets/embedded.js'; s.onload = ok; s.onerror = () => no(new Error('assets/embedded.js is missing')); document.head.append(s); });
   const L = (m) => prog(loadProto(m));
   const [usP, themP, cp, mp] = await Promise.all([Promise.all(CFG.usModels.map(L)), Promise.all(CFG.themModels.map(L)), L(CFG.coach), L(CFG.me)]);
@@ -629,7 +1042,12 @@ async function boot() {
   ui.setLoadingProgress(++done, total, 'Warming up…');
   await new Promise((ok) => requestAnimationFrame(ok));
   ui.el.loading.hidden = true; ui.el.progress.hidden = true; G.mode = 'attract';
-  world.setKeyart(true, KEYART); coach.setKeyart(true, KEYART); me.actor.root.visible = false;
+  if (G.online) {
+    world.setKeyart(false); coach.setKeyart(false); me.actor.root.visible = true; newOnlineGame();
+    for (const message of pendingOnlineMessages.splice(0)) handleOnlineMessage(message);
+  } else {
+    world.setKeyart(true, KEYART); coach.setKeyart(true, KEYART); me.actor.root.visible = false;
+  }
   window.__fcp = { G, CFG, world, coach, me, startGate, pauseController, newGame, pick, shoot, togglePower, setHold, togglePause, tick, paint, step(dt, n) { for (let i = 0; i < (n || 1); i++) tick(dt); paint(); } };
   startGate.markReady();
   if (Q.has('auto') && !KEYART && G.mode === 'attract') { unlock(); newGame(false); }

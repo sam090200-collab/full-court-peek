@@ -11,11 +11,16 @@ export const el = {
   timing: $('timing'), timingNeedle: $('timingNeedle'), timingLabels: [...document.querySelectorAll('#timing span')],
   attract: $('attract'), start: $('start'), loading: $('loading'), progress: $('loadProgress'), lbMini: $('lbMini'),
   onlineEntry: $('onlineEntry'), onlineOverlay: $('onlineOverlay'), onlineStatus: $('onlineStatus'), onlineMatchNote: $('onlineMatchNote'), onlineNicknamePane: $('onlineNicknamePane'), onlineName: [...document.querySelectorAll('.online-letter')], onlineNickContinue: $('onlineNickContinue'), onlineOptions: $('onlineOptions'), onlineChangeNickname: $('onlineChangeNickname'), onlineNicknameLabel: $('onlineNicknameLabel'), quickMatch: $('quickMatch'), cancelQueue: $('cancelQueue'), createRoom: $('createRoom'), shareRoomCode: $('shareRoomCode'), roomCodeValue: $('roomCodeValue'), copyRoomCode: $('copyRoomCode'), joinRoomCode: $('joinRoomCode'), joinRoom: $('joinRoom'), refreshProRooms: $('refreshProRooms'), proRooms: $('proRooms'), hostPlayerName: $('hostPlayerName'), hostAdminCode: $('hostAdminCode'), hostProRoom: $('hostProRoom'), onlineBack: $('onlineBack'),
-  over: $('over'), ovT: $('ovT'), ovS: $('ovS'), ovR: $('ovR'), ovK: $('ovK'), nmUs: $('nmUs'), nmThem: $('nmThem'), demoTag: $('demoTag'), entry: $('entry'), name: [...$('name').children], lbFull: $('lbFull'), again: $('again'),
+  onlineHow: $('onlineHow'), onlineButtons: $('onlineButtons'), huddle: $('huddle'), fake: $('fake'), energy: $('energy'), energyFill: $('energyFill'), connectionNotice: $('connectionNotice'),
+  over: $('over'), ovT: $('ovT'), ovS: $('ovS'), ovR: $('ovR'), ovK: $('ovK'), nmUs: $('nmUs'), nmThem: $('nmThem'), demoTag: $('demoTag'), entry: $('entry'), name: [...$('name').children], lbFull: $('lbFull'), again: $('again'), onlineRematch: $('onlineRematch'), onlineBackTitle: $('onlineBackTitle'),
 };
 
 export function setStartWarming(warming) { el.start.textContent = warming ? 'Warming up…' : 'PRESS SPACE TO START'; }
-export function setOnlineAvailable(available) { el.onlineEntry.hidden = !available; }
+export function setOnlineAvailable(available) {
+  el.onlineEntry.hidden = !available;
+  el.onlineHow.hidden = !available;
+  document.body.classList.toggle('online-available', available);
+}
 export function setOnlinePanelOpen(open) {
   el.onlineOverlay.hidden = !open;
   if (open) (el.onlineNicknamePane.hidden ? el.quickMatch : el.onlineName[0]).focus();
@@ -117,11 +122,11 @@ export function setClock(sec) {
 }
 export function setTechs(n) { el.techs.forEach((t, i) => t.classList.toggle('on', i < n)); }
 /** 每回合上方的提示。type：'off' 我方進攻、'def' 對手進攻 */
-export function setCall(type, phase, power) {
+export function setCall(type, phase, power, round = 0) {
   el.call.classList.toggle('def', type === 'def'); el.call.classList.toggle('three', !!power); el.cards.className = type + (phase === 'play' ? ' locked' : '');
   setOffenseMode(null);
   el.callT.textContent = (type === 'off' ? 'YOUR BALL' : 'DEFENSE') + (power ? (type === 'off' ? ' · 3-POINTER' : ' · DOUBLE TEAM') : '');
-  el.callS.textContent = type === 'off' ? 'Attack the lane they left OPEN' : 'Guard the lane they will ATTACK';
+  el.callS.textContent = (round ? `ROUND ${round} · ` : '') + (type === 'off' ? 'Attack the lane they left OPEN' : 'Guard the lane they will ATTACK') + (round ? ' · ENTER LOCK · H HUDDLE · F FAKE TURN' : '');
 }
 export function setOffenseMode(stage, openLane = -1) {
   const pass = stage === 'pass' || stage === 'travel', shoot = stage === 'shoot', block = stage === 'block' || stage === 'blocked';
@@ -147,6 +152,29 @@ export function setPeek(state, held, locked, showHint = true) {
   el.vig.className = held && state === 'sus' ? 'sus' : '';
   el.pip.className = state === 'away' ? 'safe' : state === 'sus' ? 'sus' : '';
   el.pipT.textContent = state === 'away' ? (showHint ? 'BACK TURNED — PEEK NOW!' : 'BACK TURNED') : state === 'sus' ? 'TURNING BACK!' : 'WATCHING YOU';
+}
+export function setOnlinePlayers(own, opponent) {
+  el.nmUs.textContent = own || 'YOU';
+  el.nmThem.textContent = opponent || 'OPPONENT';
+}
+export function setOnlineControls(visible) {
+  el.onlineButtons.hidden = !visible;
+  document.body.classList.toggle('online-game', visible);
+}
+export function setOnlineEnergy(value) {
+  el.energyFill.style.transform = `scaleX(${Math.max(0, Math.min(100, value)) / 100})`;
+}
+export function setOnlineFakeTurns(remaining) {
+  el.fake.lastElementChild.textContent = `F · ${remaining} LEFT`;
+  el.fake.disabled = remaining <= 0;
+}
+export function setOnlineHuddle(held) {
+  el.huddle.classList.toggle('held', held);
+  el.huddle.setAttribute('aria-pressed', String(held));
+}
+export function setConnectionNotice(message) {
+  el.connectionNotice.textContent = message || '';
+  el.connectionNotice.hidden = !message;
 }
 export function pop(text, sub, color) {
   el.pop.innerHTML = ''; el.pop.append(text); if (sub) { const s = document.createElement('small'); s.textContent = sub; el.pop.append(s); }

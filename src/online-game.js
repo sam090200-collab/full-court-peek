@@ -1,0 +1,312 @@
+const validLane = (lane) => Number.isInteger(lane) && lane >= 1 && lane <= 3;
+
+function makePlayer(nickname, displayName) {
+  return {
+    nickname: nickname || '',
+    displayName: displayName || nickname || 'opponent',
+    score: 0,
+    techFouls: 0,
+    connected: true,
+    ai: false,
+    disconnectAt: null,
+    lane: null,
+    locked: false,
+    huddle: false,
+    turned: false,
+    turnKind: null,
+    fakeTurns: 3,
+    energy: null,
+    energyUpdatedAt: null,
+    powerActive: false,
+    powerUses: null,
+    peekGraceUntil: null,
+  };
+}
+
+export function createOnlineGame({ seat, nickname, opponent, kind = 'match', playerName = '' }) {
+  if (seat !== 0 && seat !== 1) throw new TypeError('seat must be 0 or 1');
+  const nicknames = seat === 0 ? [nickname, opponent] : [opponent, nickname];
+  const names = [...nicknames];
+  if (kind === 'pro' && playerName) names[0] = playerName;
+  return {
+    active: true,
+    seat,
+    kind,
+    players: nicknames.map((name, index) => makePlayer(name, names[index])),
+    phase: 'waiting',
+    round: 0,
+    roles: { offense: 0, defense: 1 },
+    deadline: null,
+    callMs: null,
+    gameEndAt: null,
+    startedAt: null,
+    serverOffset: 0,
+    scores: [0, 0],
+    techFouls: [0, 0],
+    powers: { offense: false, defense: false },
+    powerLeft: { offense: 2, defense: 2 },
+    energyRate: 25,
+    ownPowerActive: false,
+    peek: { valid: false, lane: null },
+    peekReadLane: null,
+    peekReadRound: null,
+    readAttempts: 0,
+    correctReads: 0,
+    result: null,
+    disconnectedAt: null,
+    aiTakeover: null,
+    huddleIntent: false,
+    fakeTurnIntent: false,
+  };
+}
+
+function syncScores(state, scores) {
+  if (!Array.isArray(scores) || scores.length !== 2 || !scores.every(Number.isFinite)) return;
+  state.scores = [...scores];
+  state.players.forEach((player, seat) => { player.score = scores[seat]; });
+}
+
+function applySnapshot(state, snapshot, now) {
+  if (!snapshot || typeof snapshot !== 'object') return;
+  state.phase = snapshot.phase || state.phase;
+  state.round = snapshot.roundIndex ?? state.round;
+  state.roles = snapshot.roles || state.roles;
+  state.deadline = snapshot.deadline ?? null;
+  state.callMs = snapshot.callMs ?? state.callMs;
+  state.gameEndAt = snapshot.gameEndAt ?? state.gameEndAt;
+  state.startedAt = snapshot.startedAt ?? state.startedAt;
+  if (Number.isFinite(snapshot.at)) state.serverOffset = snapshot.at - now;
+  syncScores(state, snapshot.scores);
+  if (Array.isArray(snapshot.techFouls)) {
+    state.techFouls = [...snapshot.techFouls];
+    state.players.forEach((player, seat) => { player.techFouls = snapshot.techFouls[seat] || 0; });
+  }
+  snapshot.players?.forEach((source, seat) => {
+    const player = state.players[seat];
+    if (!player || !source) return;
+    for (const key of ['nickname', 'connected', 'ai', 'disconnectAt', 'lane', 'locked', 'huddle', 'turned', 'turnKind', 'fakeTurnEndsAt', 'fakeTurns', 'energy', 'energyUpdatedAt', 'powerActive', 'powerUses', 'techFouls', 'peekGraceUntil']) {
+      if (source[key] !== undefined && source[key] !== null) player[key] = source[key];
+    }
+  });
+  const round = snapshot.round;
+  state.snapshotReportsReceived = round?.reportsReceived || null;
+  if (round) {
+    state.powers = round.powers || state.powers;
+    if (Array.isArray(round.picks)) round.picks.forEach((lane, seat) => {
+      if (validLane(lane)) state.players[seat].lane = lane;
+    });
+    round.locked?.forEach((locked, seat) => { state.players[seat].locked = !!locked; });
+  }
+  const ownUses = snapshot.players?.[state.seat]?.powerUses;
+  if (ownUses) {
+    state.powerLeft.offense = Math.max(0, 2 - (ownUses.offense || 0));
+    state.powerLeft.defense = Math.max(0, 2 - (ownUses.defense || 0));
+  }
+  state.ownPowerActive = !!snapshot.players?.[state.seat]?.powerActive;
+  state.huddleIntent = false;
+  state.fakeTurnIntent = false;
+  if (state.phase === 'ended') {
+    state.result = {
+      reason: snapshot.endReason,
+      winner: state.scores[0] === state.scores[1] ? null : state.scores[0] > state.scores[1] ? 0 : 1,
+      scores: [...state.scores],
+      techFouls: [...state.techFouls],
+      rounds: state.round,
+      endedAt: snapshot.endedAt,
+    };
+  }
+}
+
+export function applyOnlineMessage(state, message, now = Date.now()) {
+  if (!state?.active || !message || typeof message.type !== 'string') return state;
+  const own = state.players[state.seat];
+  const other = state.players[1 - state.seat];
+  switch (message.type) {
+    case 'player_joined':
+      state.players[message.seat].nickname = message.nickname || state.players[message.seat].nickname;
+      state.players[message.seat].connected = true;
+      break;
+    case 'waiting':
+      state.phase = 'waiting';
+      break;
+    case 'countdown':
+      state.phase = 'countdown';
+      state.deadline = message.endsAt;
+      if (Number.isFinite(message.startsAt)) state.serverOffset = message.startsAt - now;
+      if (Array.isArray(message.players)) message.players.forEach((nickname, seat) => { state.players[seat].nickname = nickname; });
+      break;
+    case 'game_start':
+      state.phase = 'call';
+      state.startedAt = message.startedAt;
+      state.gameEndAt = message.endsAt;
+      state.serverOffset = message.startedAt - now;
+      state.deadline = message.endsAt;
+      break;
+    case 'round_call':
+      state.phase = 'call';
+      state.round = message.round;
+      state.roles = message.roles;
+      state.deadline = message.deadline;
+      state.callMs = message.callMs ?? state.callMs;
+      if (Number.isFinite(message.callMs)) state.serverOffset = message.deadline - message.callMs - now;
+      state.players.forEach((player) => { player.lane = null; player.locked = false; player.powerActive = false; });
+      state.ownPowerActive = false;
+      state.powers = { offense: false, defense: false };
+      state.ownPowerActive = false;
+      state.peek = { valid: false, lane: null };
+      state.peekReadLane = null;
+      state.peekReadRound = null;
+      state.huddleIntent = false;
+      state.fakeTurnIntent = false;
+      break;
+    case 'card':
+      own.lane = validLane(message.lane) ? message.lane : null;
+      own.locked = !!message.locked;
+      break;
+    case 'card_locked':
+      if (message.seat === state.seat) own.locked = true;
+      break;
+    case 'round_play':
+      state.phase = 'play';
+      state.round = message.round;
+      state.roles = message.roles;
+      state.deadline = message.deadline;
+      if (Number.isFinite(message.deadline)) state.serverOffset = message.deadline - 5300 - now;
+      state.powers = message.powers || state.powers;
+      const ownRole = state.roles.offense === state.seat ? 'offense' : 'defense';
+      state.ownPowerActive = !!state.powers[ownRole];
+      if (message.powers && !state.powerAccountedForRound?.[message.round]) {
+        const role = state.roles.offense === state.seat ? 'offense' : 'defense';
+        if (message.powers[role]) state.powerLeft[role] = Math.max(0, state.powerLeft[role] - 1);
+        (state.powerAccountedForRound ||= {})[message.round] = true;
+      }
+      if (Array.isArray(message.picks)) message.picks.forEach((lane, seat) => {
+        state.players[seat].lane = validLane(lane) ? lane : null;
+        state.players[seat].locked = true;
+      });
+      break;
+    case 'round_result':
+      state.phase = 'result';
+      state.round = message.round;
+      state.roles = message.roles || state.roles;
+      syncScores(state, message.scores);
+      if (state.peekReadRound === message.round && validLane(state.peekReadLane)) {
+        state.readAttempts++;
+        const readCorrect = state.roles.offense === state.seat ? message.correct === false : message.correct === true;
+        if (readCorrect) state.correctReads++;
+      }
+      state.lastResult = { ...message };
+      break;
+    case 'turn': {
+      const player = state.players[message.seat];
+      if (!player) break;
+      player.turned = !!message.turned;
+      player.huddle = !!message.turned && message.kind === 'huddle';
+      player.turnKind = message.turned ? message.kind : null;
+      if (message.seat === state.seat && message.kind === 'huddle' && message.turned && player.energy == null) player.energy = 0;
+      if (message.seat === state.seat) player.energyUpdatedAt = Number.isFinite(message.at) ? message.at : now + state.serverOffset;
+      if (message.remaining !== undefined && message.seat === state.seat) player.fakeTurns = message.remaining;
+      if (message.seat === state.seat) {
+        state.huddleIntent = false;
+        state.fakeTurnIntent = false;
+      }
+      if (message.seat !== state.seat && !message.turned) state.peek = { valid: false, lane: null };
+      if (!message.turned && message.seat === state.seat) own.peekGraceUntil = null;
+      break;
+    }
+    case 'energy':
+      own.energy = Number.isFinite(message.value) ? message.value : own.energy;
+      if (Number.isFinite(message.ratePerSecond)) state.energyRate = message.ratePerSecond;
+      own.energyUpdatedAt = Number.isFinite(message.at) ? message.at : now + state.serverOffset;
+      break;
+    case 'power':
+      state.ownPowerActive = !!message.active;
+      own.powerActive = !!message.active;
+      break;
+    case 'peek_result':
+      if (Number.isFinite(message.at)) state.serverOffset = message.at - now;
+      state.peek = { valid: message.valid === true && validLane(message.lane), lane: message.valid === true && validLane(message.lane) ? message.lane : null };
+      if (state.peek.valid) {
+        state.peekReadLane = state.peek.lane;
+        state.peekReadRound = state.round;
+      }
+      break;
+    case 'peek_ended':
+      state.peek = { valid: false, lane: null };
+      break;
+    case 'peek_grace':
+      own.peekGraceUntil = message.endsAt;
+      break;
+    case 'technical_foul':
+      if (Array.isArray(message.scores)) syncScores(state, message.scores);
+      if (Number.isInteger(message.offender)) state.techFouls[message.offender] = message.techFouls;
+      state.players.forEach((player, seat) => { player.techFouls = state.techFouls[seat] || 0; });
+      state.lastTechnicalFoul = { ...message };
+      break;
+    case 'disconnected':
+      if (message.seat === state.seat) break;
+      other.connected = false;
+      other.disconnectAt = message.aiAt;
+      state.disconnectedAt = message.aiAt;
+      break;
+    case 'reconnected':
+      state.players[message.seat].connected = true;
+      state.players[message.seat].disconnectAt = null;
+      if (message.seat !== state.seat) state.disconnectedAt = null;
+      break;
+    case 'ai_takeover':
+      state.players[message.seat].ai = true;
+      state.players[message.seat].connected = false;
+      state.players[message.seat].disconnectAt = null;
+      state.aiTakeover = message.seat;
+      break;
+    case 'snapshot':
+      applySnapshot(state, message, now);
+      state.disconnectedAt = other.connected ? null : other.disconnectAt;
+      if (other.ai) state.aiTakeover = state.seat === 0 ? 1 : 0;
+      break;
+    case 'game_end':
+      state.phase = 'ended';
+      state.deadline = null;
+      if (Array.isArray(message.scores)) syncScores(state, message.scores);
+      if (Array.isArray(message.techFouls)) {
+        state.techFouls = [...message.techFouls];
+        state.players.forEach((player, seat) => { player.techFouls = message.techFouls[seat] || 0; });
+      }
+      state.result = { ...message };
+      break;
+    default:
+      break;
+  }
+  return state;
+}
+
+export function setOnlineIntent(state, type, active) {
+  if (!state) return;
+  if (type === 'huddle') state.huddleIntent = !!active;
+  if (type === 'fake') state.fakeTurnIntent = !!active;
+}
+
+export function canPickOnlineCard(state) {
+  const player = state?.players?.[state.seat];
+  return !!state?.active && state.phase === 'call' && !!player && !player.locked
+    && !player.turned && !state.huddleIntent && !state.fakeTurnIntent;
+}
+
+export function onlineEnergy(state, now = Date.now()) {
+  const player = state?.players?.[state.seat];
+  if (!player || !Number.isFinite(player.energy)) return 0;
+  const serverNow = now + (state.serverOffset || 0);
+  const elapsed = player.huddle && Number.isFinite(player.energyUpdatedAt) ? Math.max(0, serverNow - player.energyUpdatedAt) / 1000 : 0;
+  return Math.min(100, player.energy + elapsed * state.energyRate);
+}
+
+export function onlineRemainingPower(state, role) {
+  if (state?.powerLeft && Number.isFinite(state.powerLeft[role])) return state.powerLeft[role];
+  const uses = state?.players?.[state.seat]?.powerUses;
+  return uses && Number.isFinite(uses[role]) ? Math.max(0, 2 - uses[role]) : 2;
+}
+
+export function onlineReadRate(state) {
+  return state?.readAttempts ? Math.round((state.correctReads / state.readAttempts) * 100) : 0;
+}

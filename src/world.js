@@ -985,14 +985,14 @@ export class World {
    * on(type, how)：'pass'、'score'、'stop' 發生時通知外面；timedDefense 會在對手起跳時等待結果
    * 每次會隨機挑一種打法：切入上籃、急停跳投、空切接高吊球、三分球；守住的方式也有三種。
    */
-  runPlay(off, lane, scored, on, three, forcedHow, timedDefense = false) {
+  runPlay(off, lane, scored, on, three, forcedHow, timedDefense = false, timedThree = false) {
     const O = off === 'us' ? this.us : this.them, D = off === 'us' ? this.them : this.us, ball = this.ball;
     const A = O[lane], H = O[1], G = D[lane], ax = LANE_X[lane], v = this._v, side = ax > 0 ? 1 : ax < 0 ? -1 : (Math.random() < 0.5 ? 1 : -1), R = Math.random();
     this.events.length = 0; this.playT = 0; this.playing = true; this.defenseTiming = null; this.camMode = 'follow';
     for (const p of this.actors) p.clearPassPose();
     const wing = lane !== 1;
     const kind = three ? 'three' : !wing ? (R < 0.5 ? 'drive' : 'pullup') : R < 0.38 ? 'drive' : R < 0.68 ? 'pullup' : 'cut';
-    const timed = timedDefense && off === 'them' && !scored && !three;
+    const timed = timedDefense && off === 'them' && !scored && (!three || timedThree);
     const how = scored || timed ? '' : forcedHow || (kind === 'drive' ? (wing && Math.random() < 0.4 ? 'steal' : 'block') : kind === 'cut' ? (Math.random() < 0.6 ? 'steal' : 'block') : Math.random() < 0.5 ? 'block' : 'miss');
     const rim = new THREE.Vector3(HOOP.x, HOOP.y + 0.3, HOOP.z);
     const cheer = (p) => { p.look = null; p.armsT = 0; p.clearPassPose(); p.play('cheer', { once: true }); }, sad = (p) => { p.look = null; p.armsT = 0; p.clearPassPose(); p.play('defeated', { once: true, ts: 1.6 }); };

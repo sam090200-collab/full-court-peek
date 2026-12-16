@@ -39,6 +39,8 @@ The creator's `nickname` is independently validated as one to three ASCII letter
 
 Join a challenge queue with `{ "type": "challenge_join", "code": "ABCD", "nickname": "ACE" }`. The next available challenger receives `challenge_matched` (seat `1`, `code`, `ticket`, opponent name, and match ID); if a match is active, the challenger receives `challenge_queued` with their initial position. Whenever the queue changes, each waiting challenger also receives `challenge_queue_position` with the current `code` and one-based `position`, including after another challenger leaves or the next match is assigned. Send `{ "type": "challenge_leave" }` to leave waiting queues. At match end, the leaderboard is updated and the next challenger is automatically assigned; an empty queue leaves the challenge open for the next arrival. Rankings sort by wins, points scored, then name.
 
+If the challenge owner's lobby connection closes, the room remains in the public list for 60 seconds. If the owner has not returned by then, the server removes the challenge and its tickets, and sends each queued challenger `{ "type": "challenge_closed", "code": "ABCD" }`; subsequent `challenge_list` responses omit the room.
+
 Lobby errors use `{ "type": "error", "code": "..." }`. Common codes include `invalid_nickname`, `invalid_challenge`, `room_not_found`, `already_queued`, and `unknown_action`.
 
 ## Room join and lifecycle
@@ -83,5 +85,7 @@ Accepted defense values are `perfect`, `normal`, `bad`, `STUFF` (perfect block),
 ## Disconnect and errors
 
 On socket close, the seat is marked disconnected. If it has not reconnected within 10 seconds, `ai_takeover` announces the seat and the room AI supplies its missing call/report actions. A valid pre-takeover reconnect uses the same private ticket and sends the normal `join` frame again. The server follows the `reconnected` event with a seat-private `snapshot` containing the current phase, timing, roles, scores, player state, and round state. During `call`, the snapshot includes only the recipient's selected lane; opponent lanes remain `null` until the normal `round_play` reveal. Private energy, power-use, and peek-grace fields are populated only for the recipient and `null` for the opponent.
+
+For challenge rooms, a disconnected owner's public listing grace period is 60 seconds (independent of the room's 10-second AI takeover). The lobby's durable alarm removes an expired listing and notifies queued challengers with `challenge_closed`.
 
 Room errors use `{ "type": "error", "code": "..." }`. Relevant codes include `invalid_ticket`, `seat_in_use`, `game_ended`, `invalid_lane`, `huddle_locked`, `energy_not_full`, `power_limit`, `invalid_pass_report`, `invalid_shot_progress`, `invalid_defense_timing`, and `report_already_received`. A late report after `game_end` may receive `game_ended`; clients can safely ignore it as an expected end-of-match response.

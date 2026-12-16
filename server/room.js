@@ -114,6 +114,9 @@ function turnedBack(room, seat, at, events) {
   player.turnKind = null;
   player.fakeTurnEndsAt = null;
   player.energyUpdatedAt = at;
+  if (!events.some((event) => event.type === 'energy' && event.to === seat && event.data.value === player.energy)) {
+    emit(events, 'energy', { value: player.energy, full: player.energy >= ROOM_RULES.energyMax }, seat);
+  }
   const peekerSeat = 1 - seat;
   const peeker = room.players[peekerSeat];
   if (peeker?.peeking) {
@@ -528,7 +531,6 @@ export function roomAction(room, seat, action, now, { random = Math.random } = {
       if (!player.huddle || player.turnKind !== 'huddle') return fail('not_huddling'), events;
       accrueEnergy(room, now, events);
       turnedBack(room, seat, now, events);
-      emit(events, 'energy', { value: player.energy, full: player.energy >= ROOM_RULES.energyMax }, seat);
       return events;
     case 'fake_turn':
       if (room.phase !== 'call') return fail('not_call_phase'), events;

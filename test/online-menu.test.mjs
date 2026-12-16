@@ -41,6 +41,9 @@ test('online entry stays disabled without DUEL_URL and the URL parameter can ena
   assert.equal(resolveDuelUrl('https://not-a-websocket.example', ''), '');
   assert.match(main, /const DUEL_URL = '';/);
   assert.match(html, /id="onlineEntry"[^>]*hidden/);
+  assert.match(main, /if \(!PLAIN && !ONLINE_URL\)[\s\S]*scouting\.local\.js/);
+  assert.match(main, /if \(G\.online\) return endOnlineMatch/);
+  assert.match(main, /if \(saved \|\| G\.online\) return/);
 });
 
 test('online menu switches between nickname and menu views and can close back to title', () => {

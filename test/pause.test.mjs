@@ -81,5 +81,5 @@ test('visibility becoming hidden auto-pauses only an eligible live match', () =>
   assert.equal(controller.paused, false);
   assert.equal(handleVisibilityChange(controller, true, true), true);
   assert.equal(controller.paused, true);
-  assert.match(main, /handleVisibilityChange\(pauseController, document\.visibilityState === 'hidden', G\.mode === 'play' && !G\.demo\)/);
+  assert.match(main, /handleVisibilityChange\(pauseController, document\.visibilityState === 'hidden', G\.mode === 'play' && !G\.demo && !G\.online\)/);
 });

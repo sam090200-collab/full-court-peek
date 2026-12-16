@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { DuelClient } from '../src/net.js';
+import { applyOnlineMessage, canPickOnlineCard, createOnlineGame, onlineEnergy, onlineReadRate } from '../src/online-game.js';
 import { advanceLobby, createLobby, disconnectLobby, lobbyAction, verifyTicket } from '../server/lobby.js';
 import { advanceRoom, createRoom, nextRoomDeadline, roomAction } from '../server/room.js';
 
@@ -193,7 +195,7 @@ class LocalDuelServer {
   closed(socket) {
     this.sockets.delete(socket);
     if (socket.meta.kind === 'lobby') {
-      this._dispatchLobby(disconnectLobby(this.lobby, socket.meta.connectionId));
+      this._dispatchLobby(disconnectLobby(this.lobby, socket.meta.connectionId, this.clock.now));
       return;
     }
     if (socket.meta.seat === 0 || socket.meta.seat === 1) {
@@ -364,6 +366,43 @@ test('challenge room codes, room listings, and queue positions follow the server
   thirdChallenger.close();
 });
 
+test('a disconnected challenge host removes the public room and notifies queued challengers after 60 seconds', async () => {
+  const server = new LocalDuelServer();
+  const host = clientFor(server);
+  const activeChallenger = clientFor(server);
+  const queuedChallenger = clientFor(server);
+  const roomCodes = capture(host, 'room_code');
+  const matched = capture(activeChallenger, 'matched');
+  const closed = capture(queuedChallenger, 'state');
+  const listings = capture(queuedChallenger, 'pro_rooms');
+
+  host.hostProRoom('Jordan', 'private-admin-code-9', 'JRD');
+  await until(() => roomCodes.length === 1 && host.room, 'challenge host room');
+  const code = roomCodes[0].code;
+  activeChallenger.joinProQueue(code, 'ACE');
+  await until(() => matched.length === 1 && activeChallenger.room, 'active challenger');
+  queuedChallenger.joinProQueue(code, 'BOB');
+  await until(() => server.lobby.challenges[code].queue.length === 1, 'queued challenger');
+  host.close();
+
+  assert.equal(server.lobby.challenges[code].ownerDisconnectedAt, 0);
+  await server.advanceLobby(59_999);
+  assert.ok(server.lobby.challenges[code]);
+  queuedChallenger.listProRooms();
+  await until(() => listings.length === 1, 'room remains public during grace');
+  assert.equal(listings[0].rooms.some((room) => room.code === code), true);
+
+  await server.advanceLobby(60_000);
+  await until(() => closed.some((message) => message.type === 'challenge_closed'), 'queued challenger notification');
+  assert.equal(server.lobby.challenges[code], undefined);
+  assert.equal(server.lobby.rooms[code], undefined);
+  queuedChallenger.listProRooms();
+  await until(() => listings.length === 2, 'room removed from public list');
+  assert.equal(listings[1].rooms.some((room) => room.code === code), false);
+  activeChallenger.close();
+  queuedChallenger.close();
+});
+
 test('peek hides an upright opponent route, reveals a turned route, and huddle rejects picks', async () => {
   const server = new LocalDuelServer();
   const pair = await quickPair(server);
@@ -371,20 +410,44 @@ test('peek hides an upright opponent route, reveals a turned route, and huddle r
   const bySeat = clients.sort((a, b) => a.ownSeat - b.ownSeat);
   const peeker = bySeat[0];
   const target = bySeat[1];
+  const states = [
+    createOnlineGame({ seat: 0, nickname: 'ONE', opponent: 'TWO' }),
+    createOnlineGame({ seat: 1, nickname: 'TWO', opponent: 'ONE' }),
+  ];
+  clients.forEach((client) => client.on('state', (message) => applyOnlineMessage(states[client.ownSeat], message, server.clock.now)));
   const peekResults = capture(peeker, 'peek_result');
   const errors = capture(target, 'error');
   await server.advanceRoomTo(pair.code, 3_001);
 
+  assert.equal(canPickOnlineCard(states[1]), true);
   target.pick(2);
   peeker.peek(true);
   assert.deepEqual(peekResults.at(-1), { valid: false, target: 1, lane: null, at: 3_001 });
+  assert.equal(states[0].peek.valid, false);
   peeker.peek(false);
   target.huddle(true);
+  assert.equal(canPickOnlineCard(states[1]), false);
   peeker.peek(true);
   assert.deepEqual(peekResults.at(-1), { valid: true, target: 1, lane: 2, at: 3_001 });
+  assert.deepEqual(states[0].peek, { valid: true, lane: 2 });
+  assert.equal(onlineEnergy(states[1], 5_001), 50);
   target.pick(3);
   assert.equal(errors.at(-1).code, 'huddle_locked');
   assert.equal(server.rooms.get(pair.code).players[1].lane, 2);
+  await server.advanceRoomTo(pair.code, 5_001);
+  target.huddle(false);
+  assert.equal(states[1].players[1].energy, 50);
+  assert.equal(states[0].players[1].turned, false);
+  assert.equal(states[0].peek.valid, false);
+  assert.equal(states[0].peekReadLane, 2);
+  peeker.peek(false);
+  peeker.pick(1);
+  target.lock(); peeker.lock();
+  peeker.reportTiming({ passOpen: true, shotProgress: 0.5 });
+  target.reportTiming({ defenseTiming: 'normal' });
+  assert.equal(states[0].readAttempts, 1);
+  assert.equal(states[0].correctReads, 1);
+  assert.equal(onlineReadRate(states[0]), 100);
   pair.first.close();
   pair.second.close();
 });
@@ -392,6 +455,8 @@ test('peek hides an upright opponent route, reveals a turned route, and huddle r
 test('fake turns can be used three times and the fourth is rejected', async () => {
   const server = new LocalDuelServer();
   const pair = await quickPair(server);
+  const ownState = createOnlineGame({ seat: pair.first.ownSeat, nickname: 'ONE', opponent: 'TWO' });
+  pair.first.on('state', (message) => applyOnlineMessage(ownState, message, server.clock.now));
   const errors = capture(pair.first, 'error');
   await server.advanceRoomTo(pair.code, 3_001);
 
@@ -400,6 +465,7 @@ test('fake turns can be used three times and the fourth is rejected', async () =
     await server.advanceRoomTo(pair.code, server.clock.now + 400);
   }
   assert.equal(server.rooms.get(pair.code).players[0].fakeTurns, 0);
+  assert.equal(ownState.players[0].fakeTurns, 0);
   assert.equal(pair.first.fakeTurn(), true);
   assert.equal(errors.at(-1).code, 'fake_turn_unavailable');
   pair.first.close();
@@ -410,6 +476,12 @@ test('a dropped room socket reconnects with its ticket into the same active game
   const server = new LocalDuelServer();
   const pair = await quickPair(server);
   const room = server.rooms.get(pair.code);
+  const onlineState = createOnlineGame({ seat: pair.first.ownSeat, nickname: 'ONE', opponent: 'TWO' });
+  pair.first.on('state', (message) => applyOnlineMessage(onlineState, message, server.clock.now));
+  await server.advanceRoomTo(pair.code, 3_001);
+  room.players[0].score = 7;
+  room.players[1].score = 5;
+  room.players[0].techFouls = 1;
   const reconnected = capture(pair.first, 'state');
   const opponentDisconnects = capture(pair.second, 'opponent_disconnected');
 
@@ -426,6 +498,10 @@ test('a dropped room socket reconnects with its ticket into the same active game
   assert.ok(snapshot);
   assert.equal(snapshot.phase, room.phase);
   assert.equal(snapshot.players[0].nickname, room.players[0].nickname);
+  assert.deepEqual(onlineState.scores, [7, 5]);
+  assert.equal(onlineState.round, room.roundIndex);
+  assert.equal(onlineState.phase, room.phase);
+  assert.equal(onlineState.techFouls[0], 1);
   pair.first.close();
   pair.second.close();
 });
@@ -434,8 +510,13 @@ test('both clients complete the full match and receive game_over', async () => {
   const server = new LocalDuelServer();
   const pair = await quickPair(server);
   const gameOvers = [capture(pair.first, 'game_over'), capture(pair.second, 'game_over')];
+  const onlineStates = [
+    createOnlineGame({ seat: 0, nickname: 'ONE', opponent: 'TWO' }),
+    createOnlineGame({ seat: 1, nickname: 'TWO', opponent: 'ONE' }),
+  ];
   for (const client of [pair.first, pair.second]) {
     client.on('state', (state) => {
+      applyOnlineMessage(onlineStates[client.ownSeat], state, server.clock.now);
       if (state.type === 'round_call') {
         client.pick(client.ownSeat + 1);
         client.lock();
@@ -455,8 +536,24 @@ test('both clients complete the full match and receive game_over', async () => {
   assert.equal(gameOvers[0].length, 1);
   assert.equal(gameOvers[1].length, 1);
   assert.equal(gameOvers[0][0].reason, 'clock');
+  for (const state of onlineStates) {
+    assert.equal(state.phase, 'ended');
+    assert.equal(state.round, room.roundIndex);
+    assert.deepEqual(state.scores, room.players.map((player) => player.score));
+    assert.deepEqual(state.players.map((player) => player.turned), room.players.map((player) => player.turned));
+    assert.deepEqual(state.techFouls, room.players.map((player) => player.techFouls));
+    assert.deepEqual(state.result.scores, state.scores);
+  }
   pair.first.close();
   pair.second.close();
+});
+
+test('online results bypass the local leaderboard save path', () => {
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const end = main.match(/function end\(\) \{[\s\S]*?\n\}/)?.[0];
+  const saveName = main.match(/function saveName\(\) \{[\s\S]*?\n\}/)?.[0];
+  assert.match(end, /if \(G\.online\) return endOnlineMatch/);
+  assert.match(saveName, /if \(saved \|\| G\.online\) return/);
 });
 
 test('argument validation, event unsubscription, and the 20-message rolling limit are enforced', async () => {

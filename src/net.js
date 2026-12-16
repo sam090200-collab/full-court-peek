@@ -326,6 +326,7 @@ export class DuelClient {
     try {
       socket = this.createSocket(`${this.baseUrl}/room/${this.roomCode}`);
     } catch (error) {
+      this._emit('reconnecting', { roomCode: this.roomCode, attempt: this.roomAttempts + 1 });
       this._emit('error', { code: 'socket_error', error });
       this._scheduleRoomReconnect();
       return;
@@ -339,6 +340,7 @@ export class DuelClient {
     listen(socket, 'close', () => {
       if (this.closed || this.room !== connection || generation !== this.roomGeneration) return;
       this.room = null;
+      this._emit('reconnecting', { roomCode: this.roomCode, attempt: this.roomAttempts + 1 });
       this._scheduleRoomReconnect();
     });
     if (socket.readyState === 1) queueMicrotask(() => this._handleRoomOpen(connection));
@@ -369,6 +371,7 @@ export class DuelClient {
       return;
     }
     if (message.type === 'player_joined' || message.type === 'reconnected') this.roomAttempts = 0;
+    if (message.type === 'challenge_next' && this.ownSeat === 0) this.roomFinished = false;
     const state = { ...message };
     this._emit('state', state);
     const { type, ...data } = message;

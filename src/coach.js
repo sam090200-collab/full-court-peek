@@ -112,7 +112,7 @@ export class Coach {
   }
 
   /** prog：比賽進度 0～1，越後面轉身越短、假動作越多。回傳 'tell'（開始起疑）、'turn'（轉身了）、'back'（轉回來了）或 null */
-  update(dt, prog) {
+  update(dt, prog, authoritative = null) {
     const a = this.actor; let ev = null;
     if (this.keyart) {
       if (this.keyartFixed) this.state = 'away';
@@ -120,6 +120,12 @@ export class Coach {
         this.keyartT += dt;
         const phase = this.keyartT % 5.2, turned = phase >= 1.15 && phase < 3.55;
         this.state = phase >= 2.1 && phase < 2.8 ? 'sus' : turned ? 'away' : 'watch';
+      }
+    } else if (authoritative) {
+      const state = authoritative.turned ? 'away' : 'watch';
+      if (state !== this.state) {
+        this.state = state;
+        a.play(state === 'watch' ? 'direct' : authoritative.turnKind === 'fake' ? 'argue' : 'talk', { force: true, fade: 0.2 });
       }
     } else {
       this.t -= dt;
@@ -188,10 +194,11 @@ export class UserCoach {
   }
   /** 得分歡呼、被抓懊惱：播一次，之後回到平常的指揮動作 */
   react(name, sec) { this.actor.play(name, { once: true, ts: name === 'defeated' ? 1.6 : 1 }); this.busy = sec; }
-  update(dt, peeking) {
+  update(dt, peeking, huddling = false) {
     const a = this.actor;
     if (this.busy > 0) { this.busy -= dt; if (this.busy <= 0) a.play('direct', { force: true }); }
-    a.tyaw = peeking ? Math.atan2(POS.x - a.pos.x, POS.z - a.pos.z) : this.home;
+    const playersYaw = Math.atan2(-a.pos.x, -8.0 - a.pos.z);
+    a.tyaw = peeking ? Math.atan2(POS.x - a.pos.x, POS.z - a.pos.z) : huddling ? playersYaw : this.home;
     this.k += ((peeking ? 1 : 0) - this.k) * Math.min(1, dt * 10);
     a.update(dt);
     if (this.k > 0.02) {

@@ -30,7 +30,15 @@
     <button class="card power" id="pw"><em>4</em><svg viewBox="0 0 40 40"><path d="M22 4 L10 22 H19 L16 36 L30 16 H21 Z" /></svg><span id="pwT">3-POINTER</span><small id="pwS">open lane = +3</small><i id="pwN">2 LEFT</i></button>
   </div>
   <div id="scout"></div>
-  <button id="peek"><b>PEEK</b><span>hold SPACE</span></button>
+  <div id="touchActions">
+    <div id="onlineButtons" hidden>
+      <div id="energy"><span>HUDDLE ENERGY</span><i><b id="energyFill"></b></i></div>
+      <button id="huddle" type="button" aria-pressed="false"><b>HUDDLE</b><span>hold H</span></button>
+      <button id="fake" type="button"><b>FAKE</b><span>F · 3 LEFT</span></button>
+    </div>
+    <button id="peek"><b>PEEK</b><span>hold SPACE</span></button>
+  </div>
+  <div id="connectionNotice" role="status" aria-live="polite" hidden></div>
   <div id="pip"><b id="pipT">WATCHING YOU</b><i>RIVAL COACH</i></div>
   <div id="timing" hidden aria-label="Shot timing">
     <b>1 / 2 / 3 OR CLICK</b>
@@ -61,7 +69,7 @@
     <li><b>PEEK</b> Hold <kbd>SPACE</kbd> while the rival coach looks away to read his clipboard.</li>
     <li><b>CALL</b> Press <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> to send your team left, middle or right. <kbd>4</kbd> plays a power card: a 3-pointer on offense, a double team on defense (2 each).</li>
     <li><b>DON'T GET CAUGHT</b> Let go before he turns around. Two technical fouls and you're out.</li>
-    <li><b>PASS + SHOOT</b> PASS to the open man · tap on time for PERFECT · BLOCK on time on defense.</li>
+    <li><b>PASS + SHOOT</b> PASS to the open man · tap on time for PERFECT · BLOCK on time on defense. <span id="onlineHow" hidden>ONLINE: hold <kbd>H</kbd> to HUDDLE · press <kbd>F</kbd> for a FAKE TURN.</span></li>
   </ol>
   <button id="start" class="big">PRESS SPACE TO START</button>
   <button id="onlineEntry" class="online-entry" type="button" hidden>PLAY ONLINE <kbd>O</kbd></button>
@@ -74,7 +82,7 @@
   <div class="pause-menu online-menu">
     <h2 id="onlineTitle">PLAY ONLINE</h2>
     <p id="onlineStatus" role="status" aria-live="polite"></p>
-    <p id="onlineMatchNote" hidden>Online match coming soon</p>
+    <p id="onlineMatchNote" hidden></p>
     <div id="onlineNicknamePane" hidden>
       <p>CHOOSE YOUR 3-LETTER NICKNAME</p>
       <div id="onlineName" aria-label="Three-letter nickname">
@@ -131,6 +139,8 @@
   <div id="entry"><span>ENTER YOUR NAME</span><div id="name"><b>A</b><b>A</b><b>A</b></div><small>type 3 letters · ENTER to save</small></div>
   <div id="lbFull" class="lb"></div>
   <button id="again" class="big">PLAY AGAIN</button>
+  <button id="onlineRematch" class="big" hidden>REMATCH</button>
+  <button id="onlineBackTitle" type="button" hidden>BACK TO TITLE</button>
 </section>
 
 <script>

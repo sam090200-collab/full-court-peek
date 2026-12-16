@@ -240,3 +240,28 @@ body.paused #hud{pointer-events:none}
   .online-host button{grid-column:auto}
   .pro-rooms{max-height:18vh}
 }
+
+#touchActions{position:absolute;right:2.4vw;bottom:calc(3vh + var(--music-clearance));display:flex;align-items:center;gap:1vw;pointer-events:auto}
+#peek{position:relative;right:auto;bottom:auto;flex:none}
+#onlineButtons{display:flex;flex-direction:column;align-items:stretch;gap:.7vh;width:clamp(92px,16vh,150px)}
+#onlineButtons button{display:grid;place-content:center;gap:.25vh;min-height:clamp(54px,8vh,82px);padding:.6vh .5vw;border:1px solid rgba(255,255,255,.55);border-radius:1.2vh;background:rgba(11,16,32,.88);color:#fff;font-weight:900;letter-spacing:.06em;box-shadow:0 .5vh 0 rgba(0,0,0,.4)}
+#onlineButtons button b{font-size:clamp(12px,2vh,18px)}
+#onlineButtons button span{font-size:clamp(9px,1.3vh,12px);opacity:.85}
+#onlineButtons button.held{background:var(--ok);color:#03200f;transform:translateY(.3vh)}
+#onlineButtons #fake{background:rgba(255,210,58,.92);color:#231a00}
+#onlineButtons #fake:disabled{filter:grayscale(1);opacity:.48}
+#energy{padding:.6vh .7vw;border-radius:.8vh;background:rgba(11,16,32,.86);font-size:clamp(8px,1.2vh,11px);font-weight:850;letter-spacing:.08em}
+#energy i{display:block;height:.9vh;margin-top:.35vh;border-radius:1vh;background:rgba(255,255,255,.24);overflow:hidden}
+#energy i #energyFill{display:block;width:100%;height:100%;background:var(--ok);transform:scaleX(0);transform-origin:left}
+#connectionNotice{position:absolute;z-index:5;left:50%;top:10vh;transform:translateX(-50%);max-width:90vw;padding:.8vh 1.4vw;border:1px solid rgba(255,255,255,.32);border-radius:1vh;background:rgba(11,16,32,.92);font-size:clamp(12px,2vh,19px);font-weight:850;text-align:center;pointer-events:none}
+body.online-game #scout,body.online-game .card .pct{display:none}
+body.online-available #onlineHow{display:inline}
+@media (max-aspect-ratio:1/1){
+  #touchActions{right:50%;bottom:calc(3vh + var(--music-clearance));transform:translateX(50%);gap:2vw}
+  #peek{transform:none}
+  #peek.held{transform:scale(.93)}
+  #onlineButtons{width:clamp(62px,13vw,100px)}
+  #onlineButtons button{min-height:clamp(45px,7vh,65px)}
+  #energy{padding:.5vh 1vw}
+  #connectionNotice{top:18vh;width:max-content}
+}

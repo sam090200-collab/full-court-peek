@@ -1,5 +1,5 @@
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-export const LOBBY_RULES = Object.freeze({ quickMatchMs: 15_000, privateRoomMs: 600_000, messagesPerSecond: 20, maxMessageBytes: 2_048 });
+export const LOBBY_RULES = Object.freeze({ quickMatchMs: 15_000, privateRoomMs: 600_000, challengeHostGraceMs: 60_000, messagesPerSecond: 20, maxMessageBytes: 2_048 });
 
 const validNickname = (value) => typeof value === 'string' && /^[A-Za-z]{1,3}$/.test(value);
 const normalizeNickname = (value) => value.toUpperCase();
@@ -64,6 +64,15 @@ export function advanceLobby(lobby, now) {
       if (ticket.roomCode === code) delete lobby.tickets[token];
     }
     send(events, room.ownerConnectionId, 'room_expired', { code });
+  }
+  for (const [code, challenge] of Object.entries(lobby.challenges)) {
+    if (challenge.ownerDisconnectedAt == null || challenge.ownerDisconnectedAt + LOBBY_RULES.challengeHostGraceMs > now) continue;
+    for (const challenger of challenge.queue) send(events, challenger.connectionId, 'challenge_closed', { code });
+    delete lobby.challenges[code];
+    delete lobby.rooms[code];
+    for (const [token, ticket] of Object.entries(lobby.tickets)) {
+      if (ticket.roomCode === code) delete lobby.tickets[token];
+    }
   }
   return events;
 }
@@ -218,6 +227,7 @@ export function lobbyAction(lobby, connectionId, action, now, options = {}) {
         games: 0,
         leaderboard: {},
         createdAt: now,
+        ownerDisconnectedAt: null,
       };
       challenge.ownerTicket = makeTicket(lobby, code, 0, normalizeNickname(action.nickname), connectionId, randomOptions.ticketFactory);
       lobby.challenges[code] = challenge;
@@ -341,7 +351,7 @@ export function verifyTicket(lobby, token, roomCode, now = Date.now()) {
   return { ...ticket };
 }
 
-export function disconnectLobby(lobby, connectionId) {
+export function disconnectLobby(lobby, connectionId, now = Date.now()) {
   const events = [];
   lobby.quickQueue = lobby.quickQueue.filter((entry) => entry.connectionId !== connectionId);
   for (const [code, room] of Object.entries(lobby.rooms)) {
@@ -352,6 +362,7 @@ export function disconnectLobby(lobby, connectionId) {
     }
   }
   for (const challenge of Object.values(lobby.challenges)) {
+    if (challenge.ownerConnectionId === connectionId && challenge.ownerDisconnectedAt == null) challenge.ownerDisconnectedAt = now;
     const before = challenge.queue.length;
     challenge.queue = challenge.queue.filter((entry) => entry.connectionId !== connectionId);
     if (challenge.queue.length !== before) updateQueuePositions(events, challenge);
