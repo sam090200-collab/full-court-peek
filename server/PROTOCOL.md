@@ -1,0 +1,81 @@
+# FCP Duel WebSocket Protocol
+
+This service runs the **Coach vs Coach** online mode. It is separate from the booth's single-player game. Connect with `wss://<worker>.workers.dev/lobby` for matching and `wss://<worker>.workers.dev/room/<CODE>` for a match. Frames are UTF-8 JSON objects; all times and deadlines in server messages are Unix milliseconds. The server is authoritative for ordering, deadlines, hidden routes, scores, energy, technical fouls, and match completion.
+
+## Common rules
+
+- Every client message is one JSON object with a `type` property. Binary frames, malformed JSON, non-object JSON, or messages larger than 2,048 UTF-8 bytes are rejected. Each WebSocket may send at most 20 messages in a rolling one-second window; an over-limit connection is closed.
+- `nickname` is one to three ASCII letters (`A`–`Z`, case-insensitive); the server returns it uppercase. Do not send email, account IDs, or other personal data. A challenge `playerName` is a public display label of at most 32 characters.
+- Server-to-client messages are objects of the form `{ "type": "...", ...fields }`. A private event is sent only to its named seat/connection; clients must not expect hidden card values before `round_play`.
+- Room codes are four uppercase letters from `ABCDEFGHJKLMNPQRSTUVWXYZ` (no `0`, `O`, `1`, or `I`). Tickets are opaque capabilities: keep them private and use them only to join their room.
+
+## Lobby connection and messages
+
+Connect `/lobby`, then send one of the following.
+
+### Quick matching
+
+```json
+{ "type": "quick_join", "nickname": "ACE" }
+```
+
+The first player receives `{ "type": "quick_queued", "deadline": 1800000015000 }` (the value is an illustrative absolute server timestamp). If another player joins first, both receive `quick_matched` with the same `code`, their `seat` (`0` or `1`), a private `ticket`, their normalized nickname, and the opponent's nickname. Reconnect to `/room/<CODE>` and send `{ "type": "join", "ticket": "..." }` as the first room message. If no opponent is found within 15 seconds, the queued connection receives `{ "type": "fallback_ai", "nickname": "ACE" }`; the lobby does not silently convert the match into a two-human room.
+
+### Challenge rooms
+
+Create a player challenge room with:
+
+```json
+{ "type": "challenge_create", "playerName": "Jordan", "managementCode": "at-least-8-characters" }
+```
+
+The management code must be 8–128 characters. Only its SHA-256 digest is stored; the raw code is discarded. The creator receives `challenge_created` with the room `code`, seat `0`, and an owner `ticket`. The public room list is requested with `{ "type": "challenge_list" }`; its `challenge_list.rooms[]` entries contain `code`, `playerName`, `status`, `queued`, `games`, and the room leaderboard, but never management credentials.
+
+Join a challenge queue with `{ "type": "challenge_join", "code": "ABCD", "nickname": "ACE" }`. The next available challenger receives `challenge_matched` (seat `1`, `code`, `ticket`, opponent name, and match ID); if a match is active, the challenger receives `challenge_queued` with their queue position. Send `{ "type": "challenge_leave" }` to leave waiting queues. At match end, the leaderboard is updated and the next challenger is automatically assigned; an empty queue leaves the challenge open for the next arrival. Rankings sort by wins, points scored, then name.
+
+Lobby errors use `{ "type": "error", "code": "..." }`. Common codes include `invalid_nickname`, `invalid_challenge`, `room_not_found`, `already_queued`, and `unknown_action`.
+
+## Room join and lifecycle
+
+The first frame on `/room/<CODE>` must be `{ "type": "join", "ticket": "..." }`. The lobby-issued ticket sets the seat and nickname; a client cannot choose either. A second participant starts a 3-second countdown. The server sends `player_joined`, `waiting` as applicable, `countdown` (`startsAt`, `endsAt`, player names), then `game_start` (`startedAt`, `endsAt`, `durationMs`). A match lasts 150 seconds from `game_start`; its end message is `game_end` with reason, winner (or `null`), scores, technical foul counts, rounds, and end timestamp.
+
+Within each round, attack and defense alternate by round, beginning with seat `0` on offense. The server sends `round_call` with `round`, `roles`, `deadline`, and `callMs`. The first call window is 7.5 seconds; later call windows are 5.6 seconds. Each player selects a lane `1`, `2`, or `3` with `{ "type": "pick", "lane": 1 }`; a player can change it until `{ "type": "lock" }`. A lane is acknowledged privately with `card`; `card_locked` announces only the seat and whether the lock was automatic, not its lane. If no lane is selected by the call deadline, the server chooses a random lane.
+
+Once both cards are locked, `round_play` reveals both `picks`, the `roles`, power-card flags, and a 5.3-second deadline. One `round_result` follows with correctness, reported timing, points, outcome, and cumulative scores, then the next `round_call` begins. If the play window expires, missing reports use the neutral timeout defaults. The whole game clock takes precedence over a later phase deadline.
+
+## Room client actions
+
+### HUDDLE and energy
+
+- `{ "type": "huddle_start" }` turns the coach away and prevents changing/locking the card. Keep holding by sending no repeat frames; the server tracks the held state. `{ "type": "huddle_end" }` releases it.
+- Energy charges at 25 units/second, to a maximum of 100 (four seconds from empty). `energy` messages report the current/full state. Releasing HUDDLE turns the coach forward and starts the opponent's peek grace period if they are still peeking.
+- `{ "type": "power" }` toggles the current role's ace card when energy is full: offense uses `3-POINTER`; defense uses `DOUBLE TEAM`. The energy is spent when the round starts. Each player may use each role's card at most twice in one match. A toggled card is acknowledged privately with `power`.
+- Both coaches may activate their respective role's ace in one round. If the defender's `DOUBLE TEAM` misses the called lane, its existing fixed three-point result takes precedence over the attacker's `3-POINTER` shot calculation; if the defensive call is correct, the existing defensive result (including the +2 double-team stop) resolves the possession and the offensive ace does not override it.
+
+### Peek and fake turn
+
+- `{ "type": "peek_start" }` begins a held peek; `{ "type": "peek_end" }` releases it. `peek_result` is private to the peeker. It contains the opponent's **current** selected lane only while the opponent is turned away; otherwise `valid` is `false` and `lane` is `null`. The route is not broadcast to the opponent or other clients.
+- A player turned back by releasing HUDDLE (or by the fake-turn timer) starts a 250ms grace period. Releasing peek before the deadline is safe. Remaining in peek through the deadline is a technical foul: the opponent earns two points, the peeker's current lane is randomized, and the peeker's technical count increases. A player's second technical foul ends the game by ejection.
+- `{ "type": "fake_turn" }` turns away for 400ms without charging energy. Each player has three fake turns per game. It uses the same hidden-route and peek-grace rules as HUDDLE.
+
+### Play timing reports
+
+During `play`, each seat may submit one `report`, and only for its current role. The offense reports whether its client-side pass fell inside the open window and the shot timing:
+
+```json
+{ "type": "report", "passOpen": true, "shotProgress": 0.5 }
+```
+
+`passOpen` is a boolean and gates an offense shot when the defense called a different lane; a closed pass produces no offense points. A correct defensive call still resolves through the defense timing rules. `shotProgress` is optional and ranges from `0` to `1`; the server applies the existing offense timing rule (`perfect`, `normal`, or `bad`). `shotTimedOut: true` selects the existing timeout timing. A client may instead report `shotTiming` as one of those three values. The defense reports:
+
+```json
+{ "type": "report", "defenseTiming": "STUFF" }
+```
+
+Accepted defense values are `perfect`, `normal`, `bad`, `STUFF` (perfect block), and `FOUL` (bad/late block). The server uses the existing `defensePlayResult` and `shotPoints` functions; it does not duplicate their point tables. The server trusts these timing details from the client, so timing reports are not anti-cheat proof. Reports cannot change the seat's role, picks, or active ace card.
+
+## Disconnect and errors
+
+On socket close, the seat is marked disconnected. If it has not reconnected within 10 seconds, `ai_takeover` announces the seat and the room AI supplies its missing call/report actions. A valid pre-takeover reconnect uses the same private ticket and sends the normal `join` frame again.
+
+Room errors use `{ "type": "error", "code": "..." }`. Relevant codes include `invalid_ticket`, `seat_in_use`, `invalid_lane`, `huddle_locked`, `energy_not_full`, `power_limit`, `invalid_pass_report`, `invalid_shot_progress`, `invalid_defense_timing`, and `report_already_received`.

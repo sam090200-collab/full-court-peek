@@ -1,0 +1,555 @@
+import { shotPoints, shotResult } from '../src/offense.js';
+import { defensePlayResult } from '../src/defense.js';
+
+export const ROOM_RULES = Object.freeze({
+  gameMs: 150_000,
+  countdownMs: 3_000,
+  firstCallMs: 7_500,
+  callMs: 5_600,
+  playMs: 5_300,
+  peekGraceMs: 250,
+  fakeTurnMs: 400,
+  disconnectMs: 10_000,
+  energyMax: 100,
+  energyPerSecond: 25,
+  powerLimit: 2,
+});
+
+const LANES = new Set([1, 2, 3]);
+const SHOT_PROGRESS = new Set(['perfect', 'normal', 'bad']);
+const DEFENSE_TIMING = new Set(['perfect', 'normal', 'bad']);
+
+function makePlayer(nickname = null, connected = false) {
+  return {
+    nickname,
+    score: 0,
+    connected,
+    ai: false,
+    disconnectAt: null,
+    lane: null,
+    locked: false,
+    huddle: false,
+    turned: false,
+    turnKind: null,
+    fakeTurnEndsAt: null,
+    fakeTurns: 3,
+    energy: 0,
+    energyUpdatedAt: 0,
+    powerActive: false,
+    powerUses: { offense: 0, defense: 0 },
+    techFouls: 0,
+    peeking: false,
+    peekGraceUntil: null,
+  };
+}
+
+function emit(events, type, data = {}, to = 'both') {
+  events.push({ to, type, data });
+}
+
+function laneValue(value) {
+  return Number.isInteger(value) && LANES.has(value);
+}
+
+function validNickname(value) {
+  return typeof value === 'string' && /^[A-Za-z]{1,3}$/.test(value);
+}
+
+function randomLane(random) {
+  return 1 + Math.min(2, Math.floor(random() * 3));
+}
+
+function turnedBack(room, seat, at, events) {
+  const player = room.players[seat];
+  if (!player?.turned) return;
+  player.turned = false;
+  player.huddle = false;
+  player.turnKind = null;
+  player.fakeTurnEndsAt = null;
+  player.energyUpdatedAt = at;
+  const peekerSeat = 1 - seat;
+  const peeker = room.players[peekerSeat];
+  if (peeker?.peeking) {
+    peeker.peekGraceUntil = at + ROOM_RULES.peekGraceMs;
+    emit(events, 'peek_grace', { target: seat, endsAt: peeker.peekGraceUntil }, peekerSeat);
+  }
+  emit(events, 'turn', { seat, turned: false, kind: null }, 'both');
+}
+
+function accrueEnergy(room, at, events) {
+  for (let seat = 0; seat < room.players.length; seat++) {
+    const player = room.players[seat];
+    if (!player) continue;
+    if (player.huddle) {
+      const before = player.energy;
+      const elapsed = Math.max(0, at - player.energyUpdatedAt) / 1000;
+      player.energy = Math.min(ROOM_RULES.energyMax, before + elapsed * ROOM_RULES.energyPerSecond);
+      player.energyUpdatedAt = at;
+      if (before < ROOM_RULES.energyMax && player.energy >= ROOM_RULES.energyMax) {
+        emit(events, 'energy', { value: ROOM_RULES.energyMax, full: true }, seat);
+      }
+    } else player.energyUpdatedAt = at;
+  }
+}
+
+function revealPeek(room, peekerSeat, events) {
+  const peeker = room.players[peekerSeat];
+  const targetSeat = 1 - peekerSeat;
+  const target = room.players[targetSeat];
+  const valid = !!target?.turned;
+  emit(events, 'peek_result', {
+    valid,
+    target: targetSeat,
+    lane: valid ? target.lane : null,
+    at: room.lastNow,
+  }, peekerSeat);
+}
+
+function startCall(room, at, events) {
+  if (room.phase === 'ended') return;
+  room.phase = 'call';
+  room.roundIndex++;
+  room.roles = { offense: (room.roundIndex - 1) % 2, defense: room.roundIndex % 2 };
+  room.deadline = at + (room.roundIndex === 1 ? ROOM_RULES.firstCallMs : ROOM_RULES.callMs);
+  room.round = { picks: [null, null], reports: [null, null], powers: { offense: false, defense: false } };
+  for (const player of room.players) {
+    if (!player) continue;
+    if (player.turned) turnedBack(room, room.players.indexOf(player), at, events);
+    player.lane = null;
+    player.locked = false;
+    player.powerActive = false;
+  }
+  emit(events, 'round_call', {
+    round: room.roundIndex,
+    roles: room.roles,
+    deadline: room.deadline,
+    callMs: room.roundIndex === 1 ? ROOM_RULES.firstCallMs : ROOM_RULES.callMs,
+  });
+}
+
+function startGame(room, at, events) {
+  room.phase = 'call';
+  room.startedAt = at;
+  room.gameEndAt = at + room.gameDuration;
+  emit(events, 'game_start', { startedAt: at, endsAt: room.gameEndAt, durationMs: room.gameDuration });
+  startCall(room, at, events);
+}
+
+function playerPowerIsAvailable(player, role) {
+  return player.powerActive && player.energy >= ROOM_RULES.energyMax && player.powerUses[role] < ROOM_RULES.powerLimit;
+}
+
+function startPlay(room, at, events) {
+  if (room.phase !== 'call') return;
+  for (let seat = 0; seat < 2; seat++) {
+    const player = room.players[seat];
+    if (player.turned) turnedBack(room, seat, at, events);
+  }
+  room.phase = 'play';
+  room.deadline = at + ROOM_RULES.playMs;
+  room.round.picks = room.players.map((player) => player.lane);
+  const offense = room.roles.offense;
+  const defense = room.roles.defense;
+  const offPower = playerPowerIsAvailable(room.players[offense], 'offense');
+  const defPower = playerPowerIsAvailable(room.players[defense], 'defense');
+  room.round.powers = { offense: offPower, defense: defPower };
+  for (const [seat, role, enabled] of [[offense, 'offense', offPower], [defense, 'defense', defPower]]) {
+    const player = room.players[seat];
+    if (enabled) {
+      player.energy = Math.max(0, player.energy - ROOM_RULES.energyMax);
+      player.powerUses[role]++;
+      emit(events, 'energy', { value: player.energy, full: false }, seat);
+    }
+    player.powerActive = false;
+  }
+  emit(events, 'round_play', {
+    round: room.roundIndex,
+    roles: room.roles,
+    picks: [...room.round.picks],
+    powers: { ...room.round.powers },
+    deadline: room.deadline,
+  });
+}
+
+function finishMatch(room, at, reason, events, extra = {}) {
+  if (room.phase === 'ended') return;
+  room.phase = 'ended';
+  room.deadline = null;
+  room.endedAt = at;
+  room.endReason = reason;
+  let winner = null;
+  if (room.players[0].score !== room.players[1].score) winner = room.players[0].score > room.players[1].score ? 0 : 1;
+  emit(events, 'game_end', {
+    reason,
+    winner,
+    scores: room.players.map((player) => player.score),
+    techFouls: room.players.map((player) => player.techFouls),
+    rounds: room.roundIndex,
+    endedAt: at,
+    ...extra,
+  });
+}
+
+function resolvePlay(room, at, events) {
+  const offenseSeat = room.roles.offense;
+  const defenseSeat = room.roles.defense;
+  const offense = room.players[offenseSeat];
+  const defense = room.players[defenseSeat];
+  const attackReport = room.round.reports[offenseSeat] ?? { passOpen: false, shotTiming: 'normal' };
+  const defendReport = room.round.reports[defenseSeat] ?? { defenseTiming: 'normal' };
+  const correct = offense.lane === defense.lane;
+  const rule = defensePlayResult(correct, room.round.powers.defense, defendReport.defenseTiming);
+  const points = [0, 0];
+  let outcome = rule.outcome;
+  let shot = attackReport.shotTiming;
+
+  if (correct) {
+    points[defenseSeat] += rule.us;
+    points[offenseSeat] += rule.them;
+  } else if (attackReport.passOpen) {
+    if (room.round.powers.defense) {
+      points[offenseSeat] += rule.them;
+      outcome = 'double-team-missed';
+    } else {
+      points[offenseSeat] += shotPoints(room.round.powers.offense, shot);
+      outcome = shot === 'bad' ? 'miss' : 'score';
+    }
+  } else outcome = 'closed-pass';
+
+  room.players.forEach((player, seat) => { player.score += points[seat]; });
+  emit(events, 'round_result', {
+    round: room.roundIndex,
+    roles: room.roles,
+    picks: room.players.map((player) => player.lane),
+    correct,
+    passOpen: attackReport.passOpen,
+    shotTiming: shot,
+    defenseTiming: defendReport.defenseTiming,
+    powers: { ...room.round.powers },
+    outcome,
+    points,
+    scores: room.players.map((player) => player.score),
+    at,
+  });
+  if (at >= room.gameEndAt) finishMatch(room, at, 'clock', events);
+  else startCall(room, at, events);
+}
+
+function lockPlayer(room, seat, at, events, random = Math.random, timedOut = false) {
+  const player = room.players[seat];
+  if (!player || player.locked) return;
+  if (player.turned) turnedBack(room, seat, at, events);
+  if (!laneValue(player.lane)) player.lane = randomLane(random);
+  player.locked = true;
+  emit(events, 'card_locked', { seat, auto: timedOut }, 'both');
+  emit(events, 'card', { lane: player.lane, locked: true }, seat);
+  if (room.players.every((entry) => entry?.locked)) startPlay(room, at, events);
+}
+
+function commitTechnicalFoul(room, peekerSeat, at, events, random) {
+  const peeker = room.players[peekerSeat];
+  const targetSeat = 1 - peekerSeat;
+  const target = room.players[targetSeat];
+  peeker.peekGraceUntil = null;
+  peeker.techFouls++;
+  target.score += 2;
+  const lane = randomLane(random);
+  peeker.lane = lane;
+  if (room.phase === 'call') peeker.locked = true;
+  if (room.phase === 'play') room.round.picks[peekerSeat] = lane;
+  emit(events, 'technical_foul', {
+    offender: peekerSeat,
+    opponent: targetSeat,
+    opponentPoints: 2,
+    techFouls: peeker.techFouls,
+    ejected: peeker.techFouls >= 2,
+    scores: room.players.map((player) => player.score),
+  });
+  emit(events, 'card', { lane, locked: peeker.locked, random: true }, peekerSeat);
+  if (peeker.techFouls >= 2) {
+    finishMatch(room, at, 'ejection', events, { ejected: peekerSeat });
+    return;
+  }
+  if (room.phase === 'call' && room.players.every((player) => player.locked)) startPlay(room, at, events);
+}
+
+function takeOverWithAi(room, seat, at, events, random) {
+  const player = room.players[seat];
+  if (!player || player.ai || player.connected || player.disconnectAt === null || player.disconnectAt > at) return;
+  player.ai = true;
+  player.disconnectAt = null;
+  player.peeking = false;
+  player.peekGraceUntil = null;
+  if (player.turned) turnedBack(room, seat, at, events);
+  emit(events, 'ai_takeover', { seat, at });
+  if (room.phase === 'call' && !player.locked) {
+    player.lane = randomLane(random);
+    lockPlayer(room, seat, at, events, random, true);
+  } else if (room.phase === 'play' && !room.round.reports[seat]) {
+    room.round.reports[seat] = seat === room.roles.offense
+      ? { passOpen: true, shotTiming: 'normal', ai: true }
+      : { defenseTiming: 'normal', ai: true };
+    emit(events, 'timing_reported', { seat, ai: true }, 'both');
+    if (room.round.reports.every(Boolean)) resolvePlay(room, at, events);
+  }
+}
+
+export function createRoom({ code = 'TEST', players = [], now = 0, gameDuration = ROOM_RULES.gameMs } = {}) {
+  const room = {
+    code,
+    phase: 'waiting',
+    createdAt: now,
+    lastNow: now,
+    gameDuration,
+    deadline: null,
+    startedAt: null,
+    gameEndAt: null,
+    endedAt: null,
+    endReason: null,
+    roundIndex: 0,
+    roles: { offense: 0, defense: 1 },
+    round: null,
+    players: [makePlayer(), makePlayer()],
+  };
+  for (let seat = 0; seat < Math.min(2, players.length); seat++) {
+    const entry = players[seat];
+    if (entry && validNickname(entry.nickname)) {
+      room.players[seat] = { ...makePlayer(entry.nickname.toUpperCase(), entry.connected !== false), ...entry };
+    }
+  }
+  if (room.players.every((player) => !!player.nickname)) {
+    room.phase = 'countdown';
+    room.deadline = now + ROOM_RULES.countdownMs;
+  }
+  return room;
+}
+
+export function nextRoomDeadline(room) {
+  if (room.phase === 'ended') return null;
+  const deadlines = [];
+  if (room.deadline !== null) deadlines.push(room.deadline);
+  if (room.gameEndAt !== null) deadlines.push(room.gameEndAt);
+  for (const player of room.players) {
+    if (!player) continue;
+    if (player.disconnectAt !== null) deadlines.push(player.disconnectAt);
+    if (player.fakeTurnEndsAt !== null) deadlines.push(player.fakeTurnEndsAt);
+    if (player.peekGraceUntil !== null) deadlines.push(player.peekGraceUntil);
+    if (player.huddle && player.energy < ROOM_RULES.energyMax) {
+      deadlines.push(player.energyUpdatedAt + ((ROOM_RULES.energyMax - player.energy) / ROOM_RULES.energyPerSecond) * 1000);
+    }
+  }
+  return deadlines.length ? Math.min(...deadlines) : null;
+}
+
+export function advanceRoom(room, now, { random = Math.random } = {}) {
+  const events = [];
+  if (!Number.isFinite(now) || now < room.lastNow) {
+    emit(events, 'error', { code: 'invalid_time' }, 'both');
+    return events;
+  }
+
+  let iterations = 0;
+  while (iterations++ < 10_000) {
+    const due = nextRoomDeadline(room);
+    if (due === null || due > now) break;
+    const at = Math.max(room.lastNow, due);
+    accrueEnergy(room, at, events);
+    room.lastNow = at;
+    if (room.gameEndAt !== null && room.gameEndAt <= at) {
+      finishMatch(room, room.gameEndAt, 'clock', events);
+      break;
+    }
+
+    for (let seat = 0; seat < 2; seat++) {
+      const player = room.players[seat];
+      if (player?.fakeTurnEndsAt !== null && player?.fakeTurnEndsAt <= at) turnedBack(room, seat, at, events);
+    }
+    for (let seat = 0; seat < 2; seat++) {
+      const player = room.players[seat];
+      if (player?.peekGraceUntil !== null && player?.peekGraceUntil <= at && player.peeking) {
+        commitTechnicalFoul(room, seat, at, events, random);
+        if (room.phase === 'ended') break;
+      } else if (player?.peekGraceUntil !== null && player.peekGraceUntil <= at) player.peekGraceUntil = null;
+    }
+    if (room.phase === 'ended') break;
+    for (let seat = 0; seat < 2; seat++) takeOverWithAi(room, seat, at, events, random);
+    if (room.phase === 'ended') break;
+
+    if (room.deadline !== null && room.deadline <= at) {
+      if (room.phase === 'countdown') startGame(room, room.deadline, events);
+      else if (room.phase === 'call') {
+        for (let seat = 0; seat < 2; seat++) lockPlayer(room, seat, room.deadline, events, random, true);
+      } else if (room.phase === 'play') {
+        for (let seat = 0; seat < 2; seat++) {
+          if (!room.round.reports[seat]) room.round.reports[seat] = seat === room.roles.offense
+            ? { passOpen: false, shotTiming: 'normal', timeout: true }
+            : { defenseTiming: 'normal', timeout: true };
+        }
+        resolvePlay(room, room.deadline, events);
+      }
+    }
+  }
+  accrueEnergy(room, now, events);
+  room.lastNow = now;
+  return events;
+}
+
+export function roomAction(room, seat, action, now, { random = Math.random } = {}) {
+  const events = advanceRoom(room, now, { random });
+  if (events.some((event) => event.type === 'error' && event.data.code === 'invalid_time')) return events;
+  if (!Number.isInteger(seat) || seat < 0 || seat > 1 || !action || typeof action !== 'object' || Array.isArray(action)) {
+    emit(events, 'error', { code: 'invalid_action' }, Number.isInteger(seat) ? seat : 'both');
+    return events;
+  }
+  const player = room.players[seat];
+  const fail = (code) => emit(events, 'error', { code }, seat);
+  if (room.phase === 'ended' && action.type !== 'reconnect') {
+    fail('game_ended');
+    return events;
+  }
+  if (player.ai && action.type !== 'join') {
+    fail('ai_controlled');
+    return events;
+  }
+
+  switch (action.type) {
+    case 'join': {
+      if (!validNickname(action.nickname)) return fail('invalid_nickname'), events;
+      if (player.nickname) {
+        if (player.ai) return fail('ai_controlled'), events;
+        player.connected = true;
+        player.disconnectAt = null;
+        emit(events, 'reconnected', { seat }, 'both');
+        return events;
+      }
+      if (room.phase !== 'waiting') return fail('room_started'), events;
+      player.nickname = action.nickname.toUpperCase();
+      player.connected = true;
+      player.energyUpdatedAt = now;
+      emit(events, 'player_joined', { seat, nickname: player.nickname }, 'both');
+      if (room.players.every((entry) => !!entry.nickname)) {
+        room.phase = 'countdown';
+        room.deadline = now + ROOM_RULES.countdownMs;
+        emit(events, 'countdown', {
+          startsAt: now,
+          endsAt: room.deadline,
+          players: room.players.map((entry) => entry.nickname),
+        });
+      } else emit(events, 'waiting', { occupied: room.players.map((entry) => !!entry.nickname) });
+      return events;
+    }
+    case 'disconnect':
+      if (!player.nickname || player.ai) return fail('not_connected'), events;
+      player.connected = false;
+      player.disconnectAt = now + ROOM_RULES.disconnectMs;
+      player.peeking = false;
+      player.peekGraceUntil = null;
+      if (player.turned) turnedBack(room, seat, now, events);
+      emit(events, 'disconnected', { seat, aiAt: player.disconnectAt });
+      return events;
+    case 'pick':
+      if (room.phase !== 'call') return fail('not_call_phase'), events;
+      if (!laneValue(action.lane)) return fail('invalid_lane'), events;
+      if (player.huddle || player.turned) return fail('huddle_locked'), events;
+      if (player.locked) return fail('card_locked'), events;
+      player.lane = action.lane;
+      emit(events, 'card', { lane: player.lane, locked: false }, seat);
+      const peeker = room.players[1 - seat];
+      if (peeker.peeking && player.turned) revealPeek(room, 1 - seat, events);
+      return events;
+    case 'lock':
+      if (room.phase !== 'call') return fail('not_call_phase'), events;
+      if (player.huddle || player.turned) return fail('huddle_locked'), events;
+      lockPlayer(room, seat, now, events, random);
+      return events;
+    case 'huddle_start':
+      if (room.phase !== 'call') return fail('not_call_phase'), events;
+      if (player.locked || player.turned) return fail('cannot_huddle'), events;
+      player.huddle = true;
+      player.turned = true;
+      player.turnKind = 'huddle';
+      player.energyUpdatedAt = now;
+      const targetPeeker = room.players[1 - seat];
+      if (targetPeeker.peekGraceUntil !== null) targetPeeker.peekGraceUntil = null;
+      emit(events, 'turn', { seat, turned: true, kind: 'huddle' });
+      emit(events, 'energy', { value: player.energy, full: player.energy >= ROOM_RULES.energyMax, ratePerSecond: ROOM_RULES.energyPerSecond }, seat);
+      if (targetPeeker.peeking) revealPeek(room, 1 - seat, events);
+      return events;
+    case 'huddle_end':
+      if (!player.huddle || player.turnKind !== 'huddle') return fail('not_huddling'), events;
+      accrueEnergy(room, now, events);
+      turnedBack(room, seat, now, events);
+      emit(events, 'energy', { value: player.energy, full: player.energy >= ROOM_RULES.energyMax }, seat);
+      return events;
+    case 'fake_turn':
+      if (room.phase !== 'call') return fail('not_call_phase'), events;
+      if (player.locked || player.turned || player.fakeTurns <= 0) return fail('fake_turn_unavailable'), events;
+      player.fakeTurns--;
+      player.turned = true;
+      player.turnKind = 'fake';
+      player.fakeTurnEndsAt = now + ROOM_RULES.fakeTurnMs;
+      player.energyUpdatedAt = now;
+      const fakeTarget = room.players[1 - seat];
+      if (fakeTarget.peekGraceUntil !== null) fakeTarget.peekGraceUntil = null;
+      emit(events, 'turn', { seat, turned: true, kind: 'fake', endsAt: player.fakeTurnEndsAt, remaining: player.fakeTurns });
+      if (fakeTarget.peeking) revealPeek(room, 1 - seat, events);
+      return events;
+    case 'peek_start': {
+      if (room.phase !== 'call') return fail('not_call_phase'), events;
+      player.peeking = true;
+      const target = room.players[1 - seat];
+      if (target.turned) revealPeek(room, seat, events);
+      else emit(events, 'peek_result', { valid: false, target: 1 - seat, lane: null, at: now }, seat);
+      return events;
+    }
+    case 'peek_end':
+      player.peeking = false;
+      player.peekGraceUntil = null;
+      emit(events, 'peek_ended', { seat }, seat);
+      return events;
+    case 'power':
+    case 'power_toggle': {
+      if (room.phase !== 'call') return fail('not_call_phase'), events;
+      if (player.huddle || player.turned || player.locked) return fail('power_unavailable'), events;
+      if (player.powerActive) {
+        player.powerActive = false;
+        emit(events, 'power', { active: false }, seat);
+        return events;
+      }
+      const role = room.roles.offense === seat ? 'offense' : 'defense';
+      if (player.energy < ROOM_RULES.energyMax) return fail('energy_not_full'), events;
+      if (player.powerUses[role] >= ROOM_RULES.powerLimit) return fail('power_limit'), events;
+      player.powerActive = true;
+      emit(events, 'power', { active: true, card: role === 'offense' ? '3-POINTER' : 'DOUBLE TEAM', role }, seat);
+      return events;
+    }
+    case 'report': {
+      if (room.phase !== 'play') return fail('not_play_phase'), events;
+      if (room.round.reports[seat]) return fail('report_already_received'), events;
+      if (seat === room.roles.offense) {
+        if (typeof action.passOpen !== 'boolean') return fail('invalid_pass_report'), events;
+        const progress = action.shotProgress === undefined ? 0.5 : action.shotProgress;
+        if (typeof progress !== 'number' || !Number.isFinite(progress) || progress < 0 || progress > 1) return fail('invalid_shot_progress'), events;
+        const timedOut = action.shotTimedOut === true;
+        const timing = SHOT_PROGRESS.has(action.shotTiming)
+          ? action.shotTiming
+          : shotResult(progress, timedOut);
+        room.round.reports[seat] = { passOpen: action.passOpen, shotTiming: timing };
+      } else {
+        const submitted = action.defenseTiming ?? action.timing;
+        const timing = submitted === 'STUFF' ? 'perfect' : submitted === 'FOUL' ? 'bad' : submitted;
+        if (!DEFENSE_TIMING.has(timing)) return fail('invalid_defense_timing'), events;
+        room.round.reports[seat] = { defenseTiming: timing };
+      }
+      emit(events, 'timing_reported', { seat }, 'both');
+      if (room.round.reports.every(Boolean)) resolvePlay(room, now, events);
+      return events;
+    }
+    default:
+      fail('unknown_action');
+      return events;
+  }
+}
+
+export const tickRoom = advanceRoom;
+export const handleRoomAction = roomAction;
