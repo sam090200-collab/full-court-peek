@@ -88,7 +88,7 @@ test('bloom stays restricted to tagged emitters and grading is the only sRGB out
   const ledFactory = worldSource.match(/const led = .*;/)[0];
   assert.doesNotMatch(ledFactory, /layers\.enable\(BLOOM_LAYER\)/);
   assert.match(worldSource, /this\.fx\.layers\.enable\(BLOOM_LAYER\)/);
-  assert.match(coachSource, /this\.glow\.layers\.enable\(BLOOM_LAYER\)/);
+  assert.match(coachSource, /bar\.layers\.enable\(BLOOM_LAYER\)/);
 });
 
 test('resize updates postprocessing targets and PiP is composited before the final grade pass', () => {

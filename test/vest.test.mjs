@@ -10,7 +10,7 @@ const bundle = await esbuild.build({
   bundle: true, format: 'esm', platform: 'browser', write: false,
   alias: { three: fileURLToPath(new URL('../vendor/three.module.js', import.meta.url)) },
 });
-const { createTrainingVest, selectVestVertices } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const { createTrainingVest } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const loaderBundle = await esbuild.build({
   entryPoints: [fileURLToPath(new URL('../vendor/loaders/GLTFLoader.js', import.meta.url))],
   bundle: true, format: 'esm', platform: 'browser', write: false,
@@ -80,176 +80,196 @@ function fixture(withGrowthCases = false) {
   return { root, mesh, groups, bones };
 }
 
-function bindLandmarks(mesh, root) {
-  root.updateMatrixWorld(true);
-  const rootInverse = root.matrixWorld.clone().invert();
-  const bindToRoot = rootInverse.multiply(mesh.bindMatrix);
-  const bonePositions = new Map(), inverse = new THREE.Matrix4();
-  for (let i = 0; i < mesh.skeleton.bones.length; i++) {
-    const name = mesh.skeleton.bones[i].name.replace(/^mixamorig:?/, '').replace(/^Chest$/, 'Spine1').replace(/^UpperChest$/, 'Spine2')
-      .replace(/^Left_Shoulder$/, 'LeftShoulder').replace(/^Right_Shoulder$/, 'RightShoulder');
-    inverse.copy(mesh.skeleton.boneInverses[i]).invert().premultiply(bindToRoot);
-    bonePositions.set(name, new THREE.Vector3().setFromMatrixPosition(inverse));
-  }
-  const hips = bonePositions.get('Hips'), neck = bonePositions.get('Neck');
-  const shoulders = [bonePositions.get('LeftShoulder'), bonePositions.get('RightShoulder')].filter(Boolean);
-  const bodyBones = [...bonePositions].filter(([name]) => /^(Hips|Spine|Spine1|Spine2|Neck|Head|LeftUpLeg|RightUpLeg|LeftLeg|RightLeg|LeftFoot|RightFoot|LeftToeBase|RightToeBase)$/.test(name));
-  const bodyHeight = Math.max(...bodyBones.map(([, p]) => p.y)) - Math.min(...bodyBones.map(([, p]) => p.y));
-  const shoulderHalfWidth = shoulders.length === 2 ? shoulders[0].distanceTo(shoulders[1]) * 0.5
-    : shoulders.length ? shoulders[0].distanceTo(hips) : bodyHeight * 0.14;
-  const halfWidth = THREE.MathUtils.clamp(shoulderHalfWidth || bodyHeight * 0.14, bodyHeight * 0.14, bodyHeight * 0.35);
-  const shoulderY = shoulders.length ? shoulders.reduce((sum, shoulder) => sum + shoulder.y, 0) / shoulders.length : hips.y + bodyHeight * 0.25;
-  return { bindToRoot, bonePositions, hips, neck, bodyHeight, halfWidth, armpitY: shoulderY - bodyHeight * 0.06 };
+function makeDocument(context) {
+  return { createElement: () => ({ getContext: () => context }) };
 }
 
-function torsoCoverage(mesh, vest, root) {
-  const landmarks = bindLandmarks(mesh, root), { bindToRoot, hips, neck, bodyHeight, armpitY } = landmarks;
-  const position = mesh.geometry.getAttribute('position'), index = mesh.geometry.getIndex();
-  const skinIndex = mesh.geometry.getAttribute('skinIndex'), skinWeight = mesh.geometry.getAttribute('skinWeight');
-  const vertexCount = index ? index.count : position.count, radius = landmarks.halfWidth * 1.3;
-  const torsoTop = neck ? neck.y - bodyHeight * 0.035 : hips.y + bodyHeight * 0.32;
-  const hem = hips.y - bodyHeight * 0.045, top = Math.min(torsoTop, armpitY);
-  const selected = new Set(vest.geometry.userData.vestSourceTriangles);
-  const areas = { front: 0, back: 0, coveredFront: 0, coveredBack: 0, interiorCandidates: 0, interiorHoles: 0 };
-  for (let i = 0; i + 2 < vertexCount; i += 3) {
-    const ids = [index ? index.getX(i) : i, index ? index.getX(i + 1) : i + 1, index ? index.getX(i + 2) : i + 2];
-    const safe = ids.every((id) => {
-      let excluded = 0, hand = 0;
-      for (let component = 0; component < skinIndex.itemSize; component++) {
-        const role = mesh.skeleton.bones[getComponent(skinIndex, id, component)]?.name.replace(/^mixamorig:?/, '').replace(/_/g, '');
-        const weight = getComponent(skinWeight, id, component);
-        if (/^(Neck|Head)|ForeArm|Hand|UpLeg|Leg|Foot|Toe/i.test(role || '')) excluded += weight;
-        if (/Hand/i.test(role || '')) hand += weight;
+function makeRecordingContext() {
+  const calls = [];
+  const context = {
+    calls,
+    font: '',
+    fillRect() {},
+    measureText(text) {
+      const size = Number(this.font.match(/900 ([\d.]+)px/)?.[1] || 0);
+      return { width: String(text).length * size * 0.6 };
+    },
+    strokeText(text, x, y, maxWidth) { calls.push({ type: 'stroke', text, x, y, maxWidth, font: this.font }); },
+    fillText(text, x, y, maxWidth) { calls.push({ type: 'fill', text, x, y, maxWidth, font: this.font }); },
+  };
+  return context;
+}
+
+function roleForTest(name) {
+  return name.replace(/^mixamorig:?/, '').replace(/^Chest$/, 'Spine1').replace(/^UpperChest$/, 'Spine2')
+    .replace(/^Left_Shoulder$/, 'LeftShoulder').replace(/^Right_Shoulder$/, 'RightShoulder')
+    .replace(/^Left_UpperArm$/, 'LeftArm').replace(/^Right_UpperArm$/, 'RightArm')
+    .replace(/^Left_LowerArm$/, 'LeftForeArm').replace(/^Right_LowerArm$/, 'RightForeArm')
+    .replace(/^Left_Hand$/, 'LeftHand').replace(/^Right_Hand$/, 'RightHand')
+    .replace(/^Left_UpperLeg$/, 'LeftUpLeg').replace(/^Right_UpperLeg$/, 'RightUpLeg')
+    .replace(/^Left_LowerLeg$/, 'LeftLeg').replace(/^Right_LowerLeg$/, 'RightLeg')
+    .replace(/^Left_Foot$/, 'LeftFoot').replace(/^Right_Foot$/, 'RightFoot')
+    .replace(/^Left_Toes$/, 'LeftToeBase').replace(/^Right_Toes$/, 'RightToeBase');
+}
+
+function torsoSurface(mesh, root) {
+  root.updateMatrixWorld(true);
+  const bindToRoot = new THREE.Matrix4().multiplyMatrices(new THREE.Matrix4().copy(root.matrixWorld).invert(), mesh.bindMatrix);
+  const bonePositions = new Map();
+  mesh.skeleton.bones.forEach((bone, index) => {
+    const role = roleForTest(bone.name);
+    if (!bonePositions.has(role)) bonePositions.set(role, new THREE.Vector3().setFromMatrixPosition(
+      new THREE.Matrix4().multiplyMatrices(bindToRoot, new THREE.Matrix4().copy(mesh.skeleton.boneInverses[index]).invert())));
+  });
+  const axis = ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck'].map((name) => bonePositions.get(name)).filter(Boolean).sort((a, b) => a.y - b.y);
+  const hips = bonePositions.get('Hips'), neck = bonePositions.get('Neck'), trunkLength = neck.y - hips.y;
+  const centerAt = (y) => {
+    let upper = axis.findIndex((point) => point.y >= y);
+    if (upper <= 0) return (axis[upper < 0 ? axis.length - 1 : 0]).clone().setY(y);
+    const a = axis[upper - 1], b = axis[upper], span = b.y - a.y;
+    return a.clone().lerp(b, span > 1e-8 ? THREE.MathUtils.clamp((y - a.y) / span, 0, 1) : 0).setY(y);
+  };
+  const shoulders = ['LeftShoulder', 'RightShoulder'].map((name) => bonePositions.get(name)).filter(Boolean);
+  const shoulderHalfWidth = shoulders.length === 2 ? Math.hypot(shoulders[0].x - shoulders[1].x, shoulders[0].z - shoulders[1].z) * 0.5 : trunkLength * 0.22;
+  const radiusLimit = Math.max(shoulderHalfWidth * 1.8, trunkLength * 0.5);
+  const position = mesh.geometry.getAttribute('position'), skinIndex = mesh.geometry.getAttribute('skinIndex'), skinWeight = mesh.geometry.getAttribute('skinWeight');
+  const allowed = new Set(['Hips', 'Spine', 'Spine1', 'Spine2', 'LeftShoulder', 'RightShoulder', 'Neck']);
+  const points = [];
+  for (let vertex = 0; vertex < position.count; vertex++) {
+    let torsoWeight = 0, otherWeight = 0;
+    for (let component = 0; component < skinIndex.itemSize; component++) {
+      const weight = getComponent(skinWeight, vertex, component);
+      if (weight <= 1e-5) continue;
+      if (allowed.has(roleForTest(mesh.skeleton.bones[getComponent(skinIndex, vertex, component)].name))) torsoWeight += weight;
+      else otherWeight += weight;
+    }
+    if (torsoWeight < 0.6 || otherWeight > 0.4) continue;
+    const point = new THREE.Vector3().fromBufferAttribute(position, vertex).applyMatrix4(bindToRoot), center = centerAt(point.y);
+    if (point.y < hips.y - trunkLength * 0.12 || point.y > neck.y + trunkLength * 0.03) continue;
+    const radius = Math.hypot(point.x - center.x, point.z - center.z);
+    if (radius > radiusLimit * 1.8) continue;
+    points.push({ vertex, y: point.y, radius, angle: Math.atan2(point.x - center.x, point.z - center.z) });
+  }
+  return { bindToRoot, points, centerAt, trunkLength };
+}
+
+function assertVestOutsideNearbyTorso(vest, root, label) {
+  let surface = null;
+  root.traverse((object) => {
+    if (object.uuid === vest.geometry.userData.vestSourceUUID) surface = torsoSurface(object, root);
+  });
+  assert.ok(surface?.points.length, 'a weighted torso surface is available');
+  assert.equal(surface.points.length, vest.geometry.userData.vestSourcePointCount, 'test uses the same weighted torso point set as generation');
+  const position = vest.geometry.getAttribute('position');
+  let checked = 0, covered = 0;
+  const failures = [];
+  for (let vertex = 0; vertex < position.count; vertex++) {
+    const point = new THREE.Vector3().fromBufferAttribute(position, vertex).applyMatrix4(surface.bindToRoot), center = surface.centerAt(point.y);
+    const radius = Math.hypot(point.x - center.x, point.z - center.z), angle = Math.atan2(point.x - center.x, point.z - center.z);
+    let nearbyOuterRadius = -Infinity;
+    for (const sample of surface.points) {
+      const delta = Math.atan2(Math.sin(angle - sample.angle), Math.cos(angle - sample.angle));
+      if (Math.abs(sample.y - point.y) <= surface.trunkLength * 0.04 && Math.abs(delta) <= 0.16
+        && Math.abs(sample.radius - radius) <= surface.trunkLength * 0.08) {
+        nearbyOuterRadius = Math.max(nearbyOuterRadius, sample.radius);
       }
-      return excluded <= 0.5 && hand <= 0.2;
-    });
-    if (!safe) continue;
-    const points = ids.map((id) => new THREE.Vector3().fromBufferAttribute(position, id).applyMatrix4(bindToRoot));
-    const edgeA = new THREE.Vector3().subVectors(points[1], points[0]), edgeB = new THREE.Vector3().subVectors(points[2], points[0]);
-    const face = edgeA.clone().cross(edgeB), area = face.length() * 0.5;
-    if (!(area > 1e-8) || Math.abs(face.z) / (2 * area) < 0.25) continue;
-    const center = points[0].clone().add(points[1]).add(points[2]).multiplyScalar(1 / 3);
-    if (!points.every((point) => point.y >= hem && point.y <= top && Math.hypot(point.x - hips.x, point.z - hips.z) <= radius)) continue;
-    const front = face.z > 0, region = front ? 'front' : 'back';
-    areas[region] += area;
-    if (selected.has(i / 3)) areas[front ? 'coveredFront' : 'coveredBack'] += area;
-    if (center.y >= hips.y + bodyHeight * 0.08 && center.y <= top - bodyHeight * 0.08
-      && Math.hypot(center.x - hips.x, center.z - hips.z) <= landmarks.halfWidth * 0.9) {
-      areas.interiorCandidates++;
-      if (!selected.has(i / 3)) areas.interiorHoles++;
+    }
+    if (Number.isFinite(nearbyOuterRadius)) {
+      checked++;
+      if (radius > nearbyOuterRadius + surface.trunkLength * 0.001) covered++;
+      else if (failures.length < 8) failures.push({ vertex, y: point.y, radius, nearbyOuterRadius, gap: radius - nearbyOuterRadius });
     }
   }
-  return areas;
+  assert.ok(checked >= position.count * 0.7, `${label}: nearby torso samples cover ${checked}/${position.count} shell vertices from ${surface.points.length} source vertices`);
+  assert.equal(covered, checked, `${label} (trunk ${surface.trunkLength}, limit ${vest.geometry.userData.vestRadiusLimit}): ${covered}/${checked} shell vertices clear nearby weighted torso vertices: ${JSON.stringify(failures)}`);
 }
 
-function skinnedModelBounds(root) {
-  root.updateMatrixWorld(true);
-  const bounds = new THREE.Box3(), position = new THREE.Vector3();
-  root.traverse((mesh) => {
-    if (!mesh.isSkinnedMesh || mesh.name.startsWith('TrainingVest-')) return;
-    mesh.skeleton.update();
-    const attribute = mesh.geometry.getAttribute('position');
-    for (let i = 0; i < attribute.count; i++) {
-      position.fromBufferAttribute(attribute, i);
-      bounds.expandByPoint(mesh.boneTransform(i, position).applyMatrix4(mesh.matrixWorld));
+function assertVestGeometry(vest, { frontDirection = false } = {}) {
+  const { geometry } = vest, position = geometry.getAttribute('position');
+  assert.equal(position.count, 48 * 14);
+  assert.equal(geometry.userData.vestVertexCount, 48 * 14);
+  assert.equal(geometry.userData.vestSegmentCount, 48);
+  assert.equal(geometry.userData.vestRingCount, 14);
+  assert.ok(Array.from(position.array).every(Number.isFinite), 'all shell positions are finite');
+  assert.ok(Array.from(geometry.getAttribute('normal').array).every(Number.isFinite), 'all normals are finite');
+  const [minRadius, maxRadius] = geometry.userData.vestRadiusRange;
+  assert.ok(Number.isFinite(minRadius) && Number.isFinite(maxRadius) && minRadius > 0);
+  assert.ok(maxRadius <= geometry.userData.vestRadiusLimit + 1e-6);
+  assert.ok(maxRadius <= geometry.userData.vestTrunkLength * 1.05, 'radius remains bounded close to the torso');
+  const uv = geometry.getAttribute('uv');
+  for (let row = 0; row < 14; row++) {
+    assert.equal(uv.getX(row * 48 + 12), 0.25, 'front number center uses a dedicated UV center');
+    assert.equal(uv.getX(row * 48 + 36), 0.75, 'back number center uses a dedicated UV center');
+  }
+  if (frontDirection) {
+    const front = new THREE.Vector3().fromBufferAttribute(position, 12 * 48 + 6);
+    const back = new THREE.Vector3().fromBufferAttribute(position, 36);
+    assert.ok(front.z > back.z, 'u=0.25 faces +Z, the character front');
+  }
+  const skinIndex = geometry.getAttribute('skinIndex'), skinWeight = geometry.getAttribute('skinWeight');
+  const allowed = /^(Hips|Spine|Spine1|Spine2|Neck|LeftShoulder|RightShoulder)$/;
+  for (let vertex = 0; vertex < position.count; vertex++) {
+    let total = 0;
+    for (let component = 0; component < skinIndex.itemSize; component++) {
+      const weight = getComponent(skinWeight, vertex, component);
+      total += weight;
+      if (weight > 1e-6) assert.match(boneRoleForTest(vest.skeleton.bones[getComponent(skinIndex, vertex, component)].name), allowed);
     }
-  });
-  return bounds;
+    assert.ok(Math.abs(total - 1) < 1e-4, `vertex ${vertex} skin weights are normalized`);
+  }
 }
 
-test('vest selection keeps torso and shoulder vertices while excluding head, neck, hands, legs, and distant cape', () => {
-  const f = fixture(true), selected = selectVestVertices(f.mesh, { root: f.root });
-  for (const group of ['torso', 'shoulder']) {
-    const start = f.groups[group];
-    assert.deepEqual(Array.from(selected.slice(start, start + 3)), [1, 1, 1], `${group} remains covered`);
-  }
-  for (const group of ['head', 'neck', 'neckline', 'hand', 'finger', 'leg', 'cape']) {
-    const start = f.groups[group];
-    assert.deepEqual(Array.from(selected.slice(start, start + 3)), [0, 0, 0], `${group} is excluded`);
-  }
-  const arm = f.groups.upperArm;
-  assert.deepEqual(Array.from(selected.slice(arm, arm + 3)), [1, 1, 1], 'upper-arm weighting is allowed close to the torso');
-  const partial = f.groups.partial;
-  assert.deepEqual(Array.from(selected.slice(partial, partial + 3)), [1, 1, 0], 'region selection preserves the two in-region vertices of an edge triangle');
-});
+function boneRoleForTest(name) {
+  return name.replace(/^mixamorig:?/, '').replace(/^Chest$/, 'Spine1').replace(/^UpperChest$/, 'Spine2')
+    .replace(/^Left_Shoulder$/, 'LeftShoulder').replace(/^Right_Shoulder$/, 'RightShoulder');
+}
 
-test('vest triangle closure includes two-of-three faces and smooths their exposed boundary', () => {
-  const f = fixture(true), previousDocument = globalThis.document;
-  const context = { fillRect() {}, save() {}, restore() {}, translate() {}, scale() {}, strokeText() {}, fillText() {} };
-  globalThis.document = { createElement: () => ({ getContext: () => context }) };
+test('vest uses a fixed, smooth cylindrical shell with front-facing UVs and torso-only weights', () => {
+  const f = fixture(true), previousDocument = globalThis.document, context = makeRecordingContext();
+  globalThis.document = makeDocument(context);
   try {
     const vest = createTrainingVest(f.root, { color: 0x2f7bff, number: 4 });
-    assert.ok(vest.geometry.userData.vestSourceTriangles.includes(f.groups.partial / 3), 'two selected vertices close the triangle');
-    assert.ok(vest.geometry.userData.vestTriangleCount >= 4, 'disconnected torso/strap pieces survive alongside the connected region');
-    assert.ok(vest.geometry.userData.vestSmoothedBoundaryCount > 0, 'boundary vertices are Laplacian-smoothed');
-    assert.ok(vest.material.every((material) => material.polygonOffset && material.polygonOffsetFactor < 0), 'depth bias keeps the vest above clothing');
-  } finally {
-    if (previousDocument === undefined) delete globalThis.document;
-    else globalThis.document = previousDocument;
-  }
-});
-
-test('vest selection measures bones in bind space when mesh and live skeleton scales differ', () => {
-  const f = fixture(), position = f.mesh.geometry.getAttribute('position');
-  for (let i = 0; i < position.count; i++) {
-    position.setXYZ(i, position.getX(i) * 4, position.getY(i) * 4, position.getZ(i) * 4);
-  }
-  position.needsUpdate = true;
-  f.bones.forEach((bone, i) => {
-    const bindPose = bone.matrixWorld.clone();
-    bindPose.elements[12] *= 4; bindPose.elements[13] *= 4; bindPose.elements[14] *= 4;
-    f.mesh.skeleton.boneInverses[i].copy(bindPose.invert());
-  });
-  const selected = selectVestVertices(f.mesh, { root: f.root });
-  for (const group of ['torso', 'shoulder']) {
-    const start = f.groups[group];
-    assert.deepEqual(Array.from(selected.slice(start, start + 3)), [1, 1, 1], `${group} remains covered in bind space`);
-  }
-});
-
-test('selection uses bind-pose bone positions even when the live skeleton is posed', () => {
-  const f = fixture(), before = selectVestVertices(f.mesh, { root: f.root });
-  f.bones[0].position.y += 1;
-  f.root.updateMatrixWorld(true);
-  const after = selectVestVertices(f.mesh, { root: f.root });
-  assert.deepEqual(after, before);
-});
-
-test('generated vest is offset over the clothes and shares the source skeleton and skin weights', () => {
-  const f = fixture(), previousDocument = globalThis.document;
-  const context = { fillRect() {}, save() {}, restore() {}, translate() {}, scale() {}, strokeText() {}, fillText() {} };
-  globalThis.document = { createElement: () => ({ getContext: () => context }) };
-  try {
-    f.root.scale.setScalar(1.7);
-    f.root.updateMatrixWorld(true);
-    const vest = createTrainingVest(f.root, { color: 0x2f7bff, number: 4 });
-    assert.ok(vest, 'selected torso triangles produce a vest');
+    assert.ok(vest, 'fixture produces a vest');
     assert.equal(vest.skeleton, f.mesh.skeleton);
-    assert.equal(vest.geometry.getAttribute('skinIndex').count, vest.geometry.getAttribute('position').count);
-    assert.equal(vest.geometry.getAttribute('skinWeight').count, vest.geometry.getAttribute('position').count);
-    assert.deepEqual(Array.from(vest.geometry.getAttribute('skinWeight').array), [
-      ...f.mesh.geometry.getAttribute('skinWeight').array.slice(0, 12),
-      ...f.mesh.geometry.getAttribute('skinWeight').array.slice(12, 24),
-    ]);
-    assert.ok(Math.abs(vest.geometry.getAttribute('position').getZ(0) - 0.126) < 1e-6, 'shell offset is 2.5% of source geometry height despite a scaled root');
-    assert.equal(vest.geometry.userData.vestTriangleCount, 2);
+    assertVestGeometry(vest, { frontDirection: true });
+    assert.ok(vest.material.side === THREE.DoubleSide && vest.material.roughness > 0.8);
+    assert.ok(vest.material.polygonOffset && vest.material.polygonOffsetFactor < 0);
+    const front = context.calls.find((call) => call.type === 'fill' && call.x === 256);
+    const back = context.calls.find((call) => call.type === 'fill' && call.x === 768);
+    assert.ok(front && back, 'front and back jersey numbers are drawn');
+    assert.equal(front.maxWidth, 1024 * 0.25 * 0.35, 'front number targets 35% of the front panel width');
+    assert.ok(Number(front.font.match(/900 ([\d.]+)px/)?.[1]) > 48, 'front number uses the larger fitted font');
+    assert.equal(back.maxWidth, 1024 * 0.18, 'back number retains its existing width');
+    assert.match(back.font, /900 120px/, 'back number retains its existing font size');
   } finally {
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;
   }
 });
 
-test('six fixed player numbers are assigned at team creation and vest creation stays opt-in', () => {
+test('vest geometry is based on bind-pose landmarks rather than the live pose', () => {
+  const f = fixture(), previousDocument = globalThis.document;
+  globalThis.document = makeDocument(makeRecordingContext());
+  try {
+    const before = createTrainingVest(f.root, { color: 0x2f7bff, number: 7 }).geometry.getAttribute('position').array.slice();
+    f.bones[0].position.y += 1; f.root.updateMatrixWorld(true);
+    const after = createTrainingVest(f.root, { color: 0x2f7bff, number: 7 }).geometry.getAttribute('position').array;
+    assert.deepEqual(after, before);
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+});
+
+test('six fixed player numbers use the shared opt-in vest factory', () => {
   assert.match(worldSource, /team \? \[3, 8, 23\] : \[4, 7, 11\]/);
   assert.match(worldSource, /if \(number != null\) createTrainingVest/);
   assert.doesNotMatch(worldSource, /fcpBand|fcpPlane|fcpHand|fcp-jersey/);
 });
 
-test('all six real player GLBs produce a substantial vest sharing their skeleton', async () => {
-  const previousDocument = globalThis.document;
-  const previousImage = globalThis.Image;
-  const previousSelf = globalThis.self;
-  const context = { fillRect() {}, save() {}, restore() {}, translate() {}, scale() {}, strokeText() {}, fillText() {} };
+test('all six player GLBs produce fixed-topology vests sharing only torso bones and clear nearby clothing', async () => {
+  const previousDocument = globalThis.document, previousImage = globalThis.Image, previousSelf = globalThis.self;
+  const context = makeRecordingContext();
   const image = () => {
     const listeners = new Map();
     return {
@@ -261,10 +281,7 @@ test('all six real player GLBs produce a substantial vest sharing their skeleton
   };
   globalThis.Image = class { constructor() { return image(); } };
   globalThis.self = globalThis;
-  globalThis.document = {
-    createElement: () => ({ getContext: () => context }),
-    createElementNS: () => image(),
-  };
+  globalThis.document = { ...makeDocument(context), createElementNS: () => image() };
   try {
     for (let i = 1; i <= 6; i++) {
       const filename = readdirSync(new URL('../assets/', import.meta.url)).find((name) => name.startsWith(`m3d-npc-class${i}-`) && name.endsWith('.glb'));
@@ -275,70 +292,11 @@ test('all six real player GLBs produce a substantial vest sharing their skeleton
       let source;
       gltf.scene.traverse((object) => { if (!source && object.isSkinnedMesh) source = object; });
       assert.ok(source, `class ${i} contains a skinned mesh`);
-      const sourceSkinIndex = source.geometry.getAttribute('skinIndex'), sourceSkinWeight = source.geometry.getAttribute('skinWeight');
-      for (let vertex = 0; vertex < sourceSkinIndex.count; vertex++) {
-        for (let component = 0; component < sourceSkinIndex.itemSize; component++) {
-          if (getComponent(sourceSkinWeight, vertex, component) > 0) {
-            const boneIndex = getComponent(sourceSkinIndex, vertex, component);
-            assert.ok(source.skeleton.bones[boneIndex], `class ${i} source vertex ${vertex} references bone ${boneIndex} of ${source.skeleton.bones.length}`);
-          }
-        }
-      }
       const vest = createTrainingVest(gltf.scene, { color: 0x2f7bff, number: i });
       assert.ok(vest, `class ${i} produces a vest`);
-      assert.equal(vest.skeleton, source.skeleton, `class ${i} vest shares its skeleton`);
-      assert.ok(vest.geometry.userData.vestTriangleCount >= 100, `class ${i} vest has enough triangles (${vest.geometry.userData.vestTriangleCount})`);
-      assert.ok(vest.geometry.userData.vestTriangleCount < source.geometry.getIndex().count / 3, `class ${i} vest is a torso subset`);
-
-      source.geometry.computeBoundingBox();
-      const sourcePosition = source.geometry.getAttribute('position'), sourceIndex = source.geometry.getIndex();
-      const acceptedBounds = new THREE.Box3();
-      for (const triangle of vest.geometry.userData.vestSourceTriangles) {
-        for (let corner = 0; corner < 3; corner++) {
-          const streamIndex = triangle * 3 + corner, vertex = sourceIndex ? sourceIndex.getX(streamIndex) : streamIndex;
-          acceptedBounds.expandByPoint(new THREE.Vector3().fromBufferAttribute(sourcePosition, vertex));
-        }
-      }
-      const geometryHeight = source.geometry.boundingBox.max.y - source.geometry.boundingBox.min.y, margin = geometryHeight * 0.05;
-      for (const axis of ['x', 'y', 'z']) {
-        assert.ok(vest.geometry.boundingBox.min[axis] >= acceptedBounds.min[axis] - margin, `class ${i} vest minimum ${axis} stays near selected source geometry`);
-        assert.ok(vest.geometry.boundingBox.max[axis] <= acceptedBounds.max[axis] + margin, `class ${i} vest maximum ${axis} stays near selected source geometry`);
-      }
-      const coverage = torsoCoverage(source, vest, gltf.scene);
-      assert.ok(coverage.front > 0 && coverage.back > 0, `class ${i} has measurable front and back torso-band areas`);
-      assert.ok(coverage.front > 0 && coverage.coveredFront / coverage.front >= 0.7,
-        `class ${i} front vest covers >=70% of torso-band surface (${(100 * coverage.coveredFront / coverage.front).toFixed(1)}%)`);
-      assert.ok(coverage.back > 0 && coverage.coveredBack / coverage.back >= 0.7,
-        `class ${i} back vest covers >=70% of torso-band surface (${(100 * coverage.coveredBack / coverage.back).toFixed(1)}%)`);
-      assert.ok(coverage.interiorCandidates > 0, `class ${i} has measurable interior torso faces`);
-      assert.ok(coverage.interiorHoles <= 3, `class ${i} has no interior gaps larger than three triangles (${coverage.interiorHoles}/${coverage.interiorCandidates})`);
-
-      const modelBounds = skinnedModelBounds(gltf.scene);
-      const fit = new THREE.Group(); fit.scale.setScalar(1.95 / modelBounds.getSize(new THREE.Vector3()).y);
-      fit.position.y = -modelBounds.min.y * fit.scale.y; fit.add(gltf.scene); fit.updateMatrixWorld(true);
-      source.skeleton.update();
-      const spine1 = source.skeleton.bones.find((bone) => /(?:Spine1|Chest)$/i.test(bone.name));
-      assert.ok(spine1, `class ${i} has a Spine1 bone`);
-      const vestBounds = new THREE.Box3(), skinnedPosition = new THREE.Vector3();
-      const vestPosition = vest.geometry.getAttribute('position'), vestSkinIndex = vest.geometry.getAttribute('skinIndex'), vestSkinWeight = vest.geometry.getAttribute('skinWeight');
-      for (let vertex = 0; vertex < vestPosition.count; vertex++) {
-        for (let component = 0; component < vestSkinIndex.itemSize; component++) {
-          if (getComponent(vestSkinWeight, vertex, component) > 0) {
-            const boneIndex = getComponent(vestSkinIndex, vertex, component);
-            assert.ok(vest.skeleton.bones[boneIndex], `class ${i} vertex ${vertex} references bone ${boneIndex} of ${vest.skeleton.bones.length}`);
-          }
-        }
-        skinnedPosition.fromBufferAttribute(vestPosition, vertex);
-        vest.boneTransform(vertex, skinnedPosition);
-        assert.ok([skinnedPosition.x, skinnedPosition.y, skinnedPosition.z].every(Number.isFinite), `class ${i} vertex ${vertex} has finite skinned coordinates (${skinnedPosition.toArray()})`);
-        skinnedPosition.applyMatrix4(vest.matrixWorld);
-        assert.ok([skinnedPosition.x, skinnedPosition.y, skinnedPosition.z].every(Number.isFinite), `class ${i} vertex ${vertex} has finite world coordinates (${skinnedPosition.toArray()}; matrix=${vest.matrixWorld.elements})`);
-        vestBounds.expandByPoint(skinnedPosition);
-      }
-      const vestCenter = vestBounds.getCenter(new THREE.Vector3());
-      const spinePosition = spine1.getWorldPosition(new THREE.Vector3());
-      const spineDistance = vestCenter.distanceTo(spinePosition);
-      assert.ok(spineDistance <= 0.15, `class ${i} skinned vest center is within 15 cm of Spine1 (${spineDistance.toFixed(3)} m; center=${vestCenter.toArray().map((n) => n.toFixed(3))}, spine=${spinePosition.toArray().map((n) => n.toFixed(3))}, modelHeight=${modelBounds.getSize(new THREE.Vector3()).y.toFixed(3)}, fitScale=${fit.scale.y.toFixed(3)})`);
+      assert.equal(vest.skeleton, source.skeleton);
+      assertVestGeometry(vest);
+      assertVestOutsideNearbyTorso(vest, gltf.scene, `class ${i}`);
     }
   } finally {
     if (previousDocument === undefined) delete globalThis.document;

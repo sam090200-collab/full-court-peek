@@ -28,7 +28,8 @@ export class Coach {
     const a = this.actor = new Actor(proto, { height: 2.4, idle: 'direct' });
     a.pos.copy(POS); a.yaw = a.tyaw = YAW_WATCH; world.scene.add(a.root);
     const B = (n) => a.model.getObjectByName(proto.R.bones[n].name);
-    this.arm = B('RightArm'); this.fore = B('RightForeArm'); this.hand = B('RightHand'); this.handRest = this.hand.quaternion.clone(); this.armRest = this.arm.quaternion.clone(); this.foreRest = this.fore.quaternion.clone();
+    this.arm = B('RightArm'); this.fore = B('RightForeArm'); this.hand = B('RightHand'); this.handRig = a.hands.find((hand) => hand.side === 'Right');
+    this.handRest = this.hand.quaternion.clone(); this.armRest = this.arm.quaternion.clone(); this.foreRest = this.fore.quaternion.clone();
 
     // 戰術板（拿在右手）：正面是紙，背面是木板
     // 板子正面：從遠處看不清楚，所以只畫一個大問號（真正的戰術要按住偷看才會放大顯示）
@@ -39,8 +40,19 @@ export class Coach {
     const paper = new THREE.CanvasTexture(c); paper.encoding = THREE.sRGBEncoding;
     const brown = new THREE.MeshLambertMaterial({ color: 0x8a5a2b }), edge = new THREE.MeshLambertMaterial({ color: 0x5c3b1c });
     const board = this.board = new THREE.Mesh(new THREE.BoxGeometry(0.62, BOARD_H, 0.035), [edge, edge, edge, edge, new THREE.MeshBasicMaterial({ map: paper }), brown]);
-    this.glow = new THREE.Mesh(new THREE.PlaneGeometry(0.84, 1.02), new THREE.MeshBasicMaterial({ color: 0x39d98a, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }));
-    this.glow.layers.enable(BLOOM_LAYER);
+    this.glow = new THREE.Group(); this.glow.visible = false;
+    this.glowMaterial = new THREE.MeshBasicMaterial({ color: 0x39d98a, transparent: true, opacity: 0.8, depthWrite: false, toneMapped: false });
+    const frameWidth = 0.66, frameHeight = BOARD_H + 0.04, frameThickness = 0.009, frameDepth = 0.012;
+    const frameBars = [
+      [frameWidth, frameThickness, frameDepth, 0, frameHeight * 0.5],
+      [frameWidth, frameThickness, frameDepth, 0, -frameHeight * 0.5],
+      [frameThickness, frameHeight, frameDepth, -frameWidth * 0.5, 0],
+      [frameThickness, frameHeight, frameDepth, frameWidth * 0.5, 0],
+    ];
+    for (const [width, height, depth, x, y] of frameBars) {
+      const bar = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), this.glowMaterial);
+      bar.position.set(x, y, -0.024); bar.layers.enable(BLOOM_LAYER); this.glow.add(bar);
+    }
     board.add(this.glow); a.root.add(board);
     this.bk = 0; this.qa = new THREE.Quaternion(); this.qb = new THREE.Quaternion();
     const m = new THREE.Matrix4();
@@ -61,7 +73,9 @@ export class Coach {
 
     // 板凳球員（他轉身講話的對象）
     this.subs = subProtos.map((p, i) => { const s = new Actor(p, { height: 1.85, color: world.themColor, idle: 'clap' }); s.pos.set(9.6, 0, -8.7 + i * 3.4); s.yaw = s.tyaw = -Math.PI / 2; world.scene.add(s.root); return s; });
-    this._a = new THREE.Vector3(); this._b = new THREE.Vector3(); this._d = new THREE.Vector3(); this._q = new THREE.Quaternion(); this._w = new THREE.Quaternion(); this._p = new THREE.Quaternion();
+    this._a = new THREE.Vector3(); this._b = new THREE.Vector3(); this._d = new THREE.Vector3();
+    this._handAnchor = new THREE.Vector3(); this._fingerCenter = new THREE.Vector3();
+    this._q = new THREE.Quaternion(); this._w = new THREE.Quaternion(); this._p = new THREE.Quaternion();
     this.reset();
   }
   reset() { this.state = 'watch'; this.t = rnd(2.5, 3.5); this.feints = 0; this.actor.play('direct', { force: true }); }
@@ -133,15 +147,27 @@ export class Coach {
     // 拿板子的手：手腕固定（不跟著講話動作亂揮），手指握緊一點
     this.hand.quaternion.copy(this.handRest); this.hand.updateMatrixWorld(true); a.curlFingers(1.5);
     this.board.quaternion.copy(this.qa).slerp(this.qb, k);
-    this.hand.getWorldPosition(d); a.root.worldToLocal(d);
-    // 手握的那一邊：k=0 握下緣（板子往上伸）、k=1 握上緣（板子往下垂）
-    this.board.position.copy(d).addScaledVector(this._a.set(0, 1, 0).applyQuaternion(this.board.quaternion), BOARD_H * 0.46 * (1 - 2 * k));
+    this.hand.getWorldPosition(this._handAnchor); a.root.worldToLocal(this._handAnchor);
+    if (this.handRig?.ch.length) {
+      this._fingerCenter.set(0, 0, 0);
+      for (const finger of this.handRig.ch) {
+        finger[0].getWorldPosition(this._b); a.root.worldToLocal(this._b); this._fingerCenter.add(this._b);
+      }
+      this._fingerCenter.multiplyScalar(1 / this.handRig.ch.length);
+      this._handAnchor.lerp(this._fingerCenter, 0.55);
+    }
+    // 板緣卡在掌心與指根之間，板面在手掌前方；背對時由彎曲手指扣住上緣。
+    const boardUp = this._a.set(0, 1, 0).applyQuaternion(this.board.quaternion);
+    const boardNormal = this._b.set(0, 0, 1).applyQuaternion(this.board.quaternion);
+    this.board.position.copy(this._handAnchor).addScaledVector(boardUp, BOARD_H * 0.5 * (1 - 2 * k))
+      .addScaledVector(boardNormal, 0.04);
 
     // 訊號
     const cm = this.cone.material, pulse = 0.5 + 0.5 * Math.sin(now / 90);
     if (st === 'watch') { cm.color.setHex(0xff4d5e); cm.opacity = 0.26; } else if (st === 'sus') { cm.color.setHex(0xffd23a); cm.opacity = 0.25 + 0.3 * pulse; } else { cm.color.setHex(0x39d98a); cm.opacity = 0.12; }
-    this.glow.material.opacity = st === 'away' ? 0.55 + 0.35 * Math.sin(now / 160) : st === 'sus' ? 0.3 : 0;
-    this.glow.material.color.setHex(st === 'sus' ? 0xffd23a : 0x39d98a);
+    this.glow.visible = st === 'away';
+    this.glowMaterial.opacity = 0.55 + 0.35 * Math.sin(now / 160);
+    this.glowMaterial.color.setHex(0x39d98a);
     const grow = (s, target) => { const v = s.scale.x + (target - s.scale.x) * Math.min(1, dt * 14); s.scale.setScalar(v); s.visible = v > 0.05; };
     grow(this.mark, st === 'sus' ? 0.9 + pulse * 0.12 : 0.01);
     grow(this.eye, !this.keyart && st === 'away' ? 0.8 + 0.08 * Math.sin(now / 200) : 0.01);
