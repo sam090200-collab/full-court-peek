@@ -133,4 +133,6 @@ export const sfx = {
   chime() { tone('sine', 880, 880, 0.12, 0.2); tone('sine', 1320, 1320, 0.2, 0.2, 0.09); },
   power(on) { if (on) { tone('sawtooth', 220, 880, 0.22, 0.16); tone('triangle', 660, 1320, 0.25, 0.2, 0.05); } else tone('triangle', 600, 300, 0.12, 0.16); },
   reveal() { tone('sine', 1320, 1760, 0.12, 0.18); },
+  flameIgnite() { noise(1650, 0.55, 0.42, 0.19, 0, 'bandpass', 260); tone('sawtooth', 150, 760, 0.38, 0.14); },
+  flameImpact() { noise(140, 0.8, 0.52, 0.38, 0, 'lowpass', 900); noise(1250, 0.7, 0.42, 0.28, 0.01, 'bandpass', 180); tone('sine', 90, 38, 0.44, 0.42); tone('triangle', 520, 115, 0.38, 0.28); },
 };

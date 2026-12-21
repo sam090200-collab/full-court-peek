@@ -45,6 +45,8 @@ kbd{display:inline-block;min-width:1.7em;padding:.05em .45em;border-radius:.35em
 .card.no{opacity:.45}
 #cards.locked .card:not(.sel){opacity:.35}
 @keyframes pulse{50%{transform:translateX(-50%) scale(1.12)}}
+body.special-play #cards,body.special-play #peek,body.special-play #timing,body.special-play #onlineButtons{opacity:.14;filter:saturate(.35);pointer-events:none;transition:opacity .2s,filter .2s}
+body.special-play #call{opacity:.28;transition:opacity .2s}
 #peek{position:absolute;right:2.4vw;bottom:calc(3vh + var(--music-clearance));width:clamp(110px,22vh,210px);height:clamp(110px,22vh,210px);border-radius:50%;pointer-events:auto;background:var(--bad);color:#fff;box-shadow:0 1vh 0 rgba(0,0,0,.45);display:grid;place-content:center;gap:.3vh;transition:background .15s,transform .08s}
 #peek b{font-size:clamp(20px,4.4vh,42px);font-weight:900;letter-spacing:.06em}#peek span{font-size:clamp(11px,1.8vh,16px);opacity:.9}
 #peek.safe{background:var(--ok);color:#03200f}#peek.sus{background:var(--warn);color:#231a00;animation:shake .12s infinite}
@@ -53,6 +55,13 @@ kbd{display:inline-block;min-width:1.7em;padding:.05em .45em;border-radius:.35em
 #pop{position:absolute;left:50%;top:38%;transform:translate(-50%,-50%);font-size:clamp(36px,11vh,120px);font-weight:900;letter-spacing:.02em;text-align:center;text-shadow:0 .6vh 0 rgba(0,0,0,.55);opacity:0;white-space:nowrap}
 #pop.show{animation:pop 1.25s both}
 #pop small{display:block;font-size:.36em;letter-spacing:.1em}
+#pop.flame{background:linear-gradient(180deg,#fff8c4 0%,#ffe47a 25%,#ff9b27 62%,#d83113 100%);background-clip:text;-webkit-background-clip:text;-webkit-text-fill-color:transparent;filter:drop-shadow(0 .45vh 0 rgba(77,12,0,.8))}
+#pop.flame.show{top:50%;animation:flame-pop 1.5s both}
+#pop.flame small{-webkit-text-fill-color:#fff5d5;text-shadow:0 .12em .2em rgba(110,24,0,.8)}
+@keyframes flame-pop{0%{opacity:0;transform:translate(-50%,-50%) scale(.4)}14%{opacity:1;transform:translate(-50%,-50%) scale(1.12)}24%{transform:translate(-50%,-50%) scale(1)}82%{opacity:1;transform:translate(-50%,-50%) scale(1)}100%{opacity:0;transform:translate(-50%,-54%) scale(1)}}
+.special-flash{position:fixed;inset:0;z-index:39;pointer-events:none;opacity:0;background:radial-gradient(ellipse at center,rgba(255,244,204,.96),rgba(255,129,24,.82) 48%,rgba(255,89,15,.34));mix-blend-mode:screen}
+.special-flash.active{animation:flame-flash .12s ease-out both}
+@keyframes flame-flash{0%{opacity:0}18%{opacity:1}100%{opacity:0}}
 @keyframes pop{0%{opacity:0;transform:translate(-50%,-50%) scale(.4)}14%{opacity:1;transform:translate(-50%,-50%) scale(1.12)}24%{transform:translate(-50%,-50%) scale(1)}80%{opacity:1}100%{opacity:0;transform:translate(-50%,-62%) scale(1)}}
 #clip{position:absolute;left:4vw;top:50%;height:min(64vh,90vw);aspect-ratio:3/4;transform:translate(-120%,-50%) rotate(-8deg);transition:transform .22s cubic-bezier(.2,.9,.3,1.2);filter:drop-shadow(0 1.6vh 2vh rgba(0,0,0,.6))}
 #clip.on{transform:translate(0,-50%) rotate(-3deg)}

@@ -9,11 +9,15 @@ import { createTrainingVest } from './vest.js';
 import { automaticPassLane, openWindow, PASS_DEADLINE, passIsOpen } from './offense.js';
 import { createCoverPoseState, updateCoverPoseState, KEYART_CAMERA, KEYART_PLAYER_POSITIONS } from './keyart.js';
 import { ONLINE_TEAM_NUMBERS } from './online-teams.js';
+import { createParticlePool, createSeededRandom, pickSpecial, specialSeed } from './special.js';
 
 export const LANE_X = [-4.6, 0, 4.6];
 export const HOOP = new THREE.Vector3(0, 3.0, -11.6);
 const BALL_R = 0.23, TAU = Math.PI * 2;
 const ease = (k) => (k < 0 ? 0 : k > 1 ? 1 : k * k * (3 - 2 * k));
+const FLAME_COLORS = [[1, 1, 1], [1, 0.86, 0.16], [1, 0.38, 0.025], [0.62, 0.035, 0.008]];
+export const FLAME_PARTICLE_SIZE = 1.2;
+export const FLAME_TRAIL_LENGTH = 2.4;
 function seededRandom(seed) {
   let value = seed >>> 0;
   return () => {
@@ -79,11 +83,13 @@ export function look(proto, gradeEnabled = GRADE_ENABLED) {
     for (const src of [].concat(o.material)) {
       if (map.has(src)) continue;
       const m = src.clone();
+      const rimUniform = { value: new THREE.Color(0xcfe6ff) };
+      m.userData.fcpRim = rimUniform;
       if (m.map) { m.map.anisotropy = 8; m.map.needsUpdate = true; }
       if ('envMapIntensity' in m) m.envMapIntensity = 0;
       if ('metalness' in m) { m.metalness = 0; m.roughness = 1; }
       m.onBeforeCompile = (sh) => {
-        sh.uniforms.fcpRim = { value: new THREE.Color(0xcfe6ff) };
+        sh.uniforms.fcpRim = rimUniform;
         sh.uniforms.fcpGrade = { value: gradeEnabled ? 1 : 0 };
         const mapChunk = THREE.ShaderChunk.map_fragment.replace('texture2D( map, vUv )', 'texture2D( map, vUv, 1.4 )');
         sh.fragmentShader = ('uniform vec3 fcpRim;uniform float fcpGrade;\n' + sh.fragmentShader).replace('#include <map_fragment>', mapChunk + '\nfloat fcpLuma=dot(diffuseColor.rgb,vec3(0.2126,0.7152,0.0722));diffuseColor.rgb=mix(diffuseColor.rgb,mix(vec3(fcpLuma),diffuseColor.rgb,1.75)*0.95,fcpGrade);');
@@ -188,8 +194,18 @@ export class Actor {
   constructor(proto, { height = 1.75, ring = null, number = null, idle = 'ready' } = {}) {
     this.proto = proto;
     const model = SkeletonUtils.clone(proto.scene), s = height / proto.R.height;
-    const map = look(proto);
-    model.traverse((o) => { if (o.isMesh) { o.material = Array.isArray(o.material) ? o.material.map((m) => map.get(m) || m) : map.get(o.material) || o.material; o.frustumCulled = false; o.castShadow = true; } });
+    const map = look(proto), localMaterials = new Map();
+    const actorMaterial = (source) => {
+      const shared = map.get(source) || source, sharedRim = shared.userData?.fcpRim;
+      if (!sharedRim) return shared;
+      if (localMaterials.has(shared)) return localMaterials.get(shared);
+      const material = shared.clone(), rimUniform = { value: sharedRim.value.clone() }, compile = shared.onBeforeCompile;
+      material.userData.fcpRim = rimUniform;
+      material.onBeforeCompile = (shader, renderer) => { compile.call(material, shader, renderer); shader.uniforms.fcpRim = rimUniform; };
+      localMaterials.set(shared, material);
+      return material;
+    };
+    model.traverse((o) => { if (o.isMesh) { o.material = Array.isArray(o.material) ? o.material.map(actorMaterial) : actorMaterial(o.material); o.frustumCulled = false; o.castShadow = true; } });
     if (number != null) createTrainingVest(model, { number, scale: s });
     const fit = new THREE.Group(); fit.scale.setScalar(s); fit.position.y = -proto.R.minY * s; fit.add(model);
     // 描邊：基準粗細約 2.4 公分，近距離會依視線距離變細
@@ -372,7 +388,7 @@ export class Ball {
   attachToHand(actor, offset = new THREE.Vector3()) { this.hold(actor, false); this.handAttachment = { actor, offset: offset.clone() }; }
   gather(actor, dur) { this.mode = 'gather'; this.owner = actor; this.dribble = false; this.handAttachment = null; this.f = { p0: this.pos.clone(), t: 0, dur }; }
   /** 飛到 to（Vector3 或回傳 Vector3 的函式），dur 秒，arc 是弧線高度 */
-  fly(to, dur, arc, then) { this.mode = 'fly'; this.f = { p0: this.pos.clone(), to, t: 0, dur, arc, then }; this.owner = null; this.handAttachment = null; }
+  fly(to, dur, arc, then, onProgress = null) { this.mode = 'fly'; this.f = { p0: this.pos.clone(), to, t: 0, dur, arc, then, onProgress }; this.owner = null; this.handAttachment = null; }
   free(vx, vy, vz) { this.mode = 'free'; this.owner = null; this.handAttachment = null; this.vel.set(vx, vy, vz); }
   update(dt) {
     const p = this.pos;
@@ -395,6 +411,7 @@ export class Ball {
     } else if (this.mode === 'fly') {
       const f = this.f; f.t += dt; const k = Math.min(1, f.t / f.dur), to = typeof f.to === 'function' ? f.to() : f.to;
       p.lerpVectors(f.p0, to, k); p.y += Math.sin(k * Math.PI) * f.arc;
+      f.onProgress?.(k);
       if (k >= 1) { this.mode = 'free'; this.vel.set(0, 0, 0); if (f.then) f.then(); }
     } else {
       this.vel.y -= 16 * dt; p.addScaledVector(this.vel, dt);
@@ -675,12 +692,24 @@ export class World {
     this.peekK = 0; this.shake = 0; this._at = new THREE.Vector3();
     // 鏡頭導播：wide（喊戰術時的全景）、follow（跟球）、shot（球在空中，推近）、celebrate（切到得分／守住的人的特寫）
     this.camMode = 'wide'; this.star = null; this.celA = 0; this.camT = 0; this.slow = 0; this.ts = 1;
+    this.slowEffect = null; this.specialCamera = null; this.flameState = null; this.flameBloomLife = 0; this.flameBloomBase = 0;
+    this.particlePool = createParticlePool(quality === 'low'); this.onSpecialComplete = null;
     this.dPos = this.camBase.pos.clone(); this.dAt = this.camBase.at.clone(); this.dFov = this.camBase.fov; this._wp = new THREE.Vector3(); this._wa = new THREE.Vector3();
     this.pipCam = new THREE.PerspectiveCamera(34, 1, 0.1, 60); this.pipCam.position.set(4.4, 2.2, -3.0); this.pipCam.lookAt(7.9, 1.5, -7.0); this.pipRect = null;
     this.crowdUniforms = { time: { value: 0 }, idle: { value: quality === 'low' ? 0 : 1 }, team: { value: -1 }, cheer: { value: 0 }, strength: { value: 0 } };
     this.crowdCheerLife = 0; this.crowdCheerDuration = 1.5; this.crowdQuality = quality;
     this.buildCourt();
     this.ball = new Ball(sc);
+    this.flameLight = new THREE.PointLight(0xff7626, 0, 4, 2); this.flameLight.layers.enable(BLOOM_LAYER); sc.add(this.flameLight);
+    this.particleGeometry = new THREE.BufferGeometry();
+    const particlePositions = new Float32Array(400 * 3), particleColors = new Float32Array(400 * 3);
+    for (let i = 0; i < 400; i++) particlePositions[i * 3 + 1] = -100;
+    this.particleGeometry.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
+    this.particleGeometry.setAttribute('color', new THREE.BufferAttribute(particleColors, 3));
+    this.particleGeometry.setDrawRange(0, this.particlePool.capacity);
+    this.flameParticles = new THREE.Points(this.particleGeometry, new THREE.PointsMaterial({ size: FLAME_PARTICLE_SIZE, vertexColors: true, transparent: true, opacity: 0.92, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true, toneMapped: false }));
+    this.flameParticles.frustumCulled = false; this.flameParticles.renderOrder = 20; this.flameParticles.layers.enable(BLOOM_LAYER); sc.add(this.flameParticles);
+    this.flameAccumulator = 0; this.flameFlashLife = 0;
     this.us = []; this.them = []; this.actors = []; this.events = []; this.playT = 0; this.playing = false; this.offensePlay = null; this.openLane = -1; this.shotFocus = null;
     this._v = new THREE.Vector3();
     this.post = new PostProcessing(r, sc, this.cam, quality);
@@ -709,6 +738,8 @@ export class World {
     const sq = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.46), new THREE.MeshBasicMaterial({ color: 0xd8442e, wireframe: false, transparent: true, opacity: 0.55 })); sq.position.set(0, 3.3, -12.16); sc.add(sq);
     const rim = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.035, 8, 24), new THREE.MeshLambertMaterial({ color: 0xe8552e })); rim.rotation.x = Math.PI / 2; rim.position.copy(HOOP); sc.add(rim);
     const net = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.26, 0.5, 12, 3, true), new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: 0.7 })); net.position.set(HOOP.x, HOOP.y - 0.26, HOOP.z); sc.add(net); this.net = net;
+    const shockwave = this.shockwave = new THREE.Mesh(new THREE.RingGeometry(0.88, 1, 64), new THREE.MeshBasicMaterial({ color: 0xff9a32, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
+    shockwave.rotation.x = -Math.PI / 2; shockwave.position.set(HOOP.x, 0.06, HOOP.z); shockwave.visible = false; shockwave.layers.enable(BLOOM_LAYER); sc.add(shockwave);
     const pole = new THREE.Mesh(new THREE.BoxGeometry(0.22, 3.6, 0.22), dark); pole.position.set(0, 1.8, -13.3); sc.add(pole);
     const arm = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 1.2), dark); arm.position.set(0, 3.5, -12.75); sc.add(arm);
     // 場邊的跑馬燈看板（文字由 setBoards 決定）
@@ -743,9 +774,9 @@ export class World {
     }
   }
   /** 籃框噴彩帶 */
-  burst(color) {
+  burst(color, random = Math.random) {
     const p = this.fx.geometry.attributes.position, v = this.fxV;
-    for (let i = 0; i < p.count; i++) { p.setXYZ(i, HOOP.x, HOOP.y - 0.1, HOOP.z); const a = Math.random() * TAU, r = 1 + Math.random() * 2.6; v[i * 3] = Math.cos(a) * r; v[i * 3 + 1] = 1.5 + Math.random() * 4; v[i * 3 + 2] = Math.sin(a) * r; }
+    for (let i = 0; i < p.count; i++) { p.setXYZ(i, HOOP.x, HOOP.y - 0.1, HOOP.z); const a = random() * TAU, r = 1 + random() * 2.6; v[i * 3] = Math.cos(a) * r; v[i * 3 + 1] = 1.5 + random() * 4; v[i * 3 + 2] = Math.sin(a) * r; }
     p.needsUpdate = true; this.fx.material.color.set(color); this.fxLife = 0.9;
     const scored = new THREE.Color(color).getHex();
     if (this.usColor && scored === this.usColor.getHex()) this.crowdCheer('us', 1);
@@ -809,7 +840,8 @@ export class World {
     if (this.keyartActive === active && this.keyartFixed === fixed) return;
     this.keyartActive = active; this.keyartFixed = fixed;
     Object.assign(this.coverPoseState, { weight: fixed ? 1 : 0, from: fixed ? 1 : 0, target: fixed ? 1 : 0, elapsed: 0, duration: 0 });
-    this.events.length = 0; this.playing = false; this.offensePlay = null; this.star = null; this.peekK = 0; this.setPeek(0); this.slow = 0; this.ts = 1;
+    this.clearSpecialEffects();
+    this.events.length = 0; this.playing = false; this.offensePlay = null; this.star = null; this.peekK = 0; this.setPeek(0);
     this.camMode = active ? 'keyart' : 'wide'; this.pipRect = null; this.setOpenLane(-1);
     for (const a of this.actors) {
       a.root.visible = !active || a.team === 0;
@@ -887,7 +919,182 @@ export class World {
     this.camZoom = Math.max(1, 1.7 / (w / h));   // 比較窄的螢幕把鏡頭拉遠
     this.cam.updateProjectionMatrix();
   }
-  setQuality(quality) { this.crowdUniforms.idle.value = quality === 'low' ? 0 : 1; this.crowdMeshes?.setQuality(quality); this.post.setQuality(quality); }
+  setQuality(quality) {
+    this.crowdUniforms.idle.value = quality === 'low' ? 0 : 1;
+    this.crowdMeshes?.setQuality(quality); this.post.setQuality(quality);
+    if (this.particlePool) this.particlePool.setLimit(quality === 'low' ? 200 : this.particlePool.capacity);
+    if (this.particlePool) this.particleGeometry?.setDrawRange(0, this.particlePool.limit);
+  }
+  setSlow(multiplier = 1, duration = 0, recovery = 0.16) {
+    multiplier = THREE.MathUtils.clamp(multiplier, 0.1, 1);
+    if (multiplier === 1 || duration <= 0) {
+      this.slowEffect = null; this.slow = 0; this.ts = 1;
+      return;
+    }
+    this.slowEffect = { multiplier, duration, recovery, elapsed: 0 };
+    this.slow = duration;
+  }
+  updateSlow(rdt) {
+    const effect = this.slowEffect;
+    if (!effect) { this.ts = 1; this.slow = 0; return; }
+    effect.elapsed += rdt;
+    this.slow = Math.max(0, effect.duration - effect.elapsed);
+    if (effect.elapsed < effect.duration) {
+      const fadeIn = ease(Math.min(1, effect.elapsed / 0.04));
+      this.ts = THREE.MathUtils.lerp(1, effect.multiplier, fadeIn);
+    } else {
+      const fadeOut = ease(Math.min(1, (effect.elapsed - effect.duration) / Math.max(0.01, effect.recovery)));
+      this.ts = THREE.MathUtils.lerp(effect.multiplier, 1, fadeOut);
+      if (fadeOut >= 1) { this.slowEffect = null; this.slow = 0; this.ts = 1; }
+    }
+  }
+  beginFlameThree(shooter, lane, round, team = 'us', seed = null) {
+    this.finishFlameThree(false);
+    const random = createSeededRandom(seed ?? specialSeed(round, lane, team));
+    const rimUniforms = [];
+    shooter.model.traverse((object) => {
+      if (!object.isMesh) return;
+      for (const material of [].concat(object.material)) {
+        const uniform = material.userData?.fcpRim;
+        if (!uniform) continue;
+        rimUniforms.push([uniform, uniform.value.clone()]);
+        uniform.value.set(0xff7b24);
+      }
+    });
+    this.flameState = { shooter, lane, round, team, random, rimUniforms, stage: 'charge', elapsed: 0, impactSlow: false, emitted: 0, groundAccumulator: 0 };
+    this.setFlameCameraStage('charge');
+    this.setSlow(0.25, 0.4, 0.12);
+    return this.flameState;
+  }
+  setFlameCameraStage(stage) {
+    const state = this.flameState;
+    if (!state) return;
+    const side = state.lane === 0 ? -1 : 1;
+    if (stage === 'charge') {
+      const orbitAngle = state.lane === 0 ? -2.35 : state.lane === 2 ? 2.35 : Math.PI;
+      this.specialCamera = { stage, targetKind: 'shooter', target: state.shooter, distance: 3.8, height: 1.55, lookHeight: 1.2, fov: 46, orbitAngle };
+    } else if (stage === 'flight') {
+      this.specialCamera = { stage, targetKind: 'ball', distance: 2.7, height: 1.35, fov: 52, side };
+    } else if (stage === 'impact') {
+      this.specialCamera = { stage, targetKind: 'hoop', distance: 3.25, height: 1.2, fov: 43, orbitAngle: state.lane === 0 ? -0.68 : state.lane === 2 ? 0.68 : 0 };
+    }
+    this.camMode = 'special';
+  }
+  launchFlameThree() {
+    const state = this.flameState;
+    if (!state) return;
+    state.stage = 'flight';
+    this.setFlameCameraStage('flight');
+    this.setSlow(1);
+    state.lineAngle = Math.atan2(state.shooter.pos.x, state.shooter.pos.z - HOOP.z);
+    state.lineRadius = Math.hypot(state.shooter.pos.x, state.shooter.pos.z - HOOP.z);
+    state.groundAccumulator = 0;
+  }
+  spawnFlameParticle(x, y, z, random, life = 0.75, spread = 0.3, rise = 1.2, depthSpread = spread) {
+    return this.particlePool.spawn({
+      x, y, z, vx: (random() - 0.5) * spread, vy: rise + random() * rise,
+      vz: (random() - 0.5) * depthSpread, life, maxLife: life, hue: random(),
+    });
+  }
+  impactFlameThree(onSpecialEvent = null) {
+    const state = this.flameState;
+    if (!state || state.stage === 'impact') return;
+    state.stage = 'impact';
+    this.setFlameCameraStage('impact');
+    this.setSlow(0.2, 0.35, 0.18);
+    this.netKick = 1.5; this.burst(0xffa52a, state.random); this.crowdCheer(state.team, 1.5);
+    this.shake = 0.35; this.shockwave.visible = true; this.shockwaveLife = 0.42;
+    this.shockwave.scale.setScalar(0.65); this.shockwave.material.opacity = 0.9;
+    this.flameFlashLife = 0.12;
+    this.flameBloomBase = this.post?.bloomPass?.strength ?? 0.16;
+    this.post?.setBloomStrength?.(0.6); this.flameBloomLife = 0.5;
+    for (let i = 0; i < 90; i++) this.spawnFlameParticle(HOOP.x, HOOP.y - 0.12, HOOP.z, state.random, 0.45 + state.random() * 0.65, 3.2, 2.2 + state.random() * 3.2, 3.2);
+    onSpecialEvent?.('impact');
+  }
+  updateFlameThree(rdt) {
+    const state = this.flameState;
+    if (state && (state.stage === 'charge' || state.stage === 'flight')) {
+      state.elapsed += rdt;
+      this.flameAccumulator += rdt;
+      while (this.flameAccumulator >= 0.02) {
+        this.flameAccumulator -= 0.02;
+        const ball = this.ball.pos, random = state.random;
+        if (state.stage === 'charge') {
+          for (let i = 0; i < 8; i++) this.spawnFlameParticle(ball.x, ball.y, ball.z, random, 0.3 + random() * 0.3, 0.48, 0.55 + random() * 0.9, 0.48);
+        } else {
+          const dx = HOOP.x - ball.x, dz = HOOP.z - ball.z, length = Math.hypot(dx, dz) || 1;
+          const backX = -dx / length, backZ = -dz / length;
+          const sideX = -backZ, sideZ = backX;
+          for (let i = 0; i < 3; i++) this.spawnFlameParticle(ball.x, ball.y, ball.z, random, 0.28 + random() * 0.18, 0.2, 0.45 + random() * 0.55, 0.2);
+          for (let i = 0; i < 6; i++) {
+            const distance = FLAME_TRAIL_LENGTH * (i + 1) / 6;
+            this.spawnFlameParticle(ball.x + backX * distance + sideX * (random() - 0.5) * 0.12, ball.y - distance * 0.08, ball.z + backZ * distance + sideZ * (random() - 0.5) * 0.12,
+              random, 0.24 + random() * 0.08, 0.1, 0.28 + random() * 0.42, 0.1);
+          }
+          state.groundAccumulator += 0.02;
+          if (state.groundAccumulator >= 0.12) {
+            state.groundAccumulator -= 0.12;
+            for (const direction of [-1, 1]) for (let i = 0; i <= 6; i++) {
+              const progress = i / 6, angle = state.lineAngle + direction * progress * 0.62;
+              const radius = THREE.MathUtils.lerp(state.lineRadius, 6.75, progress);
+              this.spawnFlameParticle(Math.sin(angle) * radius, 0.08, HOOP.z + Math.cos(angle) * radius, random, 0.4 + random() * 0.18, 0.08, 0.25 + random() * 0.42, 0.08);
+            }
+          }
+        }
+      }
+      this.flameLight.position.copy(this.ball.pos);
+      this.flameLight.intensity = state.stage === 'charge' ? 1.8 + Math.sin(state.elapsed * 24) * 0.3 : 2.8;
+    } else this.flameLight.intensity = Math.max(0, this.flameLight.intensity - rdt * 8);
+    const position = this.particleGeometry.attributes.position, color = this.particleGeometry.attributes.color;
+    for (let i = 0; i < this.particlePool.capacity; i++) {
+      const particle = this.particlePool.particles[i];
+      if (!particle.active) { position.setXYZ(i, 0, -100, 0); color.setXYZ(i, 0, 0, 0); continue; }
+      particle.life -= rdt;
+      if (particle.life <= 0) { this.particlePool.release(i); position.setXYZ(i, 0, -100, 0); color.setXYZ(i, 0, 0, 0); continue; }
+      particle.x += particle.vx * rdt; particle.y += particle.vy * rdt; particle.z += particle.vz * rdt;
+      particle.vy += rdt * 0.25;
+      position.setXYZ(i, particle.x, particle.y, particle.z);
+      const age = 1 - particle.life / particle.maxLife, point = age * 3, segment = Math.min(2, Math.floor(point)), blend = point - segment;
+      const brightness = Math.max(0, 1 - age * 0.55) * (0.75 + particle.hue * 0.25);
+      color.setXYZ(i, THREE.MathUtils.lerp(FLAME_COLORS[segment][0], FLAME_COLORS[segment + 1][0], blend) * brightness,
+        THREE.MathUtils.lerp(FLAME_COLORS[segment][1], FLAME_COLORS[segment + 1][1], blend) * brightness,
+        THREE.MathUtils.lerp(FLAME_COLORS[segment][2], FLAME_COLORS[segment + 1][2], blend) * brightness);
+    }
+    position.needsUpdate = true; color.needsUpdate = true;
+    if (this.shockwaveLife > 0) {
+      this.shockwaveLife = Math.max(0, this.shockwaveLife - rdt);
+      const progress = 1 - this.shockwaveLife / 0.42;
+      this.shockwave.scale.setScalar(0.65 + progress * 5.2); this.shockwave.material.opacity = 0.9 * (1 - progress);
+      if (!this.shockwaveLife) this.shockwave.visible = false;
+    }
+    if (this.flameFlashLife > 0) this.flameFlashLife = Math.max(0, this.flameFlashLife - rdt);
+    if (this.flameBloomLife > 0) {
+      this.flameBloomLife = Math.max(0, this.flameBloomLife - rdt);
+      const blend = ease(1 - this.flameBloomLife / 0.5);
+      this.post?.setBloomStrength?.(THREE.MathUtils.lerp(0.6, this.flameBloomBase, blend));
+    }
+  }
+  finishFlameThree(notify = true) {
+    const state = this.flameState;
+    if (state) for (const [uniform, color] of state.rimUniforms) uniform.value.copy(color);
+    this.flameState = null; this.specialCamera = null; this.flameAccumulator = 0;
+    if (this.flameLight) this.flameLight.intensity = 0;
+    if (this.particlePool) this.particlePool.clear();
+    if (this.particleGeometry) {
+      const position = this.particleGeometry.attributes.position, color = this.particleGeometry.attributes.color;
+      for (let i = 0; i < 400; i++) { position.setXYZ(i, 0, -100, 0); color.setXYZ(i, 0, 0, 0); }
+      position.needsUpdate = true; color.needsUpdate = true;
+    }
+    if (this.shockwave) { this.shockwave.visible = false; this.shockwave.material.opacity = 0; }
+    this.shockwaveLife = 0; this.flameFlashLife = 0; this.flameBloomLife = 0;
+    if (this.post?.setBloomStrength) this.post.setBloomStrength(this.flameBloomBase || this.post.bloomPass?.strength || 0.16);
+    if (this.camMode === 'special') this.camMode = 'follow';
+    if (notify) this.onSpecialComplete?.();
+  }
+  clearSpecialEffects() {
+    this.finishFlameThree(true); this.slowEffect = null; this.slow = 0; this.ts = 1;
+    this.fxLife = 0; if (this.fx) this.fx.material.opacity = 0;
+  }
   crowdCheer(team, strength = 1) {
     const normalized = team === 0 || team === 'us' || team === 'home' || team === 'blue' ? 0
       : team === 1 || team === 'them' || team === 'rivals' || team === 'orange' ? 1 : -1;
@@ -912,7 +1119,8 @@ export class World {
   formation(off, dur, seed = null, instantBall = false) {
     const O = off === 'us' ? this.us : this.them, D = off === 'us' ? this.them : this.us, so = this.spots(true), sd = this.spots(false);
     const random = seed == null ? Math.random : seededRandom(seed);
-    this.events.length = 0; this.playing = false; this.offensePlay = null; this.defenseTiming = null; this.setOpenLane(-1); this.camMode = 'wide'; this.slow = 0;
+    this.clearSpecialEffects();
+    this.events.length = 0; this.playing = false; this.offensePlay = null; this.defenseTiming = null; this.setOpenLane(-1); this.camMode = 'wide';
     for (let i = 0; i < 3; i++) {
       const o = O[i], g = D[i];
       o.clearPassPose(); g.clearPassPose();
@@ -964,7 +1172,8 @@ export class World {
     return lane;
   }
   runOffense(plannedLane, openLane, on, three = false, options = {}) {
-    this.events.length = 0; this.playT = 0; this.playing = true; this.offensePlay = null; this.defenseTiming = null; this.setOpenLane(-1); this.camMode = 'follow'; this.slow = 0;
+    this.clearSpecialEffects();
+    this.events.length = 0; this.playT = 0; this.playing = true; this.offensePlay = null; this.defenseTiming = null; this.setOpenLane(-1); this.camMode = 'follow';
     for (const p of this.actors) p.clearPassPose();
     const team = options.team === 'them' ? 'them' : 'us';
     const offense = team === 'us' ? this.us : this.them, defense = team === 'us' ? this.them : this.us;
@@ -1043,7 +1252,7 @@ export class World {
     const O = state.team === 'us' ? this.us : this.them, D = state.team === 'us' ? this.them : this.us;
     const shooter = O[lane], guard = D[lane], ball = this.ball, ax = LANE_X[lane], wing = lane !== 1;
     const rim = new THREE.Vector3(HOOP.x, HOOP.y + 0.3, HOOP.z), miss = new THREE.Vector3(HOOP.x + (ax >= 0 ? 0.75 : -0.75), HOOP.y + 0.05, HOOP.z + 0.35);
-    const start = this.playT, flight = three ? 0.8 : 0.68;
+    const start = this.playT, flight = three ? 0.8 : 0.68, special = options.special === 'flame3' && three;
     const actualMade = () => state.authoritativeOutcome == null ? made : state.authoritativeOutcome === 'score';
     if (state.trace) console.info('[online:world] shot scheduled', { round: state.round, lane: lane + 1, made, playT: start, timedDefense: !!options.timedDefense });
     const completeAnimation = () => {
@@ -1051,9 +1260,12 @@ export class World {
       const scored = actualMade();
       (scored ? O : D).forEach((a) => { a.armsT = 0; a.play(scored ? 'cheer' : 'defeated', { once: true }); });
       (scored ? D : O).forEach((a) => { a.armsT = 0; a.play(scored ? 'defeated' : 'ready', { once: true }); });
-      this.celebrate(scored ? shooter : guard); this.clearShotFocus(shooter);
+      const specialRandom = special && typeof this.flameState?.random === 'function' ? this.flameState.random : undefined;
+      if (special) this.finishFlameThree(false);
+      this.celebrate(scored ? shooter : guard, specialRandom); this.clearShotFocus(shooter);
       state.shotAnimationDone = true;
       for (const callback of state.shotCallbacks.splice(0)) callback();
+      if (special) this.onSpecialComplete?.();
       if (this.offensePlay === state) this.offensePlay = null;
     };
     const scheduleCompletion = (delay) => {
@@ -1061,20 +1273,34 @@ export class World {
       this.at(state.shotCompletionAt, completeAnimation);
     };
     this.at(start + 0.06, () => {
-      this.focusShot(shooter);
+      if (special) this.clearShotFocus(shooter); else this.focusShot(shooter);
       shooter.clearPassPose(); shooter.faceTo(HOOP); shooter.play(wing ? 'jump' : 'runjump', { once: true, fade: 0.08, ts: 1.2 }); shooter.armsT = 1;
       if (three) shooter.moveTo(ax * 0.95, -7.5, 0.34, { face: HOOP });
       else shooter.moveTo(ax * 0.32, -10.0, 0.34, { face: HOOP });
-      this.camMode = 'shot'; this.slow = 0.18; ball.hold(shooter, false);
+      if (special) { this.beginFlameThree(shooter, lane, options.round ?? state.round, state.team, options.seed); options.onSpecialEvent?.('ignite'); }
+      else { this.camMode = 'shot'; this.setSlow(0.4, 0.18); }
+      ball.hold(shooter, false);
     });
     const finishShot = () => {
       shooter.armsT = 0;
       ball.fly(actualMade() ? rim : miss, flight, three ? 2.2 : 1.15, () => {
-        if (actualMade()) { ball.free(0, -2.5, 0); this.netKick = 1; this.burst(state.team === 'us' ? this.usColor : this.themColor); if (state.trace) console.info('[online:world] shot scored', { round: state.round, team: state.team }); on('score'); }
+        if (actualMade()) {
+          ball.free(0, -2.5, 0); this.netKick = 1;
+          if (!special) this.burst(state.team === 'us' ? this.usColor : this.themColor);
+          if (state.trace) console.info('[online:world] shot scored', { round: state.round, team: state.team });
+          on('score');
+          if (special) this.impactFlameThree(options.onSpecialEvent);
+        }
         else { ball.free(wing ? ax * 2.2 : 0.8, 3.2, 2.4); this.shake = 0.18; if (state.trace) console.info('[online:world] shot missed', { round: state.round, team: state.team, outcome: state.authoritativeOutcome }); on('stop', state.authoritativeOutcome === 'stuffed' ? 'block' : 'miss'); }
+      }, (progress) => {
+        if (special && progress >= 0.82 && !this.flameState?.impactSlow) {
+          if (this.flameState) this.flameState.impactSlow = true;
+          this.setFlameCameraStage('impact');
+          this.setSlow(0.2, 0.35, 0.18);
+        }
       });
     };
-    this.at(start + 0.34, () => {
+    this.at(start + (special ? 0.16 : 0.34), () => {
       if (state.authoritativeOutcome === 'stuffed') {
         this.at(this.playT, () => { guard.clearPassPose(); guard.play('run', { once: true, fade: 0.08 }); guard.moveTo(LANE_X[1], -11.2, 0.65, { face: HOOP }); ball.hold(guard, true); this.shake = 0.25; on('stop', 'stuffed'); });
         state.timedDefenseResolved = true;
@@ -1101,7 +1327,7 @@ export class World {
           return;
         }
         finishShot();
-        scheduleCompletion(flight + 0.24);
+        scheduleCompletion(flight + (special ? 0.45 : 0.24));
       };
       if (state.authoritativeOutcome != null) {
         resolveDefense('normal');
@@ -1144,7 +1370,7 @@ export class World {
       return true;
     }
     if (!state || state.stage !== 'shoot') {
-      this.events.length = 0; this.playT = 0; this.playing = true; this.defenseTiming = null; this.camMode = 'follow'; this.slow = 0;
+      this.events.length = 0; this.playT = 0; this.playing = true; this.defenseTiming = null; this.camMode = 'follow'; this.setSlow(1);
       for (const actor of this.actors) actor.clearPassPose();
       const team = options.team === 'them' ? 'them' : 'us';
       this.offensePlay = { team, round: options.round, online: true, trace: !!options.trace, three, authoritativeOutcome: options.authoritativeOutcome ?? null, stage: 'shoot', shotAnimationStarted: false, shotAnimationDone: false, shotCallbacks: [] };
@@ -1162,6 +1388,7 @@ export class World {
   runPlay(off, lane, scored, on, three, forcedHow, timedDefense = false, timedThree = false, random = Math.random, notifyPass = true) {
     const O = off === 'us' ? this.us : this.them, D = off === 'us' ? this.them : this.us, ball = this.ball;
     const A = O[lane], H = O[1], G = D[lane], ax = LANE_X[lane], v = this._v, side = ax > 0 ? 1 : ax < 0 ? -1 : (random() < 0.5 ? 1 : -1), R = random();
+    const flameThree = pickSpecial({ three, made: scored }) === 'flame3';
     this.events.length = 0; this.playT = 0; this.playing = true; this.defenseTiming = null; this.camMode = 'follow';
     for (const p of this.actors) p.clearPassPose();
     const wing = lane !== 1;
@@ -1170,7 +1397,13 @@ export class World {
     const how = scored || timed ? '' : forcedHow || (kind === 'drive' ? (wing && random() < 0.4 ? 'steal' : 'block') : kind === 'cut' ? (random() < 0.6 ? 'steal' : 'block') : random() < 0.5 ? 'block' : 'miss');
     const rim = new THREE.Vector3(HOOP.x, HOOP.y + 0.3, HOOP.z);
     const cheer = (p) => { p.look = null; p.armsT = 0; p.clearPassPose(); p.play('cheer', { once: true }); }, sad = (p) => { p.look = null; p.armsT = 0; p.clearPassPose(); p.play('defeated', { once: true, ts: 1.6 }); };
-    const done = (t, offWon) => this.at(t, () => { (offWon ? O : D).forEach(cheer); (offWon ? D : O).forEach(sad); this.clearShotFocus(A); this.celebrate(offWon ? A : G); });
+    const done = (t, offWon) => this.at(t, () => {
+      (offWon ? O : D).forEach(cheer); (offWon ? D : O).forEach(sad); this.clearShotFocus(A);
+      const specialRandom = flameThree && typeof this.flameState?.random === 'function' ? this.flameState.random : undefined;
+      if (flameThree) this.finishFlameThree(false);
+      this.celebrate(offWon ? A : G, specialRandom);
+      if (flameThree) this.onSpecialComplete?.();
+    });
     const pass = (t, from, to, dur, arc, then, steal = false) => this.at(t, () => {
       from.idle = 'ready'; if (!from.mv) from.play('ready');
       from.faceTo(to.pos); to.faceTo(from.pos);
@@ -1193,12 +1426,34 @@ export class World {
       this.at(start + 0.25, () => from.clearPassPose());
       if (notifyPass) on('pass');
     });
-    const score = (t, dur, arc) => { this.at(t, () => { this.focusShot(A); this.camMode = 'shot'; this.slow = dur > 0.5 ? 0.45 : 0.25; }); this.at(t, () => ball.fly(rim.clone(), dur, arc, () => { ball.free(0, -2.5, 0); this.netKick = 1; this.burst(off === 'us' ? this.usColor : this.themColor); on('score'); })); done(t + dur + 0.45, true); };
-    const swat = (t, from) => { this.at(t - 0.12, () => { this.focusShot(A); this.camMode = 'shot'; this.slow = 0.4; }); this.at(t, () => ball.fly(from, 0.1, 0.05, () => { ball.free(side * (wing ? 5.5 : 4), 3.5, 5); this.shake = 0.25; on('stop', 'block'); })); done(t + 0.6, false); };
+    const score = (t, dur, arc) => {
+      if (flameThree) this.at(t - 0.1, () => { this.beginFlameThree(A, lane, this.offensePlay?.round || 0, off); on('flame-ignite'); });
+      this.at(t, () => {
+        if (flameThree) this.clearShotFocus(A); else this.focusShot(A);
+        if (flameThree) { this.launchFlameThree(); }
+        else { this.camMode = 'shot'; this.setSlow(dur > 0.5 ? 0.45 : 0.25, dur > 0.5 ? 0.45 : 0.25); }
+        let impactSlow = false;
+        ball.fly(rim.clone(), dur, arc, () => {
+          ball.free(0, -2.5, 0); this.netKick = 1;
+          if (!flameThree) this.burst(off === 'us' ? this.usColor : this.themColor);
+          on('score');
+          if (flameThree) { this.impactFlameThree(); on('flame-three'); }
+        }, (progress) => {
+          if (flameThree && !impactSlow && progress >= 0.82) {
+            impactSlow = true;
+            if (this.flameState) this.flameState.impactSlow = true;
+            this.setFlameCameraStage('impact');
+            this.setSlow(0.2, 0.35, 0.18);
+          }
+        });
+      });
+      done(t + dur + 0.45, true);
+    };
+    const swat = (t, from) => { this.at(t - 0.12, () => { this.focusShot(A); this.camMode = 'shot'; this.setSlow(0.4, 0.22); }); this.at(t, () => ball.fly(from, 0.1, 0.05, () => { ball.free(side * (wing ? 5.5 : 4), 3.5, 5); this.shake = 0.25; on('stop', 'block'); })); done(t + 0.6, false); };
     const stolen = (t) => { this.at(t, () => { G.clearPassPose(); ball.hold(G, true); G.idle = 'dribble'; G.play('dribble'); this.shake = 0.15; on('stop', 'steal'); }); done(t + 0.55, false); };
     const timedShot = (t, finishTiming) => this.at(t, () => {
       this.focusShot(A);
-      this.camMode = 'shot'; this.slow = 0.4;
+      this.camMode = 'shot'; this.setSlow(0.4, 0.22);
       this.defenseTiming = { resolve: (result) => { this.defenseTiming = null; finishTiming(result); } };
       on('block-window');
     });
@@ -1252,7 +1507,7 @@ export class World {
       else {
         // 手舉高干擾，球打到籃框彈出來
         this.at(0.1, () => G.moveTo(gx, gz, tJump, { face: A.pos, then: () => { G.play('ready'); G.armsT = 1; } }));
-        this.at(tRel, () => { this.focusShot(A); this.camMode = 'shot'; this.slow = 0.45; });
+        this.at(tRel, () => { this.focusShot(A); this.camMode = 'shot'; this.setSlow(0.45, 0.22); });
         this.at(tRel, () => ball.fly(new THREE.Vector3(HOOP.x + side * 0.4, HOOP.y + 0.12, HOOP.z + 0.3), dur, arc, () => { ball.free(side * 3.2, 4.2, 3.6); this.netKick = 0.4; on('stop', 'miss'); }));
         done(tRel + dur + 0.5, false);
       }
@@ -1296,9 +1551,10 @@ export class World {
     return true;
   }
   /** 切到某個球員的特寫（得分的人、守住的人），鏡頭繞著他慢慢轉 */
-  celebrate(actor) {
+  celebrate(actor, random = Math.random) {
+    if (typeof random !== 'function') random = Math.random;
     const s = actor.pos, b = this.camBase.pos;
-    this.camMode = 'celebrate'; this.star = actor; this.celA = Math.atan2(b.x - s.x, b.z - s.z) + (Math.random() < 0.5 ? -0.5 : 0.5);
+    this.camMode = 'celebrate'; this.star = actor; this.celA = Math.atan2(b.x - s.x, b.z - s.z) + (random() < 0.5 ? -0.5 : 0.5);
     actor.tyaw = Math.atan2(b.x - s.x, b.z - s.z);   // 讓他面向鏡頭
     this.dPos.set(s.x + Math.sin(this.celA) * 3.9, 1.5, s.z + Math.cos(this.celA) * 3.9); this.dAt.set(s.x, 1.3, s.z); this.dFov = 38;
   }
@@ -1329,6 +1585,7 @@ export class World {
       if (ring) { const pulse = (Math.sin(this.playT * 8) + 1) / 2; ring.scale.setScalar(0.92 + pulse * 0.2); ring.material.opacity = 0.55 + pulse * 0.4; }
     }
     this.ball.update(dt);
+    this.updateFlameThree(rdt);
     if (this.netKick > 0) { this.netKick = Math.max(0, this.netKick - dt * 2.5); this.net.scale.set(1 - this.netKick * 0.25, 1 + this.netKick * 0.5, 1 - this.netKick * 0.25); }
     this.boardTex.offset.x = (this.boardTex.offset.x + rdt * 0.03) % 1;
     this.updateCrowd(rdt);
@@ -1337,7 +1594,7 @@ export class World {
       for (let i = 0; i < p.count; i++) { v[i * 3 + 1] -= 9 * dt; p.setXYZ(i, p.getX(i) + v[i * 3] * dt, p.getY(i) + v[i * 3 + 1] * dt, p.getZ(i) + v[i * 3 + 2] * dt); }
       p.needsUpdate = true; this.fx.material.opacity = Math.max(0, Math.min(1, this.fxLife * 2));
     }
-    if (this.slow > 0) this.slow -= rdt; this.ts = this.slow > 0 ? 0.4 : 1;   // 出手、蓋火鍋的瞬間放慢
+    this.updateSlow(rdt);
     // 鏡頭導播
     this.camT += rdt;
     const a = this.camBase, b = this.camPeek, z = this.camZoom || 1, c = this.cam, bp = this.ball.pos, m = this.camMode, want = this._wp, wat = this._wa;
@@ -1347,6 +1604,23 @@ export class World {
     } else if (m === 'celebrate' && this.star) {
       const s = this.star.pos; this.celA += rdt * 0.35;
       want.set(s.x + Math.sin(this.celA) * 3.9, 1.5, s.z + Math.cos(this.celA) * 3.9); wat.set(s.x, 1.3, s.z); fov = 38; rate = 6;
+    } else if (m === 'special' && this.specialCamera) {
+      const special = this.specialCamera;
+      if (special.targetKind === 'shooter') {
+        const target = special.target.pos, orbit = special.orbitAngle + Math.sin(this.camT * 0.28) * 0.025;
+        want.set(target.x + Math.sin(orbit) * special.distance, target.y + special.height, target.z + Math.cos(orbit) * special.distance);
+        wat.set(target.x, target.y + special.lookHeight, target.z);
+      } else if (special.targetKind === 'hoop') {
+        const orbit = special.orbitAngle + Math.sin(this.camT * 0.28) * 0.025;
+        want.set(HOOP.x + Math.sin(orbit) * special.distance, HOOP.y + special.height, HOOP.z + Math.cos(orbit) * special.distance);
+        wat.set(HOOP.x, HOOP.y - 0.12, HOOP.z);
+      } else {
+        const dx = HOOP.x - bp.x, dz = HOOP.z - bp.z, length = Math.hypot(dx, dz) || 1;
+        const backX = -dx / length, backZ = -dz / length, sideX = -backZ * special.side, sideZ = backX * special.side;
+        want.set(bp.x + backX * special.distance + sideX * 0.9, bp.y + special.height, bp.z + backZ * special.distance + sideZ * 0.9);
+        wat.set(bp.x + dx * 0.56, bp.y + (HOOP.y - bp.y) * 0.56, bp.z + dz * 0.56);
+      }
+      fov = special.fov; rate = 5;
     } else {
       want.set(a.pos.x + Math.sin(this.camT * 0.5) * 0.35, a.pos.y * z, a.pos.z + (z - 1) * 9); wat.copy(a.at);
       if (m === 'follow' || m === 'shot') {
@@ -1362,7 +1636,7 @@ export class World {
     // 偷看時推近到對手教練
     const k = ease(this.peekK);
     c.position.copy(this.dPos).lerp(b.pos, k); this._at.lerpVectors(this.dAt, b.at, k);
-    if (this.shake > 0) { this.shake = Math.max(0, this.shake - rdt); c.position.x += (Math.random() - 0.5) * this.shake * 0.5; c.position.y += (Math.random() - 0.5) * this.shake * 0.5; }
+    if (this.shake > 0) { const random = this.flameState?.random || Math.random; this.shake = Math.max(0, this.shake - rdt); c.position.x += (random() - 0.5) * this.shake * 0.5; c.position.y += (random() - 0.5) * this.shake * 0.5; }
     c.lookAt(this._at); c.fov = this.dFov + (b.fov - this.dFov) * k; c.updateProjectionMatrix();
   }
   /** 主畫面，加上右上角的「對手教練特寫」子畫面（pipRect：{x, y, w, h}，y 從畫面上緣算） */

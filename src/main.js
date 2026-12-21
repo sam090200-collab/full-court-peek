@@ -15,6 +15,7 @@ import { DuelClient } from './net.js';
 import { OnlineMenuFlow, resolveDuelUrl, sanitizeRoomCode } from './online-menu.js';
 import { applyOnlineMessage, canPickOnlineCard, completeOnlineRoundAnimation, createOnlineGame, onlineEnergy, onlinePlayAssignments, onlineReadRate, onlineRemainingPower, onlineTacticOptions, queueOnlineRoundResult, routeOnlineOffenseAction, setOnlineIntent } from './online-game.js';
 import { ONLINE_TEAM_NUMBERS, onlineTeamForSeat } from './online-teams.js';
+import { advanceGameClocks, pickSpecial, specialSeed } from './special.js';
 
 window.__fcpBooted = true;   // index.html 用這個判斷程式有沒有跑起來
 const Q = new URLSearchParams(location.search);
@@ -57,6 +58,7 @@ const rint = (n) => Math.floor(Math.random() * n);
 const hex = (n) => '#' + n.toString(16).padStart(6, '0');
 
 const G = { mode: 'load', paused: false };
+G.specialPause = false; G.specialShot = null;
 let world = null, coach = null, me = null, peekK = 0, lastT = 0, saved = null, idleT = 0;
 let onlineNickname = '', onlineProName = '', pendingOnlineMessages = [];
 let assetsReady = false, onlineReadyKey = null;
@@ -343,6 +345,9 @@ function handleOnlineRoundResult(message) {
     traceOnline('[online:main] result has no active possession', { round: message.round, activeRound: play?.round });
     return;
   }
+  const shotTiming = message.shotTiming ?? message.timing ?? null;
+  play.special = pickSpecial({ three: message.powers?.offense ?? play.offensePower, timing: shotTiming, made: message.outcome === 'score' });
+  G.specialShot = play.special === 'flame3' ? { name: 'flame3', timing: shotTiming, points: message.points?.[play.roles.offense] || 0 } : null;
   world.setShotOutcome(message.outcome);
   renderOnlineScore();   // 比分以伺服器為準，結果一到就更新，不等動畫
   // 動畫靠 rAF 推進；視窗被遮住或節流時也要在 4.5 秒內回報完成，免得伺服器卡到 6 秒逾時
@@ -363,6 +368,9 @@ function handleOnlineRoundResult(message) {
   play.shotRequested = true;
   world.ensureShotAnimation(lane, message.outcome === 'score', G.finishPlay, play.offensePower, {
     team: play.team, round: play.round, trace: TRACE_ONLINE, authoritativeOutcome: message.outcome,
+    special: play.special, shotTiming,
+    seed: specialSeed(message.round, lane, `seat-${play.roles.offense}`),
+    onSpecialEvent: (event) => handleFlameEvent(event, message.points?.[play.roles.offense] || 0),
     onComplete: () => finishOnlineShot(play),
   });
 }
@@ -484,6 +492,7 @@ function handleOnlineMessage(message) {
 
 function newOnlineGame() {
   if (!G.online || KEYART) return;
+  ui.setSpecialPresentation(false);
   pauseController.resume();
   if (world.keyartActive) { world.setKeyart(false); coach.setKeyart(false); me.actor.root.visible = true; }
   const online = G.online;
@@ -496,6 +505,7 @@ function newOnlineGame() {
     bot: { on: 0, off: 0, shotDecision: null, blockDecision: null }, online, onlinePlay: null,
     onlineLastResult: null, onlineDisplayedScores: null,
   });
+  G.specialPause = false; G.specialShot = null;
   G.scout = null;
   ui.el.loading.hidden = true; ui.el.progress.hidden = true;
   ui.el.attract.hidden = true; ui.el.over.hidden = true; ui.el.hud.hidden = false; ui.el.demoTag.hidden = true;
@@ -589,6 +599,8 @@ function startOnlineCall(message) {
   const formationTeam = onlineTeamForSeat(message.roles.offense);
   world.formation(formationTeam, 0.65, message.round, true);
   G.onlineLastResult = null;
+  G.specialShot = null; G.specialPause = false;
+  ui.setSpecialPresentation(false);
   ui.setOffenseMode(null); ui.setShotTiming(0, false);
   syncOnlineHud();
   traceOnlineRoundControls(message, 'call');
@@ -605,20 +617,32 @@ function reportOnlineTiming(result) {
   if (onlineClient?.reportTiming({ ...result, round: play.round })) G.onlineReported = true;
 }
 
+function showFlameThreeCard(points = 0) {
+  if (G.specialShot?.name !== 'flame3') return;
+  const perfect = G.specialShot.timing === 'perfect';
+  ui.popSpecial('FLAME THREE!', `${perfect ? 'PERFECT · ' : ''}+${points} POINTS`);
+}
+function handleFlameEvent(event, points = 0) {
+  if (event === 'ignite') { ui.setSpecialPresentation(true); sfx.flameIgnite(); }
+  else if (event === 'impact') { sfx.flameImpact(); sfx.cheer(0.55); swell(1); ui.flashSpecial(); showFlameThreeCard(points); }
+}
+
 function makeFinishHandler(mine, pw, pts, defense, online = false, round = null) {
   return (ev, how, passTime, validPass) => {
     const activeOnlineRound = !online || (G.onlinePlay?.round === round && G.online?.round === round && G.online.phase === 'play');
     if (online && !activeOnlineRound) {
       if (ev === 'score') {
-        sfx.swish();
-        if (mine) { sfx.cheer(pw ? 0.3 : 0.22); swell(pw ? 0.45 : 0.34); me.react('cheer', 2.6); }
-        else sfx.groan();
+        if (G.specialShot?.name !== 'flame3') sfx.swish();
+        if (mine) { if (G.specialShot?.name !== 'flame3') { sfx.cheer(pw ? 0.3 : 0.22); swell(pw ? 0.45 : 0.34); } me.react('cheer', 2.6); }
+        else if (G.specialShot?.name !== 'flame3') sfx.groan();
       } else if (ev === 'stop') sfx.block();
       else if (ev === 'foul') sfx.whistle();
       return;
     }
     if (online) traceOnline('[online:main] world event', { round: G.onlinePlay?.round ?? G.onlineResultRound, event: ev, detail: how, passTime, validPass });
-    if (ev === 'block-window' && (online ? !mine : defense?.timing)) {
+    if (ev === 'flame-ignite') { if (!online) G.specialPause = true; ui.setSpecialPresentation(true); sfx.flameIgnite(); }
+    else if (ev === 'flame-three') { sfx.flameImpact(); sfx.cheer(0.55); swell(1); ui.flashSpecial(); showFlameThreeCard(mine ? shotPoints(pw, G.shotResult || 'normal') : pts); }
+    else if (ev === 'block-window' && (online ? !mine : defense?.timing)) {
       G.timingStage = 'block'; G.shotStart = G.pt; G.shotResult = null; G.bot.blockDecision = null;
       ui.clearStopHint(); ui.setOffenseMode('block'); ui.setShotTiming(0, true, true);
     } else if (ev === 'open' && mine) ui.setOffenseMode('pass', how);
@@ -638,14 +662,15 @@ function makeFinishHandler(mine, pw, pts, defense, online = false, round = null)
         ui.setOffenseMode('shoot'); ui.setShotTiming(0, true);
       }
     } else if (ev === 'score') {
-      sfx.swish();
+      if (G.specialShot?.name !== 'flame3') sfx.swish();
       if (mine) {
         const earned = shotPoints(pw, G.shotResult || 'normal');
-        if (!online) { G.us += earned; ui.setScore(G.us, G.them, 'us'); ui.pop('+' + earned, pw ? 'SPLASH! from downtown' : 'wide open!', US); }
-        sfx.cheer(pw ? 0.3 : 0.22); swell(pw ? 0.45 : 0.34); me.react('cheer', 2.6);
+        if (!online) { G.us += earned; ui.setScore(G.us, G.them, 'us'); if (G.specialShot?.name !== 'flame3') ui.pop('+' + earned, pw ? 'SPLASH! from downtown' : 'wide open!', US); }
+        if (G.specialShot?.name !== 'flame3') { sfx.cheer(pw ? 0.3 : 0.22); swell(pw ? 0.45 : 0.34); }
+        me.react('cheer', 2.6);
       } else {
-        if (!online) { G.them += pts; ui.setScore(G.us, G.them, 'them'); ui.pop('+' + pts + ' ' + TH.them, pw ? 'the double team left a shooter open' : 'wrong lane…', THEM); }
-        sfx.groan();
+        if (!online) { G.them += pts; ui.setScore(G.us, G.them, 'them'); if (G.specialShot?.name !== 'flame3') ui.pop('+' + pts + ' ' + TH.them, pw ? 'the double team left a shooter open' : 'wrong lane…', THEM); }
+        if (G.specialShot?.name !== 'flame3') sfx.groan();
       }
     } else if (ev === 'foul') {
       if (!online) { G.them++; ui.setScore(G.us, G.them, 'them'); ui.pop('FOUL! +1', 'late or early on the block', THEM); world.crowdCheer('them', 0.5); }
@@ -750,6 +775,7 @@ function playRemoteShot(message, play, replay = false) {
     }
   }
   traceOnline('[online:main] remote shot scheduled', { round: play.round, timing: message.timing, made, offenseLane: shotLane });
+  if (play.offensePower) return;
   play.shotAnimationStarted = world.shootOffense(shotLane, made, G.finishPlay, play.offensePower, {
     timedDefense: play.correct && !play.defensePower,
     onComplete: () => finishOnlineShot(play),
@@ -875,6 +901,7 @@ function fakeOnlineTurn() {
 // ---------- 一局的狀態 ----------
 function newGame(demo) {
   if (KEYART) return;
+  ui.setSpecialPresentation(false);
   G.online = null;
   ui.setOnlineControls(false); ui.setOnlinePlayers('HOME', 'RIVAL'); ui.setConnectionNotice('');
   ui.el.onlineRematch.hidden = true; ui.el.onlineBackTitle.hidden = true;
@@ -884,6 +911,7 @@ function newGame(demo) {
   if (world.keyartActive) { world.setKeyart(false); coach.setKeyart(false); me.actor.root.visible = true; }
   Object.assign(G, { mode: 'play', demo: !!demo, paused: false, t: 0, us: 0, them: 0, r: 0, phase: 'call', pt: 0, plays: [], intel: [], pick: -1, techs: 0, peeks: 0, good: 0, rounds: 0, reads: 0, perfects: 0,
     power: { off: 2, def: 2 }, pw: false, pwUsed: 0, lockT: 0, hold: false, watchT: 0, ejected: false, endT: 0, lastBeat: 0, peekCounted: false, hints: 0, tellAt: -1, react: [], offenseStage: null, timingStage: null, shotStart: -1, shotResult: null, shotLane: -1, finishPlay: null, bot: { on: 0, off: 0, shotDecision: null, blockDecision: null } });
+  G.specialPause = false; G.specialShot = null;
   G.scout = pickScout(); play(0); play(1);
   ui.el.attract.hidden = true; ui.el.over.hidden = true; ui.el.hud.hidden = false; ui.el.demoTag.hidden = !demo;
   ui.setScore(0, 0); ui.setTechs(0); ui.setClock(CFG.secs);
@@ -947,6 +975,9 @@ function resolve() {
   if (auto) ui.pop('TOO SLOW!', 'your team guessed ' + LANES[G.pick], 'var(--warn)');
   const pts = pw ? 3 : 2;   // 對手被包夾失敗後的空檔三分
   const finish = makeFinishHandler(mine, pw, pts, defense);
+  const special = pickSpecial({ three: !mine && pw && !ok, made: !mine && !ok });
+  G.specialShot = special === 'flame3' ? { name: 'flame3', timing: null } : null;
+  G.specialPause = false;
   G.finishPlay = finish;
   if (mine) {
     G.offenseStage = 'pass'; G.timingStage = null; G.shotStart = -1; G.shotResult = null; G.shotLane = -1;
@@ -966,7 +997,7 @@ function shoot(timeout = false) {
     ui.setOffenseMode('shot'); ui.setShotTiming(progress, false);
     if (result === 'perfect') ui.pop('PERFECT!', 'timing report sent', US);
     else if (result === 'bad') ui.pop('NO GOOD!', 'timing report sent', 'var(--bad)');
-    activePlay.shotAnimationStarted = world.shootOffense(lane, result !== 'bad', G.finishPlay, !!G.online.powers.offense, {
+    if (!activePlay.offensePower) activePlay.shotAnimationStarted = world.shootOffense(lane, result !== 'bad', G.finishPlay, false, {
       onComplete: () => finishOnlineShot(activePlay),
     });
     return;
@@ -975,7 +1006,13 @@ function shoot(timeout = false) {
   ui.setOffenseMode('shot'); ui.setShotTiming(progress, false);
   if (result === 'perfect') { G.perfects++; ui.pop('PERFECT!', '+1 point', US); }
   else if (result === 'bad') ui.pop('NO GOOD!', 'bad timing · 0 points', 'var(--bad)');
-  world.shootOffense(lane, result !== 'bad', G.finishPlay, G.pw);
+  const special = pickSpecial({ three: G.pw, timing: result, made: result !== 'bad' });
+  G.specialShot = special === 'flame3' ? { name: 'flame3', timing: result } : null;
+  G.specialPause = !!G.specialShot;
+  world.shootOffense(lane, result !== 'bad', G.finishPlay, G.pw, {
+    special, shotTiming: result, round: G.r,
+    onSpecialEvent: (event) => handleFlameEvent(event, shotPoints(G.pw, result)),
+  });
 }
 function block(timeout = false) {
   if (G.mode !== 'play' || pauseController.paused || G.phase !== 'play' || G.timingStage !== 'block') return;
@@ -1046,6 +1083,7 @@ function saveName() {
 }
 function toAttract() {
   pauseController.resume(); ui.setPauseAvailable(false);
+  ui.setSpecialPresentation(false);
   ui.setOnlineControls(false); ui.setConnectionNotice('');
   G.mode = 'attract'; G.demo = false; idleT = 0; setMuted(false); setMusicTrack('title'); ambience(false);
   world.setOnlinePerspective(null);
@@ -1101,9 +1139,11 @@ function tickActive(dt) {
       syncOnlineHud();
     } else {
       const rate = G.demo ? DEMO_RATE : 1;
-      G.t += dt * rate; G.pt += (G.phase === 'play' ? dt * world.ts : dt) * rate; if (G.lockT > 0) G.lockT -= dt;   // 慢動作時，這一波的時間也跟著放慢
+      const clocks = advanceGameClocks({ matchTime: G.t, roundTime: G.pt, phase: G.phase, specialPaused: G.specialPause }, dt, rate, world.ts);
+      G.t = clocks.matchTime; G.pt = clocks.roundTime;
+      if (G.lockT > 0) G.lockT -= dt;
       if (G.demo) bot(dt);
-      const peeking = G.hold && G.lockT <= 0 && !G.ejected;
+      const peeking = !G.specialPause && G.hold && G.lockT <= 0 && !G.ejected;
       if (peeking) {
         if (!G.peekCounted) { G.peekCounted = true; G.peeks++; }
         if (!coach.away) { G.watchT += dt; if (G.watchT > CFG.grace) caught(); }
@@ -1124,11 +1164,13 @@ function tickActive(dt) {
       }
       if (ev === 'tell') { sfx.alert(); G.tellAt = peeking ? G.t : -1; }
       if (ev === 'turn') { sfx.chime(); if (G.hints < 2 && !G.hold && G.phase === 'call' && !G.demo) { G.hints++; ui.pop('PEEK NOW!', 'his back is turned — hold SPACE', 'var(--ok)'); } }
-      if (G.phase === 'play' && G.timingStage === 'shoot' && G.pt - G.shotStart >= SHOT_WINDOW) shoot(true);
-      else if (G.phase === 'play' && G.timingStage === 'block' && G.pt - G.shotStart >= SHOT_WINDOW) block(true);
-      if (G.ejected) { G.endT -= dt; if (G.endT <= 0) end(); }
-      else if (G.phase === 'call') { if (G.pt >= (G.r === 0 ? CFG.call0 : CFG.call)) resolve(); }
-      else if (G.pt >= CFG.play) nextRound();
+      if (!G.specialPause) {
+        if (G.phase === 'play' && G.timingStage === 'shoot' && G.pt - G.shotStart >= SHOT_WINDOW) shoot(true);
+        else if (G.phase === 'play' && G.timingStage === 'block' && G.pt - G.shotStart >= SHOT_WINDOW) block(true);
+        if (G.ejected) { G.endT -= dt; if (G.endT <= 0) end(); }
+        else if (G.phase === 'call') { if (G.pt >= (G.r === 0 ? CFG.call0 : CFG.call)) resolve(); }
+        else if (G.pt >= CFG.play) nextRound();
+      }
       peekK += ((peeking ? 1 : 0) - peekK) * Math.min(1, dt * 7);
     }
   } else {
@@ -1306,6 +1348,7 @@ async function boot() {
   ui.setStartWarming(false); ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 5);
   ui.setMusicMuted(musicMuted); ui.setSoundMuted(soundMuted); ui.setPauseAvailable(false);
   world = new World(document.getElementById('gl'), QUALITY);
+  world.onSpecialComplete = () => { G.specialPause = false; G.specialShot = null; ui.setSpecialPresentation(false); };
   const fit = () => world.resize(innerWidth, innerHeight); fit(); addEventListener('resize', fit);
   world.usColor = new THREE.Color(TH.usColor); world.themColor = new THREE.Color(TH.themColor);
   world.setBoards(TH.boards, TH.boardFg, TH.boardBg);

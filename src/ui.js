@@ -16,6 +16,7 @@ export const el = {
   onlineHow: $('onlineHow'), onlineButtons: $('onlineButtons'), huddle: $('huddle'), fake: $('fake'), energy: $('energy'), energyFill: $('energyFill'), energyPct: $('energyPct'), connectionNotice: $('connectionNotice'),
   over: $('over'), ovT: $('ovT'), ovS: $('ovS'), ovR: $('ovR'), ovK: $('ovK'), nmUs: $('nmUs'), nmThem: $('nmThem'), demoTag: $('demoTag'), entry: $('entry'), name: [...$('name').children], lbFull: $('lbFull'), again: $('again'), onlineRematch: $('onlineRematch'), onlineBackTitle: $('onlineBackTitle'),
 };
+let specialFlash = null, specialFlashTimer = 0;
 
 export function setStartWarming(warming) { el.start.textContent = warming ? 'Warming up…' : 'PRESS SPACE TO START'; }
 export function setOnlineAvailable(available) {
@@ -194,8 +195,27 @@ export function setConnectionNotice(message) {
   el.connectionNotice.hidden = !message;
 }
 export function pop(text, sub, color) {
+  el.pop.classList.remove('flame');
   el.pop.innerHTML = ''; el.pop.append(text); if (sub) { const s = document.createElement('small'); s.textContent = sub; el.pop.append(s); }
   el.pop.style.color = color || '#fff'; el.pop.classList.remove('show'); void el.pop.offsetWidth; el.pop.classList.add('show');
+}
+export function popSpecial(text, sub) {
+  pop(text, sub, '#ffb52e');
+  el.pop.classList.add('flame');
+}
+export function setSpecialPresentation(active) {
+  document.body.classList.toggle('special-play', !!active);
+}
+export function flashSpecial() {
+  if (!specialFlash) {
+    specialFlash = document.createElement('div');
+    specialFlash.className = 'special-flash';
+    specialFlash.setAttribute('aria-hidden', 'true');
+    document.body.append(specialFlash);
+  }
+  clearTimeout(specialFlashTimer);
+  specialFlash.classList.remove('active'); void specialFlash.offsetWidth; specialFlash.classList.add('active');
+  specialFlashTimer = setTimeout(() => specialFlash.classList.remove('active'), 120);
 }
 export function clearPeekHint() {
   if (!el.pop.textContent.startsWith('PEEK NOW!')) return;

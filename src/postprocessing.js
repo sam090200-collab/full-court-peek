@@ -263,6 +263,9 @@ export class PostProcessing {
     this.mergePass.uniforms.bloomStrength.value = next === 'high' ? 1 : 0;
     this.resize(this.width, this.height);
   }
+  setBloomStrength(strength) {
+    if (this.bloomPass) this.bloomPass.strength = Math.max(0, Math.min(1, strength));
+  }
   _disposePipeline() {
     for (const material of this.bloomMaterials?.values() || []) material.dispose();
     for (const material of this.depthMaterials?.values() || []) material.dispose();

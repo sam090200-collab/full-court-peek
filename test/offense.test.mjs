@@ -100,7 +100,8 @@ test('demo shooter sometimes takes a perfect shot and sometimes waits for a norm
 test('demo drives all possessions until the game clock ends instead of stopping at a short preview timer', () => {
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   assert.match(main, /const DEMO_RATE = 5\.5/);
-  assert.match(main, /G\.t \+= dt \* rate/);
+  assert.match(main, /const clocks = advanceGameClocks\(\{ matchTime: G\.t, roundTime: G\.pt, phase: G\.phase, specialPaused: G\.specialPause \}, dt, rate, world\.ts\)/);
+  assert.match(main, /G\.t = clocks\.matchTime; G\.pt = clocks\.roundTime/);
   assert.match(main, /world\.update\(dt \* world\.ts \* \(G\.demo \? DEMO_RATE : 1\), dt, coach\.state\)/);
   assert.match(main, /if \(G\.t >= CFG\.secs \|\| G\.ejected\) return end\(\);/);
   assert.match(main, /demoPassLane\(world\.playT/);
