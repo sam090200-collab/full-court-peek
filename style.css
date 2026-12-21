@@ -244,16 +244,25 @@ body.paused #hud{pointer-events:none}
 
 #touchActions{position:absolute;right:2.4vw;bottom:calc(3vh + var(--music-clearance));display:flex;align-items:center;gap:1vw;pointer-events:auto}
 #peek{position:relative;right:auto;bottom:auto;flex:none}
-#onlineButtons{display:flex;flex-direction:column;align-items:stretch;gap:.7vh;width:clamp(92px,16vh,150px)}
+#onlineButtons{position:fixed;z-index:2;top:clamp(112px,17vh,190px);right:2.4vw;display:flex;flex-direction:column;align-items:stretch;gap:.7vh;width:clamp(118px,19vh,180px)}
 #onlineButtons button{display:grid;place-content:center;gap:.25vh;min-height:clamp(54px,8vh,82px);padding:.6vh .5vw;border:1px solid rgba(255,255,255,.55);border-radius:1.2vh;background:rgba(11,16,32,.88);color:#fff;font-weight:900;letter-spacing:.06em;box-shadow:0 .5vh 0 rgba(0,0,0,.4)}
 #onlineButtons button b{font-size:clamp(12px,2vh,18px)}
 #onlineButtons button span{font-size:clamp(9px,1.3vh,12px);opacity:.85}
 #onlineButtons button.held{background:var(--ok);color:#03200f;transform:translateY(.3vh)}
 #onlineButtons #fake{background:rgba(255,210,58,.92);color:#231a00}
 #onlineButtons #fake:disabled{filter:grayscale(1);opacity:.48}
-#energy{padding:.6vh .7vw;border-radius:.8vh;background:rgba(11,16,32,.86);font-size:clamp(8px,1.2vh,11px);font-weight:850;letter-spacing:.08em}
-#energy i{display:block;height:.9vh;margin-top:.35vh;border-radius:1vh;background:rgba(255,255,255,.24);overflow:hidden}
-#energy i #energyFill{display:block;width:100%;height:100%;background:var(--ok);transform:scaleX(0);transform-origin:left}
+#energy{min-width:0;padding:1vh .7vw;border:2px solid #ffd23f;border-radius:1.2vh;background:rgba(5,12,25,.97);color:#ffd23f;font-size:clamp(11px,1.75vh,16px);font-weight:900;letter-spacing:.04em;text-shadow:0 1px 2px #000;box-shadow:0 .45vh 1.2vh rgba(0,0,0,.55),0 0 1.2vh rgba(255,210,63,.35);transition:box-shadow .25s,border-color .25s}
+#energy i{display:block;height:2.8vh;min-height:14px;margin-top:.7vh;border:2px solid #fff;border-radius:1.4vh;background:repeating-linear-gradient(135deg,#2a3550 0 6px,#1a2338 6px 12px);overflow:hidden}
+#energy span{display:flex;justify-content:space-between;gap:.4em;white-space:nowrap}
+#energy #energyPct{color:#fff}
+#energy i #energyFill{display:block;width:100%;height:100%;background:linear-gradient(90deg,#ffb020,#ffe94a 55%,#7dffb8);transform:scaleX(0);transform-origin:left;box-shadow:0 0 1.4vh rgba(255,233,74,.9);transition:transform .15s linear}
+#energy.charging{border-color:#7dffb8;box-shadow:0 .45vh 1.2vh rgba(0,0,0,.48),0 0 2vh rgba(125,255,184,.7);animation:energyReady 1.1s ease-in-out infinite alternate}
+#energy.full{border-color:#a9ffdc;color:#a9ffdc;box-shadow:0 0 2.2vh rgba(57,217,138,.9)}
+#energy.ready{box-shadow:0 0 2.6vh rgba(57,217,138,1);animation:energyReady .45s ease-in-out infinite alternate}
+.card.power.ready{animation:pwReady .75s ease-in-out infinite alternate}
+@keyframes energyReady{to{box-shadow:0 0 2.8vh rgba(57,217,138,1);filter:brightness(1.16)}}
+@keyframes pwReady{to{box-shadow:0 .8vh 0 rgba(0,0,0,.45),0 0 4vh rgba(255,226,122,1);filter:brightness(1.12)}}
+@media (prefers-reduced-motion:reduce){#energy.ready,#energy.charging,.card.power.ready{animation:none}}
 #connectionNotice{position:absolute;z-index:5;left:50%;top:10vh;transform:translateX(-50%);max-width:90vw;padding:.8vh 1.4vw;border:1px solid rgba(255,255,255,.32);border-radius:1vh;background:rgba(11,16,32,.92);font-size:clamp(12px,2vh,19px);font-weight:850;text-align:center;pointer-events:none}
 body.online-game #scout,body.online-game .card .pct{display:none}
 body.online-game #call span{display:-webkit-box;max-height:2.4em;overflow:hidden;font-size:clamp(10px,1.5vh,14px);line-height:1.2;-webkit-box-orient:vertical;-webkit-line-clamp:2}
@@ -265,7 +274,7 @@ body.online-available #onlineHow{display:inline}
   #touchActions{right:50%;bottom:calc(3vh + var(--music-clearance));transform:translateX(50%);gap:2vw}
   #peek{transform:none}
   #peek.held{transform:scale(.93)}
-  #onlineButtons{width:clamp(62px,13vw,100px)}
+  #onlineButtons{top:18vh;right:2vw;width:clamp(62px,13vw,100px)}
   #onlineButtons button{min-height:clamp(45px,7vh,65px)}
   #energy{padding:.5vh 1vw}
   #connectionNotice{top:18vh;width:max-content}

@@ -9,6 +9,7 @@ export const ROOM_RULES = Object.freeze({
   callMs: 5_600,
   playMs: 5_300,
   reportGraceMs: 1_500,
+  resultAnimationMs: 6_000,
   peekGraceMs: 250,
   fakeTurnMs: 400,
   disconnectMs: 10_000,
@@ -125,6 +126,7 @@ function roomSnapshot(room, seat) {
     reportDeadline: room.reportDeadline,
     startedAt: room.startedAt,
     gameEndAt: room.gameEndAt,
+    gameEndPending: room.gameEndPending,
     endedAt: room.endedAt,
     endReason: room.endReason,
     roundIndex: room.roundIndex,
@@ -141,6 +143,8 @@ function roomSnapshot(room, seat) {
       openWindow: room.round.openWindow ? { ...room.round.openWindow } : null,
       playSeed: room.round.playSeed,
       offenseActions: room.round.offenseActions.map((action) => ({ ...action })),
+      result: room.round.result ? { ...room.round.result, points: [...room.round.result.points], scores: [...room.round.result.scores] } : null,
+      animationDone: room.round.animationDone ? [...room.round.animationDone] : null,
     } : null,
   };
 }
@@ -208,6 +212,7 @@ function startCall(room, at, events) {
   room.round = {
     picks: [null, null], reports: [null, null], powers: { offense: false, defense: false },
     openLane: null, openWindow: null, playSeed: null, passAction: null, shotAction: null, offenseActions: [],
+    result: null, animationDone: null,
   };
   for (const player of room.players) {
     if (!player) continue;
@@ -297,6 +302,14 @@ function finishMatch(room, at, reason, events, extra = {}) {
   });
 }
 
+function finishRoundAnimation(room, at, events) {
+  if (room.phase !== 'result') return;
+  room.deadline = null;
+  if (room.gameEndPending || room.gameEndAt !== null && at >= room.gameEndAt) {
+    finishMatch(room, room.gameEndAt ?? at, 'clock', events);
+  } else startCall(room, at, events);
+}
+
 function resolvePlay(room, at, events) {
   const offenseSeat = room.roles.offense;
   const defenseSeat = room.roles.defense;
@@ -309,36 +322,35 @@ function resolvePlay(room, at, events) {
   const points = [0, 0];
   let outcome = rule.outcome;
   let shot = attackReport.shotTiming;
-
-  if (!room.round.passAction) {
-    outcome = 'closed-pass';
-  } else if (correct) {
-    points[defenseSeat] += rule.us;
-    points[offenseSeat] += rule.them;
-  } else if (passIsOpen(
+  const passOpen = !!room.round.passAction && passIsOpen(
     room.round.passAction.lane - 1,
     room.round.openLane - 1,
     room.round.passAction.passTime,
     room.round.openWindow,
     PASS_TIME_TOLERANCE,
-  )) {
-    if (room.round.powers.defense) {
-      points[offenseSeat] += rule.them;
-      outcome = 'double-team-missed';
-    } else {
-      points[offenseSeat] += shotPoints(room.round.powers.offense, shot);
-      outcome = shot === 'bad' ? 'miss' : 'score';
-    }
+  );
+
+  if (!room.round.passAction) {
+    outcome = 'closed-pass';
+  } else if (passOpen) {
+    points[offenseSeat] += shotPoints(room.round.powers.offense, shot);
+    outcome = shot === 'bad' ? 'miss' : 'score';
+  } else if (correct) {
+    points[defenseSeat] += rule.us;
+    points[offenseSeat] += rule.them;
   } else outcome = 'closed-pass';
 
   room.players.forEach((player, seat) => { player.score += points[seat]; });
-  emit(events, 'round_result', {
+  const result = {
     round: room.roundIndex,
     roles: room.roles,
     picks: room.players.map((player) => player.lane),
     correct,
+    openLane: room.round.openLane,
+    openWindow: { ...room.round.openWindow },
     passLane: room.round.passAction?.lane ?? null,
     passTime: room.round.passAction?.passTime ?? null,
+    passOpen,
     shotTiming: shot,
     defenseTiming: defendReport.defenseTiming,
     powers: { ...room.round.powers },
@@ -346,9 +358,14 @@ function resolvePlay(room, at, events) {
     points,
     scores: room.players.map((player) => player.score),
     at,
-  });
-  if (at >= room.gameEndAt) finishMatch(room, at, 'clock', events);
-  else startCall(room, at, events);
+  };
+  room.phase = 'result';
+  room.deadline = at + ROOM_RULES.resultAnimationMs;
+  room.reportDeadline = null;
+  room.round.result = result;
+  room.round.animationDone = room.players.map((player) => !!player.ai || !player.connected);
+  emit(events, 'round_result', result);
+  if (room.round.animationDone.every(Boolean)) finishRoundAnimation(room, at, events);
 }
 
 function lockPlayer(room, seat, at, events, random = Math.random, timedOut = false) {
@@ -407,6 +424,9 @@ function takeOverWithAi(room, seat, at, events, random) {
       : { defenseTiming: 'normal', ai: true };
     emit(events, 'timing_reported', { seat, ai: true }, 'both');
     if (room.round.reports.every(Boolean)) resolvePlay(room, at, events);
+  } else if (room.phase === 'result') {
+    room.round.animationDone[seat] = true;
+    if (room.round.animationDone.every(Boolean)) finishRoundAnimation(room, at, events);
   }
 }
 
@@ -421,6 +441,7 @@ export function createRoom({ code = 'TEST', players = [], now = 0, gameDuration 
     reportDeadline: null,
     startedAt: null,
     gameEndAt: null,
+    gameEndPending: false,
     endedAt: null,
     endReason: null,
     roundIndex: 0,
@@ -443,7 +464,7 @@ export function nextRoomDeadline(room) {
   const deadlines = [];
   const phaseDeadline = room.phase === 'play' && room.reportDeadline !== null ? room.reportDeadline : room.deadline;
   if (phaseDeadline !== null) deadlines.push(phaseDeadline);
-  if (room.gameEndAt !== null) deadlines.push(room.gameEndAt);
+  if (room.gameEndAt !== null && !room.gameEndPending) deadlines.push(room.gameEndAt);
   for (const player of room.players) {
     if (!player) continue;
     if (player.disconnectAt !== null) deadlines.push(player.disconnectAt);
@@ -470,9 +491,12 @@ export function advanceRoom(room, now, { random = Math.random } = {}) {
     const at = Math.max(room.lastNow, due);
     accrueEnergy(room, at, events);
     room.lastNow = at;
-    if (room.gameEndAt !== null && room.gameEndAt <= at) {
-      finishMatch(room, room.gameEndAt, 'clock', events);
-      break;
+    if (room.gameEndAt !== null && room.gameEndAt <= at && !room.gameEndPending) {
+      if (room.phase === 'result') room.gameEndPending = true;
+      else {
+        finishMatch(room, room.gameEndAt, 'clock', events);
+        break;
+      }
     }
 
     for (let seat = 0; seat < 2; seat++) {
@@ -498,6 +522,7 @@ export function advanceRoom(room, now, { random = Math.random } = {}) {
         emit(events, 'loading_timeout', { unready, at: phaseDeadline });
         finishMatch(room, phaseDeadline, 'loading_timeout', events, { unready });
       }
+      else if (room.phase === 'result') finishRoundAnimation(room, phaseDeadline, events);
       else if (room.phase === 'call') {
         for (let seat = 0; seat < 2; seat++) lockPlayer(room, seat, room.deadline, events, random, true);
       } else if (room.phase === 'play') {
@@ -581,6 +606,10 @@ export function roomAction(room, seat, action, now, { random = Math.random } = {
       player.peekGraceUntil = null;
       if (player.turned) turnedBack(room, seat, now, events);
       emit(events, 'disconnected', { seat, aiAt: player.disconnectAt });
+      if (room.phase === 'result') {
+        room.round.animationDone[seat] = true;
+        if (room.round.animationDone.every(Boolean)) finishRoundAnimation(room, now, events);
+      }
       return events;
     case 'pick':
     case 'lock': {
@@ -742,6 +771,17 @@ export function roomAction(room, seat, action, now, { random = Math.random } = {
         room.round.offenseActions.push(forwarded);
         emit(events, 'offense_action', forwarded, room.roles.defense);
       } else return fail('invalid_offense_action'), events;
+      return events;
+    }
+    case 'round_animation_done': {
+      if (!Number.isInteger(action.round) || action.round < 1) return fail('invalid_result_round'), events;
+      if (action.round < room.roundIndex) return events;
+      if (action.round !== room.roundIndex) return fail('invalid_result_round'), events;
+      if (room.phase !== 'result') return events;
+      if (!player.connected || player.ai) return fail('not_connected'), events;
+      if (room.round.animationDone[seat]) return events;
+      room.round.animationDone[seat] = true;
+      if (room.round.animationDone.every(Boolean)) finishRoundAnimation(room, now, events);
       return events;
     }
     default:

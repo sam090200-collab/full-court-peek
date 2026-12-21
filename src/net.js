@@ -59,9 +59,9 @@ function timingReportAction(result) {
 
 function traceRoundMessage(direction, message) {
   if (!TRACE_ONLINE) return;
-  if (!['round_call', 'round_play', 'offense_action', 'round_result', 'report', 'pick', 'lock', 'ready', 'choice_result', 'loading', 'ready_status', 'loading_timeout', 'countdown', 'error'].includes(message.type)) return;
+  if (!['round_call', 'round_play', 'offense_action', 'round_result', 'round_animation_done', 'report', 'pick', 'lock', 'ready', 'choice_result', 'loading', 'ready_status', 'loading_timeout', 'countdown', 'error'].includes(message.type)) return;
   const trace = { direction, type: message.type };
-  for (const key of ['round', 'roles', 'picks', 'powers', 'openLane', 'openWindow', 'playSeed', 'kind', 'lane', 'passTime', 'timing', 'passLane', 'shotTiming', 'outcome', 'points', 'scores', 'accepted', 'reason', 'ready', 'deadline', 'phase', 'code']) {
+  for (const key of ['round', 'roles', 'picks', 'powers', 'openLane', 'openWindow', 'playSeed', 'kind', 'lane', 'passTime', 'timing', 'passLane', 'passOpen', 'shotTiming', 'correct', 'outcome', 'points', 'scores', 'accepted', 'reason', 'ready', 'deadline', 'phase', 'code']) {
     if (Object.hasOwn(message, key)) trace[key] = message[key];
   }
   console.info('[online:net] round message', trace);
@@ -225,6 +225,13 @@ export class DuelClient {
       return this._sendRoom({ type: 'offense_action', ...action });
     }
     return this._invalid('invalid_offense_action');
+  }
+
+  roundAnimationDone(round = this.roomRound) {
+    if (!Number.isInteger(round) || round < 1) return this._invalid('invalid_result_round');
+    const action = { type: 'round_animation_done', round };
+    traceRoundMessage('send', action);
+    return this._sendRoom(action);
   }
 
   close() {

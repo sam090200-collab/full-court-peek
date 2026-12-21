@@ -1,4 +1,6 @@
 // 畫面上的東西：比分、戰術卡、偷看按鈕、偷看時滑出來的戰術板、排行榜。
+import { onlineButtonLabels } from './online-controls.js';
+
 const $ = (id) => document.getElementById(id);
 const LANES = ['LEFT', 'MIDDLE', 'RIGHT'];
 const LB_KEY = 'fcp_leaderboard_v1';
@@ -11,7 +13,7 @@ export const el = {
   timing: $('timing'), timingNeedle: $('timingNeedle'), timingLabels: [...document.querySelectorAll('#timing span')],
   attract: $('attract'), start: $('start'), loading: $('loading'), progress: $('loadProgress'), lbMini: $('lbMini'),
   onlineEntry: $('onlineEntry'), onlineOverlay: $('onlineOverlay'), onlineStatus: $('onlineStatus'), onlineMatchNote: $('onlineMatchNote'), onlineNicknamePane: $('onlineNicknamePane'), onlineName: [...document.querySelectorAll('.online-letter')], onlineNickContinue: $('onlineNickContinue'), onlineOptions: $('onlineOptions'), onlineChangeNickname: $('onlineChangeNickname'), onlineNicknameLabel: $('onlineNicknameLabel'), quickMatch: $('quickMatch'), cancelQueue: $('cancelQueue'), createRoom: $('createRoom'), shareRoomCode: $('shareRoomCode'), roomCodeValue: $('roomCodeValue'), copyRoomCode: $('copyRoomCode'), joinRoomCode: $('joinRoomCode'), joinRoom: $('joinRoom'), refreshProRooms: $('refreshProRooms'), proRooms: $('proRooms'), hostPlayerName: $('hostPlayerName'), hostAdminCode: $('hostAdminCode'), hostProRoom: $('hostProRoom'), onlineBack: $('onlineBack'),
-  onlineHow: $('onlineHow'), onlineButtons: $('onlineButtons'), huddle: $('huddle'), fake: $('fake'), energy: $('energy'), energyFill: $('energyFill'), connectionNotice: $('connectionNotice'),
+  onlineHow: $('onlineHow'), onlineButtons: $('onlineButtons'), huddle: $('huddle'), fake: $('fake'), energy: $('energy'), energyFill: $('energyFill'), energyPct: $('energyPct'), connectionNotice: $('connectionNotice'),
   over: $('over'), ovT: $('ovT'), ovS: $('ovS'), ovR: $('ovR'), ovK: $('ovK'), nmUs: $('nmUs'), nmThem: $('nmThem'), demoTag: $('demoTag'), entry: $('entry'), name: [...$('name').children], lbFull: $('lbFull'), again: $('again'), onlineRematch: $('onlineRematch'), onlineBackTitle: $('onlineBackTitle'),
 };
 
@@ -124,6 +126,10 @@ export function setTechs(n) { el.techs.forEach((t, i) => t.classList.toggle('on'
 /** 每回合上方的提示。type：'off' 我方進攻、'def' 對手進攻 */
 export function setCall(type, phase, power, round = 0) {
   el.call.classList.toggle('def', type === 'def'); el.call.classList.toggle('three', !!power); el.cards.className = type + (phase === 'play' ? ' locked' : '');
+  el.card.forEach((card, i) => {
+    card.querySelector('span').textContent = LANES[i];
+    card.classList.remove('open', 'sel', 'intel', 'no');
+  });
   setOffenseMode(null);
   el.callT.textContent = (type === 'off' ? 'YOUR BALL' : 'DEFENSE') + (power ? (type === 'off' ? ' · 3-POINTER' : ' · DOUBLE TEAM') : '');
   el.callS.textContent = round
@@ -135,8 +141,9 @@ export function setOffenseMode(stage, openLane = -1) {
   el.cards.classList.toggle('passing', pass); el.cards.classList.toggle('shooting', shoot); el.cards.classList.toggle('blocking', block);
   if (stage === 'pass' || stage === 'shoot' || stage === 'block') el.cards.classList.remove('locked');
   if (stage === 'travel' || stage === 'shot' || stage === 'blocked') el.cards.classList.add('locked');
-  const keepLaneNames = document.body.classList.contains('online-game') && el.cards.classList.contains('def');
-  el.card.forEach((c, i) => { if (!keepLaneNames) c.querySelector('span').textContent = pass ? 'PASS' : shoot ? 'SHOOT' : block ? 'BLOCK' : LANES[i]; c.classList.toggle('open', stage === 'pass' && i === openLane); });
+  const online = document.body.classList.contains('online-game');
+  const labels = online ? onlineButtonLabels(el.cards.classList.contains('def') ? 'def' : 'off', stage) : null;
+  el.card.forEach((c, i) => { c.querySelector('span').textContent = online ? labels[i] : pass ? 'PASS' : shoot ? 'SHOOT' : block ? 'BLOCK' : LANES[i]; c.classList.toggle('open', stage === 'pass' && i === openLane); });
 }
 export function setShotTiming(progress, visible, defense = false) {
   el.timing.hidden = !visible;
@@ -156,16 +163,23 @@ export function setPeek(state, held, locked, showHint = true) {
   el.pip.className = state === 'away' ? 'safe' : state === 'sus' ? 'sus' : '';
   el.pipT.textContent = state === 'away' ? (showHint ? 'BACK TURNED — PEEK NOW!' : 'BACK TURNED') : state === 'sus' ? 'TURNING BACK!' : 'WATCHING YOU';
 }
-export function setOnlinePlayers(own, opponent) {
-  el.nmUs.textContent = own || 'YOU';
-  el.nmThem.textContent = opponent || 'OPPONENT';
+export function setOnlinePlayers(home, away, seat = -1) {
+  el.nmUs.textContent = `${home || 'HOME'}${seat === 0 ? ' · YOU' : ''}`;
+  el.nmThem.textContent = `${away || 'RIVALS'}${seat === 1 ? ' · YOU' : ''}`;
 }
 export function setOnlineControls(visible) {
   el.onlineButtons.hidden = !visible;
   document.body.classList.toggle('online-game', visible);
 }
-export function setOnlineEnergy(value) {
-  el.energyFill.style.transform = `scaleX(${Math.max(0, Math.min(100, value)) / 100})`;
+export function setOnlineEnergy(value, usable = false) {
+  const energy = Math.max(0, Math.min(100, Number.isFinite(value) ? value : 0));
+  el.energyFill.style.transform = `scaleX(${energy / 100})`;
+  el.energyFill.setAttribute('aria-valuenow', String(Math.round(energy)));
+  el.energyPct.textContent = `${Math.round(energy)}%`;
+  el.energy.classList.toggle('charging', energy >= 70 && energy < 100);
+  el.energy.classList.toggle('full', energy >= 99.5);
+  el.energy.classList.toggle('ready', usable && energy >= 99.5);
+  el.energy.setAttribute('aria-label', `Huddle energy ${Math.round(energy)} percent${usable && energy >= 99.5 ? ', ready' : ''}`);
 }
 export function setOnlineFakeTurns(remaining) {
   el.fake.lastElementChild.textContent = `F · ${remaining} LEFT`;
@@ -285,6 +299,7 @@ export function setPower(type, left, armed, phase) {
   const name = type === 'off' ? '3-POINTER' : 'DOUBLE TEAM', sub = type === 'off' ? 'open lane = +3' : 'right = steal +2';
   if (el.pwT.textContent !== name) { el.pwT.textContent = name; el.pwS.textContent = sub; }
   el.pwN.textContent = left + ' LEFT';
-  el.pw.className = 'card power' + (armed ? ' armed' : '') + (left <= 0 && !armed ? ' empty' : '') + (phase === 'play' && !armed ? ' dim' : '');
+  const ready = left > 0 && phase === 'call';
+  el.pw.className = 'card power' + (armed ? ' armed' : '') + (left <= 0 && !armed ? ' empty' : '') + (phase === 'play' && !armed ? ' dim' : '') + (ready && !armed ? ' ready' : '');
 }
 export function bumpPower() { el.pw.classList.remove('nope'); void el.pw.offsetWidth; el.pw.classList.add('nope'); }

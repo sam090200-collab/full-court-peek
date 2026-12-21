@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { DuelClient, validTimingResult } from '../src/net.js';
-import { applyOnlineMessage, canPickOnlineCard, createOnlineGame, onlineEnergy, onlineReadRate, onlineTacticOptions, routeOnlineOffenseAction, shouldDeferOnlineFormation } from '../src/online-game.js';
+import { applyOnlineMessage, canPickOnlineCard, completeOnlineRoundAnimation, createOnlineGame, onlineEnergy, onlinePlayAssignments, onlineReadRate, onlineTacticOptions, queueOnlineRoundResult, routeOnlineOffenseAction } from '../src/online-game.js';
+import { onlineButtonLabels } from '../src/online-controls.js';
+import { ONLINE_TEAM_NUMBERS, onlineTeamForSeat } from '../src/online-teams.js';
 import { advanceLobby, createLobby, disconnectLobby, lobbyAction, verifyTicket } from '../server/lobby.js';
 import { advanceRoom, createRoom, nextRoomDeadline, ROOM_RULES, roomAction } from '../server/room.js';
 
@@ -281,10 +283,16 @@ test('two ready clients select and lock every route across alternating server ro
   const clients = [pair.first, pair.second];
   const states = clients.map((client) => createOnlineGame({ seat: client.ownSeat, nickname: 'PLAYER', opponent: 'RIVAL' }));
   const received = clients.map(() => []);
+  const displayed = clients.map(() => []);
   const errors = clients.map((client) => capture(client, 'error'));
   clients.forEach((client, seat) => client.on('state', (message) => {
     received[seat].push(message);
     applyOnlineMessage(states[seat], message, server.clock.now);
+    if (message.type === 'round_call' || message.type === 'round_play') {
+      const role = message.roles.offense === seat ? 'off' : 'def';
+      const stage = message.type === 'round_play' && role === 'off' ? 'pass' : null;
+      displayed[seat].push({ round: message.round, phase: message.type, role, buttons: onlineButtonLabels(role, stage) });
+    }
   }));
 
   await server.advanceRoomTo(pair.code, 3_001);
@@ -310,6 +318,16 @@ test('two ready clients select and lock every route across alternating server ro
     await flush();
 
     assert.equal(room.phase, 'play');
+    const roundDisplays = displayed.map((entries) => entries.filter((entry) => entry.round === round));
+    assert.equal(roundDisplays.every((entries) => entries.length === 2), true);
+    assert.equal(roundDisplays.filter((entries) => entries.find((entry) => entry.phase === 'round_play').role === 'off').length, 1);
+    for (let seat = 0; seat < 2; seat++) {
+      const playDisplay = roundDisplays[seat].find((entry) => entry.phase === 'round_play');
+      const expectedRole = seat === room.roles.offense ? 'off' : 'def';
+      assert.equal(playDisplay.role, expectedRole, `seat ${seat} uses the server role for round ${round}`);
+      assert.deepEqual(playDisplay.buttons, expectedRole === 'off' ? ['PASS', 'PASS', 'PASS'] : ['LEFT', 'MIDDLE', 'RIGHT']);
+    }
+    assert.deepEqual(onlineButtonLabels('off', 'shoot'), ['SHOOT', 'SHOOT', 'SHOOT']);
     for (let seat = 0; seat < 2; seat++) {
       assert.deepEqual(states[seat].roles, room.roles);
       assert.equal(states[seat].phase, 'play');
@@ -328,7 +346,10 @@ test('two ready clients select and lock every route across alternating server ro
     clients[offense].reportTiming({ round, shotProgress: 0.5 });
     clients[defense].reportTiming({ round, defenseTiming: 'normal' });
     await flush();
-    assert.equal(room.phase, 'call');
+    assert.equal(clients[0].roundAnimationDone(round), true, JSON.stringify(errors[0].map(({ code }) => code)));
+    assert.equal(clients[1].roundAnimationDone(round), true);
+    await flush();
+    assert.equal(room.phase, 'call', JSON.stringify(errors.map((entries) => entries.map(({ code }) => code))));
     assert.equal(room.roundIndex, round + 1);
   }
   pair.first.close();
@@ -380,6 +401,9 @@ test('clients send a sanitized no-pass report and settle it normally', async () 
   assert.equal(result.outcome, 'closed-pass');
   assert.equal(result.passLane, null);
   assert.deepEqual(result.points, [0, 0]);
+  pair.first.roundAnimationDone(room.roundIndex);
+  pair.second.roundAnimationDone(room.roundIndex);
+  await flush();
   assert.equal(errors.flat().length, 0);
   pair.first.close();
   pair.second.close();
@@ -406,6 +430,10 @@ test('a rejected report defaults at the server cutoff and clients follow the nex
   assert.equal(errors.at(-1).code, 'invalid_pass_report');
 
   await server.advanceRoomTo(pair.code, room.deadline + ROOM_RULES.reportGraceMs);
+  assert.equal(room.phase, 'result');
+  pair.first.roundAnimationDone(room.roundIndex);
+  pair.second.roundAnimationDone(room.roundIndex);
+  await flush();
   assert.equal(room.phase, 'call');
   assert.equal(room.roundIndex, 2);
   for (const state of states) {
@@ -415,6 +443,28 @@ test('a rejected report defaults at the server cutoff and clients follow the nex
   }
   pair.first.close();
   pair.second.close();
+});
+
+test('round_play seat roles and picks determine one shared possession assignment', () => {
+  const message = { roles: { offense: 1, defense: 0 }, picks: [2, 3] };
+  assert.deepEqual(onlinePlayAssignments(message), {
+    offenseSeat: 1, defenseSeat: 0, offensePick: 3, defensePick: 2,
+    offenseLane: 2, defenseLane: 1, team: 'them', picks: [2, 3],
+  });
+  assert.equal(onlineTacticOptions({ ...message, openWindow: { start: 1, end: 2 }, playSeed: 9 }, true).team, 'them');
+  assert.equal(onlinePlayAssignments({ ...message, roles: { offense: 1, defense: 1 } }), null);
+  assert.equal(onlinePlayAssignments({ ...message, picks: [2, null] }), null);
+});
+
+test('online round results remain queued until the matching shot animation completes', () => {
+  const play = { round: 7, animationDone: false };
+  const result = { round: 7, outcome: 'score' };
+  assert.equal(queueOnlineRoundResult(play, { ...result, round: 6 }), null);
+  assert.equal(queueOnlineRoundResult(play, result), null);
+  assert.equal(play.pendingResult, result);
+  assert.equal(completeOnlineRoundAnimation(play, 6), null);
+  assert.equal(completeOnlineRoundAnimation(play, 7), result);
+  assert.equal(queueOnlineRoundResult(play, result), result);
 });
 
 test('two clients start the shared tactic, replay pass and shot, and apply the server score', async () => {
@@ -440,23 +490,21 @@ test('two clients start the shared tactic, replay pass and shot, and apply the s
     },
   }));
   const plays = [null, null];
-  const lastResults = [null, null], deferredFormations = [false, false];
+  const scoreboardScores = [null, null];
   for (const client of clients) {
     const seat = client.ownSeat;
     client.on('state', (message) => {
       applyOnlineMessage(states[seat], message, server.clock.now);
       if (message.type === 'round_play') {
-        const offenseSeat = message.roles.offense;
-        plays[seat] = { round: message.round, roles: message.roles, offenseLane: message.picks[offenseSeat] - 1 };
-        worlds[seat].runOffense(message.picks[offenseSeat] - 1, message.openLane - 1, () => {}, !!message.powers.offense,
-          onlineTacticOptions(message, offenseSeat === seat));
+        const assignments = onlinePlayAssignments(message);
+        plays[seat] = { round: message.round, roles: message.roles, carrierNumber: ONLINE_TEAM_NUMBERS[assignments.team][1], ...assignments };
+        worlds[seat].runOffense(assignments.offenseLane, message.openLane - 1, () => {}, !!message.powers.offense,
+          onlineTacticOptions(message, assignments.offenseSeat === seat));
       } else if (message.type === 'offense_action') {
         routeOnlineOffenseAction(worlds[seat], message, plays[seat], seat,
           (action, play) => worlds[seat].shootOffense(play.passLane ?? play.offenseLane, action.timing));
       } else if (message.type === 'round_result') {
-        lastResults[seat] = { round: message.round, passLane: message.passLane };
-      } else if (message.type === 'round_call' && lastResults[seat]) {
-        deferredFormations[seat] = shouldDeferOnlineFormation(worlds[seat], lastResults[seat], message.round);
+        scoreboardScores[seat] = [...states[seat].scores];
       }
     });
   }
@@ -474,6 +522,19 @@ test('two clients start the shared tactic, replay pass and shot, and apply the s
   const passTime = (room.round.openWindow.start + room.round.openWindow.end) / 2;
   assert.equal(worlds[0].tactics.length, 1);
   assert.equal(worlds[1].tactics.length, 1);
+  assert.equal(worlds[0].tactics[0].options.team, worlds[1].tactics[0].options.team,
+    'both clients must assign the possession to the same fixed home/away roster');
+  assert.equal(plays[0].offenseLane, plays[1].offenseLane, 'both clients must derive the carrier lane from the same server pick');
+  assert.deepEqual(plays.map((play) => play.picks), [room.round.picks, room.round.picks]);
+  assert.equal(plays[0].team, plays[1].team, 'both clients must select the same seat-owned offense roster');
+  assert.deepEqual(plays.map((play) => play.offensePick), [room.round.picks[offenseSeat], room.round.picks[offenseSeat]]);
+  assert.deepEqual(plays.map((play) => play.defensePick), [room.round.picks[defenseSeat], room.round.picks[defenseSeat]]);
+  assert.equal(plays[0].carrierNumber, ONLINE_TEAM_NUMBERS[plays[0].team][1]);
+  assert.equal(plays[1].carrierNumber, plays[0].carrierNumber, 'both views use the exact same ball-carrier jersey');
+  assert.equal(worlds[offenseSeat].tactics[0].options.team, offenseSeat === 0 ? 'us' : 'them');
+  assert.equal(onlineTeamForSeat(offenseSeat), worlds[offenseSeat].tactics[0].options.team);
+  assert.equal(ONLINE_TEAM_NUMBERS[worlds[0].tactics[0].options.team][1], ONLINE_TEAM_NUMBERS[worlds[1].tactics[0].options.team][1],
+    'the ball carrier has the same jersey number in both client lineups');
   assert.equal(worlds[offenseSeat].tactics[0].options.autoPass, true);
   assert.equal(worlds[defenseSeat].tactics[0].options.autoPass, false);
   worlds[offenseSeat].passOffense(passLane - 1, passTime);
@@ -492,10 +553,42 @@ test('two clients start the shared tactic, replay pass and shot, and apply the s
   const result = states[offenseSeat].lastResult;
   assert.equal(result.outcome, 'score');
   assert.equal(result.passLane, passLane);
+  assert.equal(result.passOpen, true);
+  assert.equal(result.openLane, passLane);
   assert.ok(states[0].scores[offenseSeat] > 0);
   assert.deepEqual(states[0].scores, states[1].scores);
-  assert.equal(deferredFormations[0], true);
-  assert.equal(deferredFormations[1], true);
+  assert.deepEqual(states[0].scores, result.scores, 'both clients apply the server-authoritative score array');
+  assert.deepEqual(scoreboardScores, [result.scores, result.scores], 'both clients refresh the same home/away scoreboard from the result');
+  clients.forEach((client) => client.close());
+});
+
+test('both clients acknowledge completed shot playback before the server starts another call', async () => {
+  const server = new LocalDuelServer();
+  const pair = await quickPair(server);
+  const clients = [pair.first, pair.second];
+  const states = clients.map((client) => createOnlineGame({ seat: client.ownSeat, nickname: 'PLAYER', opponent: 'RIVAL' }));
+  clients.forEach((client, seat) => client.on('state', (message) => applyOnlineMessage(states[seat], message, server.clock.now)));
+  await server.advanceRoomTo(pair.code, 3_001);
+  const room = server.rooms.get(pair.code);
+  const round = room.roundIndex;
+  const offense = room.roles.offense, defense = room.roles.defense;
+
+  clients[0].pick(1); clients[1].pick(2);
+  clients[0].lock(); clients[1].lock();
+  clients[offense].reportTiming({ round, shotProgress: 0.5 });
+  clients[defense].reportTiming({ round, defenseTiming: 'normal' });
+  await flush();
+  assert.equal(room.phase, 'result');
+  assert.equal(states[0].lastResult.round, round);
+  assert.equal(states[1].lastResult.round, round);
+
+  assert.equal(clients[0].roundAnimationDone(round), true);
+  await flush();
+  assert.equal(room.phase, 'result', 'one completed animation must not advance both clients');
+  assert.equal(clients[1].roundAnimationDone(round), true);
+  await flush();
+  assert.equal(room.phase, 'call');
+  assert.equal(room.roundIndex, round + 1);
   clients.forEach((client) => client.close());
 });
 
@@ -507,7 +600,11 @@ test('two skewed clients follow server clocks, roles, and scores across alternat
   const localNow = clients.map((_, seat) => () => server.clock.now + clockSkews[seat]);
   const states = clients.map((client) => createOnlineGame({ seat: client.ownSeat, nickname: 'PLAYER', opponent: 'RIVAL' }));
   const errors = clients.map((client) => capture(client, 'error'));
-  clients.forEach((client, seat) => client.on('state', (message) => applyOnlineMessage(states[seat], message, localNow[seat]())));
+  const tacticsBySeat = [[], []];
+  clients.forEach((client, seat) => client.on('state', (message) => {
+    applyOnlineMessage(states[seat], message, localNow[seat]());
+    if (message.type === 'round_play') tacticsBySeat[seat].push(onlineTacticOptions(message, message.roles.offense === seat));
+  }));
   clients.forEach((client) => assert.equal(client.syncTime(), true));
   await flush();
 
@@ -540,6 +637,9 @@ test('two skewed clients follow server clocks, roles, and scores across alternat
     assert.equal(states[0].phase, 'play');
     assert.equal(states[1].phase, 'play');
     assert.deepEqual(states[0].roles, states[1].roles);
+    assert.equal(tacticsBySeat[0][completed].team, onlineTeamForSeat(offenseSeat));
+    assert.equal(tacticsBySeat[1][completed].team, onlineTeamForSeat(offenseSeat));
+    assert.equal(ONLINE_TEAM_NUMBERS[tacticsBySeat[0][completed].team][1], ONLINE_TEAM_NUMBERS[tacticsBySeat[1][completed].team][1]);
 
     const passLane = room.round.openLane;
     const passTime = (room.round.openWindow.start + room.round.openWindow.end) / 2;
@@ -555,13 +655,18 @@ test('two skewed clients follow server clocks, roles, and scores across alternat
     clients[offenseSeat].reportTiming({ round, passLane, passTime, shotProgress: 0.5 });
     clients[defenseSeat].reportTiming({ round, defenseTiming: 'normal' });
     await flush();
+    assert.equal(room.phase, 'result');
 
     assert.equal(states[0].lastResult.round, round);
     assert.equal(states[1].lastResult.round, round);
     assert.ok(states[0].scores.some((score) => score > 0));
     assert.deepEqual(states[0].scores, states[1].scores);
     assert.deepEqual(states[0].scores, room.players.map((player) => player.score));
-    assert.equal(room.phase, 'call');
+    server.clock.now += 1_300;
+    assert.equal(clients[0].roundAnimationDone(round), true, JSON.stringify(errors[0].map(({ code }) => code)));
+    assert.equal(clients[1].roundAnimationDone(round), true);
+    await flush();
+    assert.equal(room.phase, 'call', JSON.stringify(errors.map((entries) => entries.map(({ code }) => code))));
     assert.equal(room.roundIndex, round + 1);
     assert.equal(states[0].round, room.roundIndex);
     assert.equal(states[1].round, room.roundIndex);
@@ -880,16 +985,21 @@ test('online results bypass the local leaderboard save path', () => {
 
 test('online call resets offense UI and court clicks use the online role', () => {
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const uiSource = readFileSync(new URL('../src/ui.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
   const newGame = main.match(/function newOnlineGame\(\) \{[\s\S]*?\n\}/)?.[0];
   const call = main.match(/function startOnlineCall\(message\) \{[\s\S]*?\n\}/)?.[0];
   const press = main.match(/function courtPress\(e\) \{[\s\S]*?\n\}/)?.[0];
   const play = main.match(/function startOnlinePlay\(message, reported = false\) \{[\s\S]*?\n\}/)?.[0];
+  const score = main.match(/function renderOnlineScore\(\) \{[\s\S]*?\n\}/)?.[0];
+  const setCall = uiSource.match(/export function setCall\(type, phase, power, round = 0\) \{[\s\S]*?\n\}/)?.[0];
   const choiceStatus = main.match(/case 'choice_result': \{[\s\S]*?\n    \}/)?.[0];
   assert.match(call, /ui\.setOffenseMode\(null\); ui\.setShotTiming\(0, false\)/);
   assert.match(call, /G\.offenseStage = null/);
   assert.match(call, /G\.timingStage = null/);
   assert.match(call, /G\.shotStart = -1/);
   assert.match(press, /G\.online \? G\.online\.roles\.offense === G\.online\.seat : play\(G\.r\)\.type === 'off'/);
+  assert.match(press, /world\.laneAtScreen\(e\.clientX, e\.clientY, team\)/, 'court selection must hit-test the locally controlled seat team');
   assert.match(newGame, /ui\.setCall\(online\.roles\.offense === online\.seat \? 'off' : 'def'/);
   assert.match(play, /if \(!ownOffense\) \{\s*ui\.setOffenseMode\(null\)/);
   assert.match(play, /const activePlay = G\.onlinePlay/);
@@ -897,6 +1007,25 @@ test('online call resets offense UI and court clicks use the online role', () =>
   assert.match(choiceStatus, /CHOICE SENT/);
   assert.match(choiceStatus, /CHOICE EXPIRED/);
   assert.match(readFileSync(new URL('../src/net.js', import.meta.url), 'utf8'), /'pick', 'lock', 'ready', 'choice_result'/);
+  assert.match(setCall, /el\.card\.forEach\([\s\S]*?LANES\[i\]/, 'every server role change must rebuild lane labels, not preserve a previous round action');
+  assert.match(main, /function traceOnlineRoundControls\(message, stage\)/, 'onlineTrace should record the received roles and visible button group');
+  assert.match(css, /#onlineButtons\{[^}]*position:fixed[^}]*top:/, 'HUDDLE/FAKE controls must occupy a separate area from the bottom card row');
+  assert.match(uiSource, /onlineButtonLabels\(el\.cards\.classList\.contains\('def'\) \? 'def' : 'off', stage\)/);
+  assert.match(call, /onlineTeamForSeat\(message\.roles\.offense\)/);
+  assert.match(call, /world\.formation\(formationTeam, 0\.65, message\.round, true\)/, 'both clients immediately take possession with the same round seed');
+  assert.match(play, /onlinePlayAssignments\(message\)/, 'round_play roles and picks are authoritative for possession mapping');
+  assert.match(play, /team: assignments\.team/);
+  assert.match(score, /ui\.setScore\(scores\[0\], scores\[1\]/, 'online score order is fixed to home then away');
+  assert.match(score, /ui\.setOnlinePlayers\(online\.players\[0\]\.displayName, online\.players\[1\]\.displayName, online\.seat\)/);
+  assert.match(score, /\[online:main\] scoreboard/);
+  assert.match(main, /const readyResult = queueOnlineRoundResult\(play, message\)/);
+  assert.match(main, /world\.ensureShotAnimation\(lane, message\.outcome === 'score'/);
+  assert.match(main, /onComplete: \(\) => finishOnlineShot\(play\)/);
+  assert.match(main, /renderOnlineScore\(\);[\s\S]*?animation acknowledgement sent/);
+  assert.match(uiSource, /setOnlineEnergy\(value, usable = false\)/);
+  assert.match(css, /#energy\.charging/);
+  assert.match(css, /#energy\.ready[^{]*\{[^}]*animation:energyReady/);
+  assert.match(css, /\.card\.power\.ready\{[^}]*animation:pwReady/);
 });
 
 test('argument validation, event unsubscription, and the 20-message rolling limit are enforced', async () => {

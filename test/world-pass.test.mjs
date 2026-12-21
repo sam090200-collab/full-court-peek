@@ -4,6 +4,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as THREE from '../vendor/three.module.js';
 import esbuild from '../tools/node_modules/esbuild/lib/main.js';
+import { ONLINE_TEAM_NUMBERS, onlineTeamForSeat } from '../src/online-teams.js';
 
 const worldBundle = await esbuild.build({
   entryPoints: [fileURLToPath(new URL('../src/world.js', import.meta.url))],
@@ -61,6 +62,104 @@ test('outline thickness is a uniform shared by one outline program', () => {
     assert.equal(shader.uniforms.fcpOl.value, thickness);
     assert.match(shader.vertexShader, /uniform float fcpOl/);
   }
+});
+
+test('online home and away seats keep the same jerseys and only mark the local team as YOU', () => {
+  assert.deepEqual(ONLINE_TEAM_NUMBERS, { us: [4, 7, 11], them: [3, 8, 23] });
+  assert.equal(ONLINE_TEAM_NUMBERS[onlineTeamForSeat(0)][1], 7);
+  assert.equal(ONLINE_TEAM_NUMBERS[onlineTeamForSeat(1)][1], 8);
+
+  const mark = () => ({ userData: { label: '', setLabel(label) { this.label = label; } } });
+  const world = Object.create(World.prototype);
+  world.us = Array.from({ length: 3 }, () => ({ homeMark: mark() }));
+  world.them = Array.from({ length: 3 }, () => ({ teamMark: mark() }));
+  world.camBase = { pos: new THREE.Vector3(), at: new THREE.Vector3(), fov: 46 };
+  world.camPeek = { pos: new THREE.Vector3(), at: new THREE.Vector3(), fov: 36 };
+  world.dPos = new THREE.Vector3(); world.dAt = new THREE.Vector3();
+  world.setOnlinePerspective(0);
+  assert.deepEqual(world.us.map((actor) => actor.homeMark.userData.label), ['HOME', 'YOU', 'HOME']);
+  assert.deepEqual(world.them.map((actor) => actor.teamMark.userData.label), ['', '', '']);
+  const homeView = world.camBase.pos.z;
+  world.setOnlinePerspective(1);
+  assert.deepEqual(world.us.map((actor) => actor.homeMark.userData.label), ['HOME', 'HOME', 'HOME']);
+  assert.deepEqual(world.them.map((actor) => actor.teamMark.userData.label), ['', 'YOU', '']);
+  assert.notEqual(world.camBase.pos.z, homeView);
+  assert.equal(world.camBase.pos.z, -18);
+  assert.equal(world.camBase.at.z, -4.4);
+  world.setOnlinePerspective(null);
+  assert.deepEqual(world.us.map((actor) => actor.homeMark.userData.label), ['HOME', 'HOME', 'HOME']);
+  assert.deepEqual(world.them.map((actor) => actor.teamMark.userData.label), ['', '', '']);
+  assert.equal(world.camBase.pos.z, 6);
+  assert.match(source, /ONLINE_TEAM_NUMBERS\[side\]\[i\]/);
+});
+
+test('online court selection hit-tests the requested seat team instead of always the home team', () => {
+  const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+  camera.position.set(0, 0, 10); camera.lookAt(0, 0, 0); camera.updateMatrixWorld();
+  const position = (x, y, z) => ({ height: 1.95, root: { getWorldPosition(target) { return target.set(x, y, z); } } });
+  const world = Object.create(World.prototype);
+  world.us = [position(-3, 0, 0), position(-1, 0, 0), position(1, 0, 0)];
+  world.them = [position(-3, 2, 0), position(0, 2, 0), position(3, 2, 0)];
+  world.renderer = { domElement: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }) } };
+  world.cam = camera;
+  const point = new THREE.Vector3(-3, 2 + 1.95 * 0.55, 0).project(camera);
+  const x = (point.x + 1) * 200, y = (1 - point.y) * 200;
+
+  assert.equal(world.laneAtScreen(x, y, 'them'), 0);
+  assert.equal(world.laneAtScreen(x, y, 'us'), -1);
+});
+
+test('online formation uses one round seed for matching player positions and transition timing', () => {
+  const makeWorld = () => {
+    const player = (number) => ({
+      number, pos: new THREE.Vector3(), clearPassPose() {}, faceTo() {}, play() {},
+      moveTo(x, z, duration) { this.target = [x, z]; this.duration = duration; },
+    });
+    const us = ONLINE_TEAM_NUMBERS.us.map(player), them = ONLINE_TEAM_NUMBERS.them.map(player);
+    const world = Object.create(World.prototype);
+    Object.assign(world, {
+      us, them, events: [], playing: false, offensePlay: null, defenseTiming: null, camMode: 'wide', slow: 0,
+      ball: { owner: them[1], hold(owner) { this.owner = owner; } }, setOpenLane() {},
+    });
+    return world;
+  };
+  const first = makeWorld(), second = makeWorld();
+  first.formation(onlineTeamForSeat(1), 0.65, 12);
+  second.formation(onlineTeamForSeat(1), 0.65, 12);
+  for (const team of ['us', 'them']) {
+    assert.deepEqual(first[team].map(({ target, duration }) => ({ target, duration })),
+      second[team].map(({ target, duration }) => ({ target, duration })));
+  }
+  assert.equal(first.ball.owner.number, 8);
+  assert.equal(second.ball.owner.number, 8);
+  assert.match(source, /dur \* \(0\.75 \+ 0\.25 \* random\(\)\)/);
+});
+
+test('online tactic auto-passes the server open lane inside the server window', () => {
+  const player = () => ({
+    pos: new THREE.Vector3(),
+    clearPassPose() {}, faceTo() {}, play() {}, moveTo() {}, slideTo() {},
+  });
+  const world = Object.create(World.prototype);
+  const us = Array.from({ length: 3 }, player), them = Array.from({ length: 3 }, player), actions = [];
+  Object.assign(world, {
+    us, them, actors: [...us, ...them], events: [], playT: 0, playing: true, offensePlay: null,
+    defenseTiming: null, camMode: 'wide', slow: 0, ball: { hold(owner) { this.owner = owner; } },
+    setOpenLane() {},
+  });
+  world.runOffense(0, 1, (type, lane, passTime, valid) => actions.push({ type, lane, passTime, valid }), false, {
+    team: 'them', online: true, autoPass: true, tolerance: 0.15,
+    window: { start: 1.0, end: 1.5 }, seed: 22, round: 7,
+  });
+
+  const passAt = world.events.find((event) => Math.abs(event.t - 1.48) < 1e-8);
+  assert.ok(passAt, 'auto-pass is scheduled just before the server window closes');
+  world.playT = passAt.t;
+  passAt.fn();
+  assert.deepEqual(actions.find((action) => action.type === 'pass'), {
+    type: 'pass', lane: 1, passTime: 1.48, valid: true,
+  });
+  assert.equal(world.offensePlay.stage, 'travel');
 });
 
 test('procedural pass and catch poses extend toward chest-level targets; steals reach toward the live ball', () => {
@@ -200,6 +299,78 @@ test('a failed pass recovery animation does not emit a second gameplay pass even
   assert.ok(recoveryPass, 'the recovery play still schedules its pass animation');
   recoveryPass.fn();
   assert.deepEqual(events, [['pass', 0, 0.5, false]], 'the animation-only pass does not produce another gameplay event');
+});
+
+test('every online result gets a shot animation, waiting for a valid pass catch when available', () => {
+  const makeShotActor = (x) => ({
+    pos: new THREE.Vector3(x, 0, 0), root: new THREE.Group(), played: [], armsT: 0,
+    clearPassPose() {}, faceTo() {}, play(name) { this.played.push(name); }, moveTo() {},
+  });
+  for (const { pass, outcome, timedDefense = false, localMade = outcome === 'score' } of [
+    { pass: false, outcome: 'closed-pass' },
+    { pass: true, outcome: 'score' },
+    { pass: false, outcome: 'stuffed' },
+    { pass: false, outcome: 'stuffed', localMade: true },
+    { pass: false, outcome: null, timedDefense: true },
+  ]) {
+    const world = Object.create(World.prototype), completed = [], events = [];
+    world.us = Array.from({ length: 3 }, (_, index) => makeShotActor(index));
+    world.them = Array.from({ length: 3 }, (_, index) => makeShotActor(index + 4));
+    world.actors = [...world.us, ...world.them];
+    world.events = []; world.playT = 0; world.playing = true; world.defenseTiming = null;
+    world.setOpenLane = () => {};
+    world.ball = {
+      hold(actor) { this.owner = actor; },
+      fly(target, duration, arc, done) { this.target = target; done(); },
+      free() { this.owner = null; },
+    };
+    world.burst = () => {}; world.celebrate = (target) => { world.celebrated = target; };
+    world.offensePlay = pass
+      ? { team: 'them', round: 5, stage: 'travel', passRequested: true, passValid: true, shotCallbacks: [] }
+      : { team: 'them', round: 5, stage: 'pass', passRequested: false, shotCallbacks: [] };
+    const started = world.ensureShotAnimation(2, localMade, () => {}, false, {
+      timedDefense,
+      team: 'them', round: 5, authoritativeOutcome: outcome, onComplete: () => completed.push('done'),
+    });
+    assert.equal(started, true);
+    if (pass) {
+      assert.equal(world.offensePlay.shotAnimationStarted, undefined, 'a valid pass keeps traveling before the shot starts');
+      const catchAndShot = world.events.shift();
+      world.offensePlay.stage = 'shoot';
+      world.playT = catchAndShot.t;
+      catchAndShot.fn();
+    }
+    while (world.events.length) {
+      const event = world.events.shift();
+      world.playT = event.t;
+      event.fn();
+    }
+    if (outcome === null) {
+      assert.equal(completed.length, 0, 'a timed block window must settle before the animation can complete');
+      world.defenseTiming.resolve('normal');
+      while (world.events.length) {
+        const event = world.events.shift();
+        world.playT = event.t;
+        event.fn();
+      }
+    }
+    events.push(...world.them[2].played);
+    assert.ok(events.includes('jump'), 'the selected shooter plays a jump-shot animation');
+    if (outcome === 'stuffed' && localMade) {
+      assert.equal(world.celebrated, world.us[2], 'authoritative defense results override a locally optimistic shot animation');
+      assert.ok(!world.them.some((player) => player.played.includes('cheer')));
+    }
+    assert.equal(completed.length, 1, 'completion waits for the full shot event timeline and runs once');
+    assert.equal(world.offensePlay, null);
+  }
+});
+
+test('single-player and online shots share the close camera and shooter scale focus', () => {
+  assert.match(source, /this\.focusShot\(A\)/, 'the single-player shot choreography focuses its shooter');
+  assert.match(source, /this\.focusShot\(shooter\)/, 'online shots focus the same shooter target');
+  assert.match(source, /fov = m === 'shot' \? 23/);
+  assert.match(source, /multiplyScalar\(1 \+ 0\.45 \* focus\.amount\)/);
+  assert.match(source, /this\.clearShotFocus\(shooter\)/);
 });
 
 test('open-lane marker is a large green OPEN! banner above HOME with a pulsing green foot ring', () => {

@@ -8,6 +8,7 @@ import { BLOOM_LAYER, gradeEnabledFromSearch, PostProcessing } from './postproce
 import { createTrainingVest } from './vest.js';
 import { automaticPassLane, openWindow, PASS_DEADLINE, passIsOpen } from './offense.js';
 import { createCoverPoseState, updateCoverPoseState, KEYART_CAMERA, KEYART_PLAYER_POSITIONS } from './keyart.js';
+import { ONLINE_TEAM_NUMBERS } from './online-teams.js';
 
 export const LANE_X = [-4.6, 0, 4.6];
 export const HOOP = new THREE.Vector3(0, 3.0, -11.6);
@@ -680,7 +681,7 @@ export class World {
     this.crowdCheerLife = 0; this.crowdCheerDuration = 1.5; this.crowdQuality = quality;
     this.buildCourt();
     this.ball = new Ball(sc);
-    this.us = []; this.them = []; this.actors = []; this.events = []; this.playT = 0; this.playing = false; this.offensePlay = null; this.openLane = -1;
+    this.us = []; this.them = []; this.actors = []; this.events = []; this.playT = 0; this.playing = false; this.offensePlay = null; this.openLane = -1; this.shotFocus = null;
     this._v = new THREE.Vector3();
     this.post = new PostProcessing(r, sc, this.cam, quality);
   }
@@ -753,19 +754,24 @@ export class World {
   /** 建立兩隊各 3 人（兩隊用不同的角色） */
   addTeams(usProtos, themProtos, usColor, themColor) {
     const mk = (team, color, i) => {
-      const numbers = team ? [3, 8, 23] : [4, 7, 11];
-      const a = new Actor((team ? themProtos : usProtos)[i], { height: 1.95, ring: color, number: numbers[i] });
-      a.team = team; a.number = numbers[i]; this.scene.add(a.root); this.actors.push(a); return a;
+      const side = team ? 'them' : 'us', number = ONLINE_TEAM_NUMBERS[side][i];
+      const a = new Actor((team ? themProtos : usProtos)[i], { height: 1.95, ring: color, number });
+      a.team = team; a.number = number; this.scene.add(a.root); this.actors.push(a); return a;
     };
     for (let i = 0; i < 3; i++) { this.us.push(mk(0, usColor, i)); this.them.push(mk(1, themColor, i)); }
-    // 頭上的標記：我方＝大的藍色箭頭寫 HOME；對手＝小的橘色箭頭。一眼分得出哪些是自己的隊員
+    // 頭上的標記固定跟著藍主隊／橘客隊，只在本機席位的隊伍上標 YOU。
     const marker = (color, text, big) => {
       const cv = document.createElement('canvas'); cv.width = 128; cv.height = 128; const x = cv.getContext('2d'), hex = '#' + new THREE.Color(color).getHexString();
-      x.fillStyle = hex; x.strokeStyle = INK; x.lineWidth = 6; x.lineJoin = 'round';
-      x.beginPath(); x.moveTo(20, big ? 52 : 40); x.lineTo(108, big ? 52 : 40); x.lineTo(64, 120); x.closePath(); x.fill(); x.stroke();
-      if (text) { x.fillStyle = hex; x.beginPath(); x.roundRect(8, 4, 112, 44, 14); x.fill(); x.stroke(); x.fillStyle = '#fff'; x.font = '900 30px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(text, 64, 27); }
+      const draw = (label) => {
+        x.clearRect(0, 0, cv.width, cv.height); x.fillStyle = hex; x.strokeStyle = INK; x.lineWidth = 6; x.lineJoin = 'round';
+        x.beginPath(); x.moveTo(20, big ? 52 : 40); x.lineTo(108, big ? 52 : 40); x.lineTo(64, 120); x.closePath(); x.fill(); x.stroke();
+        if (label) { x.fillStyle = hex; x.beginPath(); x.roundRect(8, 4, 112, 44, 14); x.fill(); x.stroke(); x.fillStyle = '#fff'; x.font = '900 30px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(label, 64, 27); }
+      };
+      draw(text);
       const t = new THREE.CanvasTexture(cv); t.encoding = THREE.sRGBEncoding;
-      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true })); sp.renderOrder = 9; return sp;
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false, transparent: true }));
+      sp.userData.setLabel = (label) => { draw(label); t.needsUpdate = true; };
+      sp.renderOrder = 9; return sp;
     };
     const openCv = document.createElement('canvas'); openCv.width = 256; openCv.height = 96;
     const openCtx = openCv.getContext('2d');
@@ -782,12 +788,21 @@ export class World {
     }
     for (const a of this.them) { const m = a.teamMark = marker(themColor, '', false); m.position.y = a.height + 0.4; m.scale.setScalar(0.42); a.root.add(m); }
     this.coverPoses = this.us.map((a, i) => {
-      const rig = coverRig(a, [4, 7, 11][i]);
+      const rig = coverRig(a, ONLINE_TEAM_NUMBERS.us[i]);
       rig.icon = coverIcon(a, i === 1 ? 'sweat' : 'music');
       return rig;
     });
     this.formation('us', 0);
     this.ball.hold(this.us[1], true);
+  }
+  setOnlinePerspective(seat) {
+    this.onlineSeat = seat === 0 || seat === 1 ? seat : null;
+    this.us.forEach((actor, index) => actor.homeMark?.userData.setLabel(this.onlineSeat === 0 && index === 1 ? 'YOU' : 'HOME'));
+    this.them.forEach((actor, index) => actor.teamMark?.userData.setLabel(this.onlineSeat === 1 && index === 1 ? 'YOU' : ''));
+    const mirrorZ = (z) => this.onlineSeat === 1 ? -12 - z : z;
+    this.camBase.pos.set(0.4, 6.4, mirrorZ(6.0)); this.camBase.at.set(0.9, 1.3, mirrorZ(-7.6));
+    this.camPeek.pos.set(5.9, 3.1, mirrorZ(-3.6)); this.camPeek.at.set(7.9, 1.15, mirrorZ(-7.0));
+    this.dPos.copy(this.camBase.pos); this.dAt.copy(this.camBase.at); this.dFov = this.camBase.fov;
   }
   setKeyart(active, fixed = false) {
     fixed = active && fixed;
@@ -894,19 +909,27 @@ export class World {
     return offense ? off : def;
   }
   /** 讓兩隊跑到開球位置。off：'us' 或 'them' 進攻；dur：幾秒內到位 */
-  formation(off, dur) {
+  formation(off, dur, seed = null, instantBall = false) {
     const O = off === 'us' ? this.us : this.them, D = off === 'us' ? this.them : this.us, so = this.spots(true), sd = this.spots(false);
+    const random = seed == null ? Math.random : seededRandom(seed);
     this.events.length = 0; this.playing = false; this.offensePlay = null; this.defenseTiming = null; this.setOpenLane(-1); this.camMode = 'wide'; this.slow = 0;
     for (let i = 0; i < 3; i++) {
       const o = O[i], g = D[i];
       o.clearPassPose(); g.clearPassPose();
       o.idle = i === 1 ? 'dribble' : 'ready'; g.idle = 'ready'; o.armsT = 0; g.armsT = 0;
       o.faceTo(HOOP); g.faceTo(o.pos);
-      if (dur > 0) { o.moveTo(so[i][0], so[i][1], dur * (0.75 + 0.25 * Math.random())); g.moveTo(sd[i][0], sd[i][1], dur * (0.75 + 0.25 * Math.random()), { then: () => g.play('ready') }); }
+      if (dur > 0) { o.moveTo(so[i][0], so[i][1], dur * (0.75 + 0.25 * random())); g.moveTo(sd[i][0], sd[i][1], dur * (0.75 + 0.25 * random()), { then: () => g.play('ready') }); }
       else { o.pos.set(so[i][0], 0, so[i][1]); g.pos.set(sd[i][0], 0, sd[i][1]); o.play(o.idle, { fade: 0 }); g.play(g.idle, { fade: 0 }); }
     }
     const h = O[1];
-    if (dur > 0 && this.ball.owner !== h) this.ball.fly(() => h.handPos(this._v), Math.min(0.7, dur), 1.2, () => this.ball.hold(h, true)); else this.ball.hold(h, true);
+    if (dur > 0 && !instantBall && this.ball.owner !== h) this.ball.fly(() => h.handPos(this._v), Math.min(0.7, dur), 1.2, () => this.ball.hold(h, true)); else this.ball.hold(h, true);
+  }
+  /** 讓這隊的持球者（中路 #7/#8）拿球；本來就在他手上就不動，回傳有沒有改 */
+  holdCarrier(team) {
+    const carrier = (team === 'them' ? this.them : this.us)[1];
+    if (!carrier || (this.ball.owner === carrier && this.ball.mode === 'held')) return false;
+    this.ball.hold(carrier, true);
+    return true;
   }
   at(t, fn) { this.events.push({ t, fn }); this.events.sort((a, b) => a.t - b.t); }
   setOpenLane(lane, team = 'us') {
@@ -918,12 +941,22 @@ export class World {
       if (a.openRing) { a.openRing.visible = active; a.openRing.scale.setScalar(1); a.openRing.material.opacity = 0.8; }
     });
   }
-  laneAtScreen(clientX, clientY) {
-    if (!this.us.length) return -1;
+  focusShot(actor) {
+    if (this.shotFocus?.actor === actor) { this.shotFocus.target = 1; return; }
+    this.clearShotFocus();
+    this.shotFocus = { actor, scale: actor.root.scale.clone(), amount: 0, target: 1 };
+  }
+  clearShotFocus(actor = null) {
+    if (!this.shotFocus || actor && this.shotFocus.actor !== actor) return;
+    this.shotFocus.target = 0;
+  }
+  laneAtScreen(clientX, clientY, team = 'us') {
+    const players = team === 'them' ? this.them : this.us;
+    if (!players.length) return -1;
     const rect = this.renderer.domElement.getBoundingClientRect(), point = new THREE.Vector3(), max = Math.max(54, rect.width * 0.055);
     let lane = -1, nearest = max;
     this.cam.updateMatrixWorld(true);
-    this.us.forEach((a, i) => {
+    players.forEach((a, i) => {
       a.root.getWorldPosition(point); point.y += a.height * 0.55; point.project(this.cam);
       const x = rect.left + (point.x + 1) * rect.width / 2, y = rect.top + (1 - point.y) * rect.height / 2, d = Math.hypot(clientX - x, clientY - y);
       if (point.z >= -1 && point.z <= 1 && d < nearest) { nearest = d; lane = i; }
@@ -937,7 +970,7 @@ export class World {
     const offense = team === 'us' ? this.us : this.them, defense = team === 'us' ? this.them : this.us;
     const window = options.window || openWindow(plannedLane, openLane);
     this.openStart = window.start; this.openEnd = window.end;
-    const state = this.offensePlay = { plannedLane, openLane, window, on, three, team, round: options.round, online: !!options.online, trace: !!options.trace, tolerance: options.tolerance || 0, random: options.seed == null ? Math.random : seededRandom(options.seed), autoPass: options.autoPass !== false, stage: 'pass', passRequested: false };
+    const state = this.offensePlay = { plannedLane, openLane, window, on, three, team, round: options.round, online: !!options.online, trace: !!options.trace, tolerance: options.tolerance || 0, random: options.seed == null ? Math.random : seededRandom(options.seed), autoPass: options.autoPass !== false, stage: 'pass', passRequested: false, shotAnimationStarted: false, shotAnimationDone: false, shotCallbacks: [] };
     if (state.trace) console.info('[online:world] tactic started', { round: state.round, team, plannedLane, openLane, window, seed: options.seed, autoPass: state.autoPass });
     const receiver = offense[openLane], defender = defense[openLane], ax = LANE_X[openLane];
     offense.forEach((a, i) => {
@@ -960,7 +993,11 @@ export class World {
       }
     });
     this.at(window.end, () => { this.setOpenLane(-1); if (!state.passRequested) on('closed', openLane); });
-    if (state.autoPass) this.at(PASS_DEADLINE, () => { if (!state.passRequested) this.passOffense(automaticPassLane(plannedLane), PASS_DEADLINE); });
+    if (state.autoPass) {
+      const autoPassTime = state.online ? Math.min(PASS_DEADLINE, Math.max(window.start, window.end - 0.02)) : PASS_DEADLINE;
+      const autoPassLane = state.online ? openLane : automaticPassLane(plannedLane);
+      this.at(autoPassTime, () => { if (!state.passRequested) this.passOffense(autoPassLane, this.playT); });
+    }
   }
   passOffense(lane, passTime = this.playT) {
     const state = this.offensePlay;
@@ -968,6 +1005,7 @@ export class World {
     state.passRequested = true; state.stage = 'travel'; this.setOpenLane(-1);
     const O = state.team === 'us' ? this.us : this.them;
     const { on, three, openLane, window } = state, valid = passIsOpen(lane, openLane, passTime, window, state.tolerance);
+    state.passValid = valid;
     if (state.trace) console.info('[online:world] pass processed', { round: state.round, lane: lane + 1, passTime, openLane: openLane + 1, window, valid });
     on('pass', lane, passTime, valid);
     if (!valid) {
@@ -999,13 +1037,31 @@ export class World {
   shootOffense(lane, made, on, three = false, options = {}) {
     const state = this.offensePlay;
     if (!state || state.stage !== 'shoot') return false;
-    state.stage = 'shot'; this.setOpenLane(-1);
+    state.stage = 'shot'; state.shotAnimationStarted = true; state.shotAnimationDone = false; state.shotCallbacks ||= [];
+    if (options.onComplete) state.shotCallbacks.push(options.onComplete);
+    this.setOpenLane(-1);
     const O = state.team === 'us' ? this.us : this.them, D = state.team === 'us' ? this.them : this.us;
     const shooter = O[lane], guard = D[lane], ball = this.ball, ax = LANE_X[lane], wing = lane !== 1;
     const rim = new THREE.Vector3(HOOP.x, HOOP.y + 0.3, HOOP.z), miss = new THREE.Vector3(HOOP.x + (ax >= 0 ? 0.75 : -0.75), HOOP.y + 0.05, HOOP.z + 0.35);
     const start = this.playT, flight = three ? 0.8 : 0.68;
+    const actualMade = () => state.authoritativeOutcome == null ? made : state.authoritativeOutcome === 'score';
     if (state.trace) console.info('[online:world] shot scheduled', { round: state.round, lane: lane + 1, made, playT: start, timedDefense: !!options.timedDefense });
+    const completeAnimation = () => {
+      if (state.shotAnimationDone) return;
+      const scored = actualMade();
+      (scored ? O : D).forEach((a) => { a.armsT = 0; a.play(scored ? 'cheer' : 'defeated', { once: true }); });
+      (scored ? D : O).forEach((a) => { a.armsT = 0; a.play(scored ? 'defeated' : 'ready', { once: true }); });
+      this.celebrate(scored ? shooter : guard); this.clearShotFocus(shooter);
+      state.shotAnimationDone = true;
+      for (const callback of state.shotCallbacks.splice(0)) callback();
+      if (this.offensePlay === state) this.offensePlay = null;
+    };
+    const scheduleCompletion = (delay) => {
+      state.shotCompletionAt = this.playT + delay;
+      this.at(state.shotCompletionAt, completeAnimation);
+    };
     this.at(start + 0.06, () => {
+      this.focusShot(shooter);
       shooter.clearPassPose(); shooter.faceTo(HOOP); shooter.play(wing ? 'jump' : 'runjump', { once: true, fade: 0.08, ts: 1.2 }); shooter.armsT = 1;
       if (three) shooter.moveTo(ax * 0.95, -7.5, 0.34, { face: HOOP });
       else shooter.moveTo(ax * 0.32, -10.0, 0.34, { face: HOOP });
@@ -1013,33 +1069,90 @@ export class World {
     });
     const finishShot = () => {
       shooter.armsT = 0;
-      ball.fly(made ? rim : miss, flight, three ? 2.2 : 1.15, () => {
-        if (made) { ball.free(0, -2.5, 0); this.netKick = 1; this.burst(state.team === 'us' ? this.usColor : this.themColor); if (state.trace) console.info('[online:world] shot scored', { round: state.round, team: state.team }); on('score'); }
-        else { ball.free(wing ? ax * 2.2 : 0.8, 3.2, 2.4); this.shake = 0.18; if (state.trace) console.info('[online:world] shot missed', { round: state.round, team: state.team }); on('stop', 'miss'); }
+      ball.fly(actualMade() ? rim : miss, flight, three ? 2.2 : 1.15, () => {
+        if (actualMade()) { ball.free(0, -2.5, 0); this.netKick = 1; this.burst(state.team === 'us' ? this.usColor : this.themColor); if (state.trace) console.info('[online:world] shot scored', { round: state.round, team: state.team }); on('score'); }
+        else { ball.free(wing ? ax * 2.2 : 0.8, 3.2, 2.4); this.shake = 0.18; if (state.trace) console.info('[online:world] shot missed', { round: state.round, team: state.team, outcome: state.authoritativeOutcome }); on('stop', state.authoritativeOutcome === 'stuffed' ? 'block' : 'miss'); }
       });
     };
     this.at(start + 0.34, () => {
-      if (!options.timedDefense) { finishShot(); return; }
-      this.defenseTiming = { resolve: (result) => {
+      if (state.authoritativeOutcome === 'stuffed') {
+        this.at(this.playT, () => { guard.clearPassPose(); guard.play('run', { once: true, fade: 0.08 }); guard.moveTo(LANE_X[1], -11.2, 0.65, { face: HOOP }); ball.hold(guard, true); this.shake = 0.25; on('stop', 'stuffed'); });
+        state.timedDefenseResolved = true;
+        scheduleCompletion(0.65);
+        return;
+      }
+      if (state.authoritativeOutcome === 'foul') {
+        this.at(this.playT, () => { shooter.armsT = 0; guard.armsT = 0; ball.free(0, 2.5, 0); this.shake = 0.18; on('foul'); });
+        state.timedDefenseResolved = true;
+        scheduleCompletion(0.35);
+        return;
+      }
+      const resolveDefense = (result) => {
         this.defenseTiming = null;
+        state.timedDefenseResolved = true;
         if (result === 'stuffed') {
           this.at(this.playT, () => { guard.clearPassPose(); guard.play('run', { once: true, fade: 0.08 }); guard.moveTo(LANE_X[1], -11.2, 0.65, { face: HOOP }); ball.hold(guard, true); this.shake = 0.25; on('stop', 'stuffed'); });
+          scheduleCompletion(0.65);
           return;
         }
         if (result === 'foul') {
           this.at(this.playT, () => { shooter.armsT = 0; guard.armsT = 0; ball.free(0, 2.5, 0); this.shake = 0.18; on('foul'); });
+          scheduleCompletion(0.35);
           return;
         }
         finishShot();
-      } };
-      on('block-window');
+        scheduleCompletion(flight + 0.24);
+      };
+      if (state.authoritativeOutcome != null) {
+        resolveDefense('normal');
+      } else if (!options.timedDefense) { finishShot(); }
+      else {
+        this.defenseTiming = { resolve: resolveDefense };
+        on('block-window');
+      }
     });
     this.at(start + 0.34 + flight + 0.24, () => {
-      (made ? O : D).forEach((a) => { a.armsT = 0; a.play(made ? 'cheer' : 'defeated', { once: true }); });
-      (made ? D : O).forEach((a) => { a.armsT = 0; a.play(made ? 'defeated' : 'ready', { once: true }); });
-      this.celebrate(made ? shooter : guard); this.offensePlay = null;
+      if (options.timedDefense && !state.timedDefenseResolved) { state.shotCompletionPending = true; return; }
+      if (state.shotCompletionAt !== undefined && this.playT < state.shotCompletionAt) return;
+      completeAnimation();
     });
     return true;
+  }
+  onShotComplete(callback) {
+    const state = this.offensePlay;
+    if (!state?.shotAnimationStarted || state.shotAnimationDone) { callback?.(); return false; }
+    (state.shotCallbacks ||= []).push(callback);
+    return true;
+  }
+  setShotOutcome(outcome) {
+    if (this.offensePlay && ['score', 'miss', 'contest', 'stuffed', 'foul', 'double-team', 'closed-pass'].includes(outcome)) {
+      this.offensePlay.authoritativeOutcome = outcome;
+      if (outcome === 'stuffed' && this.defenseTiming?.resolve) this.defenseTiming.resolve('stuffed');
+      else if (outcome === 'foul' && this.defenseTiming?.resolve) this.defenseTiming.resolve('foul');
+      else if (this.defenseTiming?.resolve) this.defenseTiming.resolve('normal');
+    }
+  }
+  ensureShotAnimation(lane, made, on, three = false, options = {}) {
+    const state = this.offensePlay;
+    if (state?.shotAnimationStarted) return false;
+    if (state?.stage === 'travel' && state.passRequested && state.passValid) {
+      this.at(this.playT + (lane === 1 ? 0.2 : 0.9), () => {
+        if (this.offensePlay !== state || state.shotAnimationStarted) return;
+        if (state.stage === 'shoot') this.shootOffense(lane, made, on, three, options);
+        else this.ensureShotAnimation(lane, made, on, three, options);
+      });
+      return true;
+    }
+    if (!state || state.stage !== 'shoot') {
+      this.events.length = 0; this.playT = 0; this.playing = true; this.defenseTiming = null; this.camMode = 'follow'; this.slow = 0;
+      for (const actor of this.actors) actor.clearPassPose();
+      const team = options.team === 'them' ? 'them' : 'us';
+      this.offensePlay = { team, round: options.round, online: true, trace: !!options.trace, three, authoritativeOutcome: options.authoritativeOutcome ?? null, stage: 'shoot', shotAnimationStarted: false, shotAnimationDone: false, shotCallbacks: [] };
+      const players = team === 'them' ? this.them : this.us;
+      this.ball.hold(players[lane], true);
+    }
+    const started = this.shootOffense(lane, made, on, three, options);
+    return started;
   }
   /**
    * 演一波進攻。off：誰進攻；lane：打哪一路（0 左 1 中 2 右）；scored：有沒有進；three：這波是不是三分球
@@ -1057,7 +1170,7 @@ export class World {
     const how = scored || timed ? '' : forcedHow || (kind === 'drive' ? (wing && random() < 0.4 ? 'steal' : 'block') : kind === 'cut' ? (random() < 0.6 ? 'steal' : 'block') : random() < 0.5 ? 'block' : 'miss');
     const rim = new THREE.Vector3(HOOP.x, HOOP.y + 0.3, HOOP.z);
     const cheer = (p) => { p.look = null; p.armsT = 0; p.clearPassPose(); p.play('cheer', { once: true }); }, sad = (p) => { p.look = null; p.armsT = 0; p.clearPassPose(); p.play('defeated', { once: true, ts: 1.6 }); };
-    const done = (t, offWon) => this.at(t, () => { (offWon ? O : D).forEach(cheer); (offWon ? D : O).forEach(sad); this.celebrate(offWon ? A : G); });
+    const done = (t, offWon) => this.at(t, () => { (offWon ? O : D).forEach(cheer); (offWon ? D : O).forEach(sad); this.clearShotFocus(A); this.celebrate(offWon ? A : G); });
     const pass = (t, from, to, dur, arc, then, steal = false) => this.at(t, () => {
       from.idle = 'ready'; if (!from.mv) from.play('ready');
       from.faceTo(to.pos); to.faceTo(from.pos);
@@ -1080,10 +1193,11 @@ export class World {
       this.at(start + 0.25, () => from.clearPassPose());
       if (notifyPass) on('pass');
     });
-    const score = (t, dur, arc) => { this.at(t, () => { this.camMode = 'shot'; this.slow = dur > 0.5 ? 0.45 : 0.25; }); this.at(t, () => ball.fly(rim.clone(), dur, arc, () => { ball.free(0, -2.5, 0); this.netKick = 1; this.burst(off === 'us' ? this.usColor : this.themColor); on('score'); })); done(t + dur + 0.45, true); };
-    const swat = (t, from) => { this.at(t - 0.12, () => { this.camMode = 'shot'; this.slow = 0.4; }); this.at(t, () => ball.fly(from, 0.1, 0.05, () => { ball.free(side * (wing ? 5.5 : 4), 3.5, 5); this.shake = 0.25; on('stop', 'block'); })); done(t + 0.6, false); };
+    const score = (t, dur, arc) => { this.at(t, () => { this.focusShot(A); this.camMode = 'shot'; this.slow = dur > 0.5 ? 0.45 : 0.25; }); this.at(t, () => ball.fly(rim.clone(), dur, arc, () => { ball.free(0, -2.5, 0); this.netKick = 1; this.burst(off === 'us' ? this.usColor : this.themColor); on('score'); })); done(t + dur + 0.45, true); };
+    const swat = (t, from) => { this.at(t - 0.12, () => { this.focusShot(A); this.camMode = 'shot'; this.slow = 0.4; }); this.at(t, () => ball.fly(from, 0.1, 0.05, () => { ball.free(side * (wing ? 5.5 : 4), 3.5, 5); this.shake = 0.25; on('stop', 'block'); })); done(t + 0.6, false); };
     const stolen = (t) => { this.at(t, () => { G.clearPassPose(); ball.hold(G, true); G.idle = 'dribble'; G.play('dribble'); this.shake = 0.15; on('stop', 'steal'); }); done(t + 0.55, false); };
     const timedShot = (t, finishTiming) => this.at(t, () => {
+      this.focusShot(A);
       this.camMode = 'shot'; this.slow = 0.4;
       this.defenseTiming = { resolve: (result) => { this.defenseTiming = null; finishTiming(result); } };
       on('block-window');
@@ -1138,7 +1252,7 @@ export class World {
       else {
         // 手舉高干擾，球打到籃框彈出來
         this.at(0.1, () => G.moveTo(gx, gz, tJump, { face: A.pos, then: () => { G.play('ready'); G.armsT = 1; } }));
-        this.at(tRel, () => { this.camMode = 'shot'; this.slow = 0.45; });
+        this.at(tRel, () => { this.focusShot(A); this.camMode = 'shot'; this.slow = 0.45; });
         this.at(tRel, () => ball.fly(new THREE.Vector3(HOOP.x + side * 0.4, HOOP.y + 0.12, HOOP.z + 0.3), dur, arc, () => { ball.free(side * 3.2, 4.2, 3.6); this.netKick = 0.4; on('stop', 'miss'); }));
         done(tRel + dur + 0.5, false);
       }
@@ -1199,6 +1313,15 @@ export class World {
       a.update(dt);
       if (cover && a.team === 0) this.applyCoverPose(this.coverPoses[a.number === 4 ? 0 : a.number === 7 ? 1 : 2], coverWeight);
     }
+    if (this.shotFocus) {
+      const focus = this.shotFocus;
+      focus.amount += (focus.target - focus.amount) * (1 - Math.exp(-rdt * (focus.target ? 10 : 6)));
+      focus.actor.root.scale.copy(focus.scale).multiplyScalar(1 + 0.45 * focus.amount);
+      if (!focus.target && focus.amount < 0.01) {
+        focus.actor.root.scale.copy(focus.scale);
+        this.shotFocus = null;
+      }
+    }
     if (this.ball.owner) separateFromBallCarrier(this.ball.owner, this.ball.owner.team === 0 ? this.them : this.us);
     if (this.openLane >= 0) {
       const actors = this.openTeam === 'them' ? this.them : this.us;
@@ -1230,8 +1353,9 @@ export class World {
         // 跟著球橫移、越靠近籃框越往前推；球在空中時再推近一點
         const depth = THREE.MathUtils.clamp((-bp.z - 4) / 8, 0, 1);
         want.x += bp.x * 0.4; want.y -= 0.9 * depth; want.z -= 2.4 * depth;
+        if (m === 'shot') { want.y -= 0.4; want.z -= 1.8; }
         wat.set(bp.x * 0.65 + 0.3, 1.2 + bp.y * 0.25, THREE.MathUtils.lerp(a.at.z, bp.z, 0.6));
-        fov = m === 'shot' ? 36 : a.fov - 2 * depth; rate = m === 'shot' ? 5 : 4;
+        fov = m === 'shot' ? 23 : a.fov - 2 * depth; rate = m === 'shot' ? 5 : 4;
       } else wat.x += bp.x * 0.15;
     }
     const kk = 1 - Math.exp(-rdt * rate); this.dPos.lerp(want, kk); this.dAt.lerp(wat, kk); this.dFov += (fov - this.dFov) * kk;

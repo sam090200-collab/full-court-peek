@@ -32,7 +32,9 @@ test('automatic and demo passes target the planned lane unless an open lane is a
   assert.equal(demoPassLane(1.2, 0, 2, window), 2);
   assert.equal(demoPassLane(PASS_DEADLINE, 0, 2, { start: 0.5, end: 1 }), 0);
   const world = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
-  assert.match(world, /this\.at\(PASS_DEADLINE, \(\) => \{ if \(!state\.passRequested\) this\.passOffense\(automaticPassLane\(plannedLane\), PASS_DEADLINE\); \}\);/);
+  assert.match(world, /const autoPassTime = state\.online \?[\s\S]*?: PASS_DEADLINE;/);
+  assert.match(world, /const autoPassLane = state\.online \? openLane : automaticPassLane\(plannedLane\);/);
+  assert.match(world, /this\.at\(autoPassTime, \(\) => \{ if \(!state\.passRequested\) this\.passOffense\(autoPassLane, this\.playT\); \}\);/);
 });
 
 test('no-input automatic pass scores on a correct formation for every lane', () => {

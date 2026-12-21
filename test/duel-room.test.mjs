@@ -70,6 +70,8 @@ test('pick and lock choices report a closed window and reject a stale round', ()
 
   roomAction(room, room.roles.offense, { type: 'report', round, shotProgress: 0.5 }, at, { random });
   roomAction(room, room.roles.defense, { type: 'report', round, defenseTiming: 'normal' }, at, { random });
+  roomAction(room, 0, { type: 'round_animation_done', round }, at, { random });
+  roomAction(room, 1, { type: 'round_animation_done', round }, at, { random });
   const stale = roomAction(room, 0, { type: 'pick', round, lane: 2 }, at, { random });
   assert.equal(stale.find((event) => event.type === 'choice_result').data.reason, 'stale_round');
 });
@@ -83,7 +85,11 @@ function playRound(room, picks = [1, 2], reports = {}) {
   const passTime = reports.offense?.passTime ?? (window.start + window.end) / 2;
   roomAction(room, offense, { type: 'offense_action', round, kind: 'pass', lane: passLane, passTime }, at, { random });
   roomAction(room, offense, { type: 'report', round, passLane, passTime, shotProgress: 0.5, ...reports.offense }, at, { random });
-  return roomAction(room, defense, { type: 'report', round, defenseTiming: 'normal', ...reports.defense }, at, { random });
+  const events = roomAction(room, defense, { type: 'report', round, defenseTiming: 'normal', ...reports.defense }, at, { random });
+  if (events.some((event) => event.type === 'round_result')) {
+    for (let seat = 0; seat < 2; seat++) events.push(...roomAction(room, seat, { type: 'round_animation_done', round }, at, { random }));
+  }
+  return events;
 }
 
 test('round_play fixes the open lane and window, and the server alone validates pass reports', () => {
@@ -109,7 +115,27 @@ test('round_play fixes the open lane and window, and the server alone validates 
   const results = roomAction(room, defense, { type: 'report', round, defenseTiming: 'normal' }, at, { random });
   const result = results.find((event) => event.type === 'round_result').data;
   assert.equal(result.passLane, 2);
+  assert.equal(result.passOpen, true);
+  assert.equal(result.openLane, 2);
+  assert.deepEqual(result.picks, [1, 2]);
   assert.equal(result.outcome, 'score');
+  assert.ok(result.points.some((points) => points > 0));
+  assert.deepEqual(result.scores, room.players.map((player) => player.score));
+});
+
+test('a server-confirmed open pass scores even when the selected lanes match', () => {
+  const room = readyRoom();
+  const offenseSeat = room.roles.offense;
+  const defenseSeat = room.roles.defense;
+  const events = playRound(room, [2, 2]);
+  const result = events.find((event) => event.type === 'round_result').data;
+
+  assert.equal(result.correct, true);
+  assert.equal(result.passLane, result.openLane);
+  assert.equal(result.passOpen, true);
+  assert.equal(result.outcome, 'score');
+  assert.equal(result.points[offenseSeat], 3);
+  assert.equal(result.points[defenseSeat], 0);
 });
 
 test('room errors distinguish a malformed pass from an unsupported offense action and time sync stays private', () => {
@@ -160,6 +186,7 @@ test('an offense report without a pass resolves as a closed pass and ignores leg
   const defenseEvents = roomAction(room, defense, { type: 'report', round, defenseTiming: 'bad' }, at, { random });
   const result = defenseEvents.find((event) => event.type === 'round_result').data;
   assert.equal(result.passLane, null);
+  assert.equal(result.passOpen, false);
   assert.equal(result.outcome, 'closed-pass');
   assert.deepEqual(result.points, [0, 0]);
 });
@@ -179,6 +206,9 @@ test('non-report timers during the report grace period do not resolve the round 
 
   const results = advanceRoom(room, graceDeadline, { random });
   assert.ok(results.some((event) => event.type === 'round_result'));
+  assert.equal(room.phase, 'result');
+  roomAction(room, 0, { type: 'round_animation_done', round: room.roundIndex }, room.lastNow, { random });
+  roomAction(room, 1, { type: 'round_animation_done', round: room.roundIndex }, room.lastNow, { random });
   assert.equal(room.phase, 'call');
 });
 
@@ -192,6 +222,10 @@ test('a complete two-player game advances through alternating call and play phas
   while (room.phase !== 'ended') {
     const deadline = nextRoomDeadline(room);
     events.push(...advanceRoom(room, deadline, { random }));
+    if (room.phase === 'result') {
+      events.push(...roomAction(room, 0, { type: 'round_animation_done', round: room.roundIndex }, room.lastNow, { random }));
+      events.push(...roomAction(room, 1, { type: 'round_animation_done', round: room.roundIndex }, room.lastNow, { random }));
+    }
   }
 
   assert.equal(room.phase, 'ended');
@@ -213,9 +247,11 @@ test('client timing reports use offense and defense scoring modules for open sho
   const result = events.find((event) => event.type === 'round_result');
 
   assert.equal(result.data.correct, true);
-  assert.deepEqual(result.data.points, offenseSeat === 0 ? [0, 1] : [1, 0]);
-  assert.equal(room.players[defenseSeat].score, 1);
-  assert.equal(room.players[offenseSeat].score, 0);
+  assert.equal(result.data.passOpen, true);
+  assert.equal(result.data.outcome, 'score');
+  assert.deepEqual(result.data.points, offenseSeat === 0 ? [3, 0] : [0, 3]);
+  assert.equal(room.players[defenseSeat].score, 0);
+  assert.equal(room.players[offenseSeat].score, 3);
 });
 
 test('a server-closed pass does not score, while a client-reported foul awards the offense one point', () => {
@@ -224,7 +260,7 @@ test('a server-closed pass does not score, while a client-reported foul awards t
   assert.deepEqual(closed.find((event) => event.type === 'round_result').data.points, [0, 0]);
 
   const offenseSeat = room.roles.offense;
-  const foul = playRound(room, [2, 2], { defense: { defenseTiming: 'FOUL' } });
+  const foul = playRound(room, [2, 2], { offense: { passLane: 1 }, defense: { defenseTiming: 'FOUL' } });
   const result = foul.find((event) => event.type === 'round_result');
   assert.equal(result.data.outcome, 'foul');
   assert.equal(result.data.points[offenseSeat], 1);
@@ -258,6 +294,65 @@ test('missing play reports use timeout defaults only after the full 1500ms grace
 
   const atGraceEnd = advanceRoom(room, deadline + ROOM_RULES.reportGraceMs, { random });
   assert.ok(atGraceEnd.some((event) => event.type === 'round_result'));
+  assert.equal(room.phase, 'result');
+  roomAction(room, 0, { type: 'round_animation_done', round: room.roundIndex }, room.lastNow, { random });
+  roomAction(room, 1, { type: 'round_animation_done', round: room.roundIndex }, room.lastNow, { random });
+  assert.equal(room.phase, 'call');
+});
+
+test('a resolved round waits for both animation acknowledgements, then starts the next call', () => {
+  const room = readyRoom();
+  const { round, at } = enterPlay(room, [1, 2]);
+  const offense = room.roles.offense, defense = room.roles.defense;
+  const passTime = (room.round.openWindow.start + room.round.openWindow.end) / 2;
+  roomAction(room, offense, { type: 'offense_action', round, kind: 'pass', lane: room.round.openLane, passTime }, at, { random });
+  roomAction(room, offense, { type: 'report', round, passLane: room.round.openLane, passTime, shotProgress: 0.5 }, at, { random });
+  const resultEvents = roomAction(room, defense, { type: 'report', round, defenseTiming: 'normal' }, at, { random });
+
+  assert.ok(resultEvents.some((event) => event.type === 'round_result'));
+  assert.equal(room.phase, 'result');
+  assert.equal(room.round.result.round, round);
+  assert.deepEqual(room.round.animationDone, [false, false]);
+  assert.equal(room.deadline, at + ROOM_RULES.resultAnimationMs);
+
+  const firstAck = roomAction(room, offense, { type: 'round_animation_done', round }, at, { random });
+  assert.equal(firstAck.some((event) => event.type === 'round_call'), false);
+  assert.equal(room.phase, 'result');
+  const finalAck = roomAction(room, defense, { type: 'round_animation_done', round }, at, { random });
+  assert.equal(finalAck.some((event) => event.type === 'round_call'), true);
+  assert.equal(room.phase, 'call');
+  assert.equal(room.roundIndex, round + 1);
+});
+
+test('a round advances after the animation acknowledgement deadline if a client never confirms', () => {
+  const room = readyRoom();
+  const { deadline } = enterPlay(room);
+  const resultEvents = advanceRoom(room, deadline + ROOM_RULES.reportGraceMs, { random });
+  assert.ok(resultEvents.some((event) => event.type === 'round_result'));
+  assert.equal(room.phase, 'result');
+
+  const timeoutEvents = advanceRoom(room, room.deadline, { random });
+  assert.ok(timeoutEvents.some((event) => event.type === 'round_call'));
+  assert.equal(room.phase, 'call');
+  assert.equal(room.roundIndex, 2);
+  assert.deepEqual(roomAction(room, 0, { type: 'round_animation_done', round: 1 }, room.lastNow, { random }), []);
+});
+
+test('a disconnected seat is treated as animation-complete while the other client confirms', () => {
+  const room = readyRoom();
+  const { round, at } = enterPlay(room);
+  roomAction(room, room.roles.offense, { type: 'report', round, shotProgress: 0.5 }, at, { random });
+  roomAction(room, room.roles.defense, { type: 'report', round, defenseTiming: 'normal' }, at, { random });
+  assert.equal(room.phase, 'result');
+
+  const disconnectedSeat = 1;
+  const disconnectEvents = roomAction(room, disconnectedSeat, { type: 'disconnect' }, at, { random });
+  assert.ok(disconnectEvents.some((event) => event.type === 'disconnected'));
+  assert.equal(room.round.animationDone[disconnectedSeat], true);
+  assert.equal(room.phase, 'result');
+  const remainingSeat = 1 - disconnectedSeat;
+  const ackEvents = roomAction(room, remainingSeat, { type: 'round_animation_done', round }, at, { random });
+  assert.ok(ackEvents.some((event) => event.type === 'round_call'));
   assert.equal(room.phase, 'call');
 });
 
@@ -270,6 +365,8 @@ test('reports from an older round are silently ignored after the next round star
   roomAction(room, offense, { type: 'report', round, passLane: room.round.openLane, passTime, shotProgress: 0.5 }, at, { random });
   const events = roomAction(room, defense, { type: 'report', round, defenseTiming: 'normal' }, at, { random });
   assert.ok(events.some((event) => event.type === 'round_result'));
+  roomAction(room, 0, { type: 'round_animation_done', round }, at, { random });
+  roomAction(room, 1, { type: 'round_animation_done', round }, at, { random });
   assert.equal(room.phase, 'call');
 
   const stale = roomAction(room, room.roles.offense, { type: 'report', round, passLane: 1, passTime: 1, shotProgress: 0.5 }, room.lastNow, { random });
@@ -385,14 +482,16 @@ test('offense and defense aces are each limited to two uses per match', () => {
     roomAction(room, defense, { type: 'pick', round: room.roundIndex, lane: 1 }, at, { random });
     roomAction(room, offense, { type: 'lock', round: room.roundIndex }, at, { random });
     roomAction(room, defense, { type: 'lock', round: room.roundIndex }, at, { random });
-    const passTime = room.round.openWindow.start + 0.2;
+    const passTime = (room.round.openWindow.start + room.round.openWindow.end) / 2;
     roomAction(room, offense, { type: 'offense_action', round: room.roundIndex, kind: 'pass', lane: room.round.openLane, passTime }, at, { random });
     roomAction(room, offense, { type: 'report', round: room.roundIndex, passLane: room.round.openLane, passTime, shotProgress: 0.5 }, at, { random });
     const events = roomAction(room, defense, { type: 'report', round: room.roundIndex, defenseTiming: 'normal' }, at, { random });
-    outcomes.push(events.find((event) => event.type === 'round_result').data.points[defense]);
+    outcomes.push(events.find((event) => event.type === 'round_result').data.points[offense]);
+    roomAction(room, 0, { type: 'round_animation_done', round: room.roundIndex }, at, { random });
+    roomAction(room, 1, { type: 'round_animation_done', round: room.roundIndex }, at, { random });
   }
 
-  assert.deepEqual(outcomes, [2, 2, 2, 2]);
+  assert.deepEqual(outcomes, [4, 4, 4, 4]);
   assert.deepEqual(room.players.map((player) => player.powerUses), [
     { offense: 2, defense: 2 },
     { offense: 2, defense: 2 },
@@ -434,4 +533,22 @@ test('a reconnect receives a private current-state snapshot without the opponent
   assert.equal(snapshot.data.players[0].energy, room.players[0].energy);
   assert.equal(snapshot.data.players[1].energy, null);
   assert.equal(snapshot.data.players[1].powerUses, null);
+});
+
+test('a reconnect during result restores the pending result and animation acknowledgements', () => {
+  const room = readyRoom();
+  const { round, at } = enterPlay(room);
+  roomAction(room, room.roles.offense, { type: 'report', round, shotProgress: 0.5 }, at, { random });
+  roomAction(room, room.roles.defense, { type: 'report', round, defenseTiming: 'normal' }, at, { random });
+  assert.equal(room.phase, 'result');
+
+  const disconnectedSeat = 0;
+  roomAction(room, disconnectedSeat, { type: 'disconnect' }, at, { random });
+  const reconnect = roomAction(room, disconnectedSeat, { type: 'join', nickname: 'ONE' }, at + 1, { random });
+  const snapshot = reconnect.find((event) => event.type === 'snapshot');
+  assert.ok(snapshot);
+  assert.equal(snapshot.data.phase, 'result');
+  assert.equal(snapshot.data.round.result.round, round);
+  assert.deepEqual(snapshot.data.round.animationDone, [true, false]);
+  assert.equal(room.phase, 'result', 'the other client still needs to finish the animation');
 });

@@ -1,3 +1,5 @@
+import { onlineTeamForSeat } from './online-teams.js';
+
 const validLane = (lane) => Number.isInteger(lane) && lane >= 1 && lane <= 3;
 
 function makePlayer(nickname, displayName) {
@@ -41,6 +43,7 @@ export function createOnlineGame({ seat, nickname, opponent, kind = 'match', pla
     deadline: null,
     callMs: null,
     gameEndAt: null,
+    gameEndPending: false,
     startedAt: null,
     serverOffset: 0,
     serverOffsetSyncedAt: null,
@@ -57,6 +60,7 @@ export function createOnlineGame({ seat, nickname, opponent, kind = 'match', pla
     readAttempts: 0,
     correctReads: 0,
     result: null,
+    lastResult: null,
     choiceFeedback: null,
     disconnectedAt: null,
     aiTakeover: null,
@@ -85,6 +89,7 @@ function applySnapshot(state, snapshot, now) {
   state.deadline = snapshot.deadline ?? null;
   state.callMs = snapshot.callMs ?? state.callMs;
   state.gameEndAt = snapshot.gameEndAt ?? state.gameEndAt;
+  state.gameEndPending = !!snapshot.gameEndPending;
   state.startedAt = snapshot.startedAt ?? state.startedAt;
   setFallbackServerOffset(state, snapshot.at, now);
   syncScores(state, snapshot.scores);
@@ -104,11 +109,15 @@ function applySnapshot(state, snapshot, now) {
   if (round) {
     state.powers = round.powers || state.powers;
     state.roundData = {
+      round: state.round,
       openLane: round.openLane ?? null,
       openWindow: round.openWindow ? { ...round.openWindow } : null,
       playSeed: round.playSeed ?? null,
       offenseActions: Array.isArray(round.offenseActions) ? round.offenseActions.map((action) => ({ ...action })) : [],
+      result: round.result ? { ...round.result } : null,
+      animationDone: Array.isArray(round.animationDone) ? [...round.animationDone] : null,
     };
+    state.lastResult = round.result ? { ...round.result } : null;
     if (Array.isArray(round.picks)) round.picks.forEach((lane, seat) => {
       if (validLane(lane)) state.players[seat].lane = lane;
     });
@@ -169,6 +178,7 @@ export function applyOnlineMessage(state, message, now = Date.now()) {
       state.phase = 'call';
       state.startedAt = message.startedAt;
       state.gameEndAt = message.endsAt;
+      state.gameEndPending = false;
       setFallbackServerOffset(state, message.startedAt, now);
       state.deadline = message.endsAt;
       break;
@@ -189,6 +199,7 @@ export function applyOnlineMessage(state, message, now = Date.now()) {
       state.ownPowerActive = false;
       state.powers = { offense: false, defense: false };
       state.roundData = null;
+      state.lastResult = null;
       state.choiceFeedback = null;
       state.ownPowerActive = false;
       state.peek = { valid: false, lane: null };
@@ -227,7 +238,10 @@ export function applyOnlineMessage(state, message, now = Date.now()) {
           ? { start: message.openWindow.start, end: message.openWindow.end } : null,
         playSeed: Number.isInteger(message.playSeed) ? message.playSeed : null,
         offenseActions: [],
+        result: null,
+        animationDone: [false, false],
       };
+      state.lastResult = null;
       const ownRole = state.roles.offense === state.seat ? 'offense' : 'defense';
       state.ownPowerActive = !!state.powers[ownRole];
       if (message.powers && !state.powerAccountedForRound?.[message.round]) {
@@ -254,6 +268,7 @@ export function applyOnlineMessage(state, message, now = Date.now()) {
         if (readCorrect) state.correctReads++;
       }
       state.lastResult = { ...message };
+      if (state.roundData && state.round === message.round) state.roundData.result = { ...message };
       break;
     case 'turn': {
       const player = state.players[message.seat];
@@ -370,9 +385,38 @@ export function onlineRemainingPower(state, role) {
   return uses && Number.isFinite(uses[role]) ? Math.max(0, 2 - uses[role]) : 2;
 }
 
+export function onlinePlayAssignments(message) {
+  const offenseSeat = message?.roles?.offense, defenseSeat = message?.roles?.defense;
+  const picks = message?.picks;
+  if ((offenseSeat !== 0 && offenseSeat !== 1) || defenseSeat !== 1 - offenseSeat
+    || !Array.isArray(picks) || picks.length !== 2 || !validLane(picks[offenseSeat]) || !validLane(picks[defenseSeat])) return null;
+  return {
+    offenseSeat,
+    defenseSeat,
+    offensePick: picks[offenseSeat],
+    defensePick: picks[defenseSeat],
+    offenseLane: picks[offenseSeat] - 1,
+    defenseLane: picks[defenseSeat] - 1,
+    team: onlineTeamForSeat(offenseSeat),
+    picks: [...picks],
+  };
+}
+
+export function queueOnlineRoundResult(play, result) {
+  if (!play || !result || !Number.isInteger(result.round) || result.round !== play.round) return null;
+  play.pendingResult = result;
+  return play.animationDone ? result : null;
+}
+
+export function completeOnlineRoundAnimation(play, round) {
+  if (!play || play.round !== round) return null;
+  play.animationDone = true;
+  return play.pendingResult || null;
+}
+
 export function onlineTacticOptions(message, ownOffense) {
   return {
-    team: ownOffense ? 'us' : 'them',
+    team: onlineTeamForSeat(message.roles.offense),
     window: message.openWindow,
     seed: message.playSeed,
     tolerance: 0.15,
@@ -380,11 +424,6 @@ export function onlineTacticOptions(message, ownOffense) {
     online: true,
     round: message.round,
   };
-}
-
-export function shouldDeferOnlineFormation(world, lastResult, nextRound) {
-  return lastResult?.round === nextRound - 1 && lastResult.passLane != null
-    && (world.events?.length > 0 || world.offensePlay?.stage === 'shoot');
 }
 
 export function routeOnlineOffenseAction(world, message, play, seat, onShot) {

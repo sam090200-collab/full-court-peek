@@ -3,6 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { defensePlayResult } from '../src/defense.js';
 import { demoShootDecision, SHOT_WINDOW, shotResult } from '../src/offense.js';
+import { onlineButtonLabels } from '../src/online-controls.js';
 
 const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
 const world = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
@@ -56,8 +57,8 @@ test('defensive timing accepts lane taps but leaves SPACE assigned to peek, and 
 });
 
 test('online defense keeps selected lane icons and labels while adding only an outline', () => {
-  assert.match(ui, /const keepLaneNames = document\.body\.classList\.contains\('online-game'\) && el\.cards\.classList\.contains\('def'\)/);
-  assert.match(ui, /if \(!keepLaneNames\) c\.querySelector\('span'\)\.textContent/);
+  assert.deepEqual(onlineButtonLabels('def', 'block'), ['LEFT', 'MIDDLE', 'RIGHT']);
+  assert.match(ui, /onlineButtonLabels\(el\.cards\.classList\.contains\('def'\) \? 'def' : 'off', stage\)/);
   assert.match(css, /body\.online-game #cards\.def \.card\.sel:not\(\.power\)\{background:#fff;color:#06203d;outline:.4vh solid var\(--them\)/);
 });
 

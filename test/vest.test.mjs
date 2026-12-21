@@ -4,6 +4,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as THREE from '../vendor/three.module.js';
 import esbuild from '../tools/node_modules/esbuild/lib/main.js';
+import { ONLINE_TEAM_NUMBERS } from '../src/online-teams.js';
 
 const bundle = await esbuild.build({
   entryPoints: [fileURLToPath(new URL('../src/vest.js', import.meta.url))],
@@ -425,10 +426,11 @@ test('vest orientation falls back to left and right upper-leg positions when sho
 });
 
 test('six fixed player numbers use the shared opt-in vest factory', () => {
-  assert.match(worldSource, /team \? \[3, 8, 23\] : \[4, 7, 11\]/);
+  assert.deepEqual(ONLINE_TEAM_NUMBERS, { us: [4, 7, 11], them: [3, 8, 23] });
+  assert.match(worldSource, /const side = team \? 'them' : 'us', number = ONLINE_TEAM_NUMBERS\[side\]\[i\]/);
   assert.match(worldSource, /if \(number != null\) createTrainingVest\(model, \{ number, scale: s \}\)/);
   assert.match(worldSource, /userData\.skipOutline/);
-  assert.match(worldSource, /ring: color, number: numbers\[i\]/, 'team colors still drive the ground rings');
+  assert.match(worldSource, /ring: color, number \}\)/, 'team colors still drive the ground rings');
   assert.doesNotMatch(worldSource, /color:\s*new THREE\.Color\(color\)/, 'player model colors are not overridden for vest artwork');
   assert.doesNotMatch(worldSource, /fcpBand|fcpPlane|fcpHand|fcp-jersey/);
 });
