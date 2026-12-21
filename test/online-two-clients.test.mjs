@@ -3,6 +3,7 @@ import test from 'node:test';
 import { advanceRoom, createRoom, roomAction } from '../server/room.js';
 import { applyOnlineMessage, createOnlineGame, onlinePlayAssignments } from '../src/online-game.js';
 import { ONLINE_TEAM_NUMBERS } from '../src/online-teams.js';
+import { SHOT_WINDOW } from '../src/offense.js';
 
 const random = () => 0.4;
 const scoresOf = (room) => room.players.map((player) => player.score);
@@ -82,6 +83,29 @@ test('the client shows the server score as soon as round_result arrives and neve
   const handler = main.slice(main.indexOf('function handleOnlineRoundResult'), main.indexOf('function handleOnlineMessage'));
   assert.ok(handler.indexOf('renderOnlineScore()') > -1 && handler.indexOf('renderOnlineScore()') < handler.indexOf('queueOnlineRoundResult'));
   assert.match(handler, /setTimeout\(\(\) => showOnlineRoundResult\(message, play\), 4500\)/);
+});
+
+test('a correct non-double-team defense makes the offense wait for the authoritative shot result', async () => {
+  const { readFileSync } = await import('node:fs');
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const offenseShot = main.slice(main.indexOf('function shoot('), main.indexOf('function block('));
+  assert.match(offenseShot, /const timedDefense = activePlay\.correct && !activePlay\.defensePower/);
+  assert.match(offenseShot, /waitForOutcome:\s*timedDefense/);
+  assert.match(offenseShot, /celebrationSeed:\s*activePlay\.playSeed/);
+  assert.match(offenseShot, /onComplete:\s*\(\) => finishOnlineShot\(activePlay\)/);
+  assert.match(main, /world\.setShotOutcome\(message\.outcome\)/,
+    'round_result applies the authoritative outcome before the final shot animation');
+  assert.ok(SHOT_WINDOW <= 0.9, 'the defense timing bar cannot exceed 0.9 seconds');
+  const coachUpdate = main.slice(main.indexOf('function tick('), main.indexOf('function paint('));
+  const hudUpdate = main.slice(main.indexOf('function syncOnlineHud('), main.indexOf('function traceOnlineRoundControls('));
+  const coach = readFileSync(new URL('../src/coach.js', import.meta.url), 'utf8');
+  assert.match(coachUpdate, /coach\.update\(dt, prog, online \? opponent : null\)/);
+  assert.match(hudUpdate, /const coachState = opponent\.turned \? 'away' : 'watch'/);
+  assert.match(coachUpdate, /const peeking = online \? G\.hold && !!online\.peek\.valid && !!opponent\.turned/);
+  assert.match(coachUpdate, /me\.update\(dt, peeking, !!\(online && \(own\.turned \|\| online\.huddleIntent \|\| online\.fakeTurnIntent\)\)\)/,
+    'the local coach peeks toward the opponent coach and huddles only for its own team');
+  assert.match(coach, /export const POS = new THREE\.Vector3\(7\.9, 0, -7\.0\)/,
+    'seat 1 peeks at the opponent Coach model on the right, not the local UserCoach');
 });
 
 test('during the call the ball is forced to the server offense carrier and each round opens with its own banner', async () => {

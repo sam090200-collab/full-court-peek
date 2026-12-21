@@ -370,6 +370,7 @@ function handleOnlineRoundResult(message) {
     team: play.team, round: play.round, trace: TRACE_ONLINE, authoritativeOutcome: message.outcome,
     special: play.special, shotTiming,
     seed: specialSeed(message.round, lane, `seat-${play.roles.offense}`),
+    celebrationSeed: play.playSeed,
     onSpecialEvent: (event) => handleFlameEvent(event, message.points?.[play.roles.offense] || 0),
     onComplete: () => finishOnlineShot(play),
   });
@@ -705,7 +706,7 @@ function startOnlinePlay(message, reported = false) {
   G.r = message.round - 1; G.rounds = Math.max(G.rounds, message.round); G.phase = 'play'; G.pt = 0;
   G.timingStage = null; G.offenseStage = null; G.shotStart = -1; G.onlineReported = reported; G.onlinePassLane = null; G.onlinePassTime = null;
   G.onlinePlay = {
-    round: message.round, roles: { ...message.roles }, picks: assignments.picks, team: assignments.team,
+    round: message.round, roles: { ...message.roles }, picks: assignments.picks, team: assignments.team, playSeed: message.playSeed,
     animationDone: !!message.animationDone?.[online.seat], pendingResult: null, shotAnimationStarted: false, shotRequested: false,
   };
   const { offenseSeat, defenseSeat, offenseLane, defenseLane } = assignments;
@@ -778,6 +779,7 @@ function playRemoteShot(message, play, replay = false) {
   if (play.offensePower) return;
   play.shotAnimationStarted = world.shootOffense(shotLane, made, G.finishPlay, play.offensePower, {
     timedDefense: play.correct && !play.defensePower,
+    celebrationSeed: play.playSeed,
     onComplete: () => finishOnlineShot(play),
   });
 }
@@ -997,9 +999,15 @@ function shoot(timeout = false) {
     ui.setOffenseMode('shot'); ui.setShotTiming(progress, false);
     if (result === 'perfect') ui.pop('PERFECT!', 'timing report sent', US);
     else if (result === 'bad') ui.pop('NO GOOD!', 'timing report sent', 'var(--bad)');
-    if (!activePlay.offensePower) activePlay.shotAnimationStarted = world.shootOffense(lane, result !== 'bad', G.finishPlay, false, {
-      onComplete: () => finishOnlineShot(activePlay),
-    });
+    if (!activePlay.offensePower) {
+      const timedDefense = activePlay.correct && !activePlay.defensePower;
+      activePlay.shotAnimationStarted = world.shootOffense(lane, result !== 'bad', G.finishPlay, false, {
+        timedDefense,
+        waitForOutcome: timedDefense,
+        celebrationSeed: activePlay.playSeed,
+        onComplete: () => finishOnlineShot(activePlay),
+      });
+    }
     return;
   }
   G.shotResult = result; G.offenseStage = 'shot'; G.timingStage = null;
@@ -1119,7 +1127,8 @@ function tickActive(dt) {
   const prog = G.mode === 'play' ? Math.min(1, G.t / CFG.secs) : 0.2;
   const online = G.online, own = online?.players[online.seat], opponent = online?.players[1 - online.seat];
   const ev = coach.update(dt, prog, online ? opponent : null);
-  me.update(dt, online ? false : G.mode === 'play' && G.hold && G.lockT <= 0, !!(online && (own.turned || online.huddleIntent || online.fakeTurnIntent)));
+  const peeking = online ? G.hold && !!online.peek.valid && !!opponent.turned : G.mode === 'play' && G.hold && G.lockT <= 0;
+  me.update(dt, peeking, !!(online && (own.turned || online.huddleIntent || online.fakeTurnIntent)));
   if (G.mode === 'play') {
     if (online) {
       const serverNow = Date.now() + online.serverOffset;
@@ -1128,7 +1137,6 @@ function tickActive(dt) {
         const duration = online.phase === 'call' ? (online.callMs || (online.round === 1 ? CFG.call0 : CFG.call) * 1000) : CFG.play * 1000;
         G.pt = Math.max(0, duration - Math.max(0, online.deadline - serverNow) / 1000);
       }
-      const peeking = G.hold && !!online.peek.valid && !!opponent.turned;
       if (G.phase === 'play' && G.timingStage === 'shoot' && G.pt - G.shotStart >= SHOT_WINDOW) shoot(true);
       else if (G.phase === 'play' && G.timingStage === 'block' && G.pt - G.shotStart >= SHOT_WINDOW) block(true);
       peekK += ((peeking ? 1 : 0) - peekK) * Math.min(1, dt * 7);

@@ -108,7 +108,7 @@ test('cover players react to the coach turn and clear the pose on game start', (
   assert.equal(updateCoverPoseState(pose, 'away', 0.016, false), 0, 'gameplay immediately clears the cover pose');
   assert.equal(pose.target, 0);
   assert.match(worldSource, /const cover = this\.keyartActive && !this\.playing/);
-  assert.match(worldSource, /a\.update\(dt\);\s*if \(cover && a\.team === 0\) this\.applyCoverPose/);
+  assert.match(worldSource, /a\.update\(motionDt\);\s*if \(cover && a\.team === 0\) this\.applyCoverPose/);
   assert.match(worldSource, /Object\.assign\(this\.coverPoseState, \{ weight: fixed \? 1 : 0/);
   assert.match(mainSource, /world\.update\([\s\S]*coach\.state/);
 });

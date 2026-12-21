@@ -828,11 +828,23 @@ export class World {
   }
   setOnlinePerspective(seat) {
     this.onlineSeat = seat === 0 || seat === 1 ? seat : null;
-    this.us.forEach((actor, index) => actor.homeMark?.userData.setLabel(this.onlineSeat === 0 && index === 1 ? 'YOU' : 'HOME'));
-    this.them.forEach((actor, index) => actor.teamMark?.userData.setLabel(this.onlineSeat === 1 && index === 1 ? 'YOU' : ''));
-    const mirrorZ = (z) => this.onlineSeat === 1 ? -12 - z : z;
-    this.camBase.pos.set(0.4, 6.4, mirrorZ(6.0)); this.camBase.at.set(0.9, 1.3, mirrorZ(-7.6));
-    this.camPeek.pos.set(5.9, 3.1, mirrorZ(-3.6)); this.camPeek.at.set(7.9, 1.15, mirrorZ(-7.0));
+    const localTeam = this.onlineSeat === 1 ? this.them : this.us;
+    const awayTeam = this.onlineSeat === 1 ? this.us : this.them;
+    const localMark = this.onlineSeat === 1 ? 'teamMark' : 'homeMark';
+    const awayMark = this.onlineSeat === 1 ? 'homeMark' : 'teamMark';
+    localTeam.forEach((actor, index) => {
+      const marker = actor[localMark];
+      marker?.userData.setLabel(index === 1 && this.onlineSeat != null ? 'YOU' : 'HOME');
+      marker?.position.set(0, actor.height + 0.55, 0); marker?.scale.setScalar(0.7);
+    });
+    awayTeam.forEach((actor) => {
+      const marker = actor[awayMark];
+      marker?.userData.setLabel('');
+      marker?.position.set(0, actor.height + 0.4, 0); marker?.scale.setScalar(0.42);
+    });
+    // Both seats share the same court orientation; the opponent Coach remains on the right sideline.
+    this.camBase.pos.set(0.4, 6.4, 6.0); this.camBase.at.set(0.9, 1.3, -7.6);
+    this.camPeek.pos.set(5.9, 3.1, -3.6); this.camPeek.at.set(7.9, 1.15, -7.0);
     this.dPos.copy(this.camBase.pos); this.dAt.copy(this.camBase.at); this.dFov = this.camBase.fov;
   }
   setKeyart(active, fixed = false) {
@@ -1179,7 +1191,7 @@ export class World {
     const offense = team === 'us' ? this.us : this.them, defense = team === 'us' ? this.them : this.us;
     const window = options.window || openWindow(plannedLane, openLane);
     this.openStart = window.start; this.openEnd = window.end;
-    const state = this.offensePlay = { plannedLane, openLane, window, on, three, team, round: options.round, online: !!options.online, trace: !!options.trace, tolerance: options.tolerance || 0, random: options.seed == null ? Math.random : seededRandom(options.seed), autoPass: options.autoPass !== false, stage: 'pass', passRequested: false, shotAnimationStarted: false, shotAnimationDone: false, shotCallbacks: [] };
+    const state = this.offensePlay = { plannedLane, openLane, window, on, three, team, round: options.round, seed: options.seed, online: !!options.online, trace: !!options.trace, tolerance: options.tolerance || 0, random: options.seed == null ? Math.random : seededRandom(options.seed), autoPass: options.autoPass !== false, stage: 'pass', passRequested: false, shotAnimationStarted: false, shotAnimationDone: false, shotCallbacks: [] };
     if (state.trace) console.info('[online:world] tactic started', { round: state.round, team, plannedLane, openLane, window, seed: options.seed, autoPass: state.autoPass });
     const receiver = offense[openLane], defender = defense[openLane], ax = LANE_X[openLane];
     offense.forEach((a, i) => {
@@ -1262,7 +1274,9 @@ export class World {
       (scored ? D : O).forEach((a) => { a.armsT = 0; a.play(scored ? 'defeated' : 'ready', { once: true }); });
       const specialRandom = special && typeof this.flameState?.random === 'function' ? this.flameState.random : undefined;
       if (special) this.finishFlameThree(false);
-      this.celebrate(scored ? shooter : guard, specialRandom); this.clearShotFocus(shooter);
+      const celebrationSeed = options.celebrationSeed ?? state.seed;
+      const celebrationRandom = Number.isFinite(celebrationSeed) ? seededRandom(celebrationSeed ^ 0x6d2b79f5) : specialRandom;
+      this.celebrate(scored ? shooter : guard, celebrationRandom); this.clearShotFocus(shooter);
       state.shotAnimationDone = true;
       for (const callback of state.shotCallbacks.splice(0)) callback();
       if (special) this.onSpecialComplete?.();
@@ -1282,6 +1296,7 @@ export class World {
       ball.hold(shooter, false);
     });
     const finishShot = () => {
+      if (options.waitForOutcome && state.authoritativeOutcome == null) { state.shotCompletionPending = true; return; }
       shooter.armsT = 0;
       ball.fly(actualMade() ? rim : miss, flight, three ? 2.2 : 1.15, () => {
         if (actualMade()) {
@@ -1333,7 +1348,8 @@ export class World {
         resolveDefense('normal');
       } else if (!options.timedDefense) { finishShot(); }
       else {
-        this.defenseTiming = { resolve: resolveDefense };
+        state.timedDefenseResolve = resolveDefense;
+        this.defenseTiming = { resolve: resolveDefense, waitRemaining: options.waitForOutcome ? 1.4 : null };
         on('block-window');
       }
     });
@@ -1353,9 +1369,10 @@ export class World {
   setShotOutcome(outcome) {
     if (this.offensePlay && ['score', 'miss', 'contest', 'stuffed', 'foul', 'double-team', 'closed-pass'].includes(outcome)) {
       this.offensePlay.authoritativeOutcome = outcome;
-      if (outcome === 'stuffed' && this.defenseTiming?.resolve) this.defenseTiming.resolve('stuffed');
-      else if (outcome === 'foul' && this.defenseTiming?.resolve) this.defenseTiming.resolve('foul');
-      else if (this.defenseTiming?.resolve) this.defenseTiming.resolve('normal');
+      const resolve = this.defenseTiming?.resolve || this.offensePlay.timedDefenseResolve;
+      if (outcome === 'stuffed' && resolve) resolve('stuffed');
+      else if (outcome === 'foul' && resolve) resolve('foul');
+      else if (resolve) resolve('normal');
     }
   }
   ensureShotAnimation(lane, made, on, three = false, options = {}) {
@@ -1550,23 +1567,31 @@ export class World {
     this.defenseTiming.resolve(result);
     return true;
   }
+  advanceDefenseWait(rdt) {
+    const timing = this.defenseTiming;
+    if (!timing || timing.waitRemaining == null) return;
+    timing.waitRemaining = Math.max(0, timing.waitRemaining - Math.max(0, rdt));
+    if (!timing.waitRemaining && this.defenseTiming === timing) this.defenseTiming = null;
+  }
   /** 切到某個球員的特寫（得分的人、守住的人），鏡頭繞著他慢慢轉 */
   celebrate(actor, random = Math.random) {
     if (typeof random !== 'function') random = Math.random;
     const s = actor.pos, b = this.camBase.pos;
     this.camMode = 'celebrate'; this.star = actor; this.celA = Math.atan2(b.x - s.x, b.z - s.z) + (random() < 0.5 ? -0.5 : 0.5);
     actor.tyaw = Math.atan2(b.x - s.x, b.z - s.z);   // 讓他面向鏡頭
-    this.dPos.set(s.x + Math.sin(this.celA) * 3.9, 1.5, s.z + Math.cos(this.celA) * 3.9); this.dAt.set(s.x, 1.3, s.z); this.dFov = 38;
+    this.dPos.set(s.x + Math.sin(this.celA) * 3.9, 1.5, Math.max(s.z + Math.cos(this.celA) * 3.9, HOOP.z + 2.5)); this.dAt.set(s.x, 1.3, s.z); this.dFov = 38;
   }
   setPeek(k) { this.peekK = k; }
   /** dt：場上的時間（慢動作時會變小）；rdt：真實時間（鏡頭用） */
   update(dt, rdt = dt, coachState = 'away') {
+    this.advanceDefenseWait(rdt);
     if (this.playing) { if (!this.defenseTiming) this.playT += dt; while (this.events.length && this.events[0].t <= this.playT) this.events.shift().fn(); }
+    const motionDt = this.defenseTiming ? 0 : dt;
     const cover = this.keyartActive && !this.playing;
     const coverWeight = updateCoverPoseState(this.coverPoseState, coachState, rdt, cover, this.keyartFixed);
     if (!cover) this.coverPoses.forEach((rig) => { if (rig.icon) rig.icon.visible = false; });
     for (const a of this.actors) {
-      a.update(dt);
+      a.update(motionDt);
       if (cover && a.team === 0) this.applyCoverPose(this.coverPoses[a.number === 4 ? 0 : a.number === 7 ? 1 : 2], coverWeight);
     }
     if (this.shotFocus) {
@@ -1584,7 +1609,7 @@ export class World {
       const ring = actors[this.openLane]?.openRing;
       if (ring) { const pulse = (Math.sin(this.playT * 8) + 1) / 2; ring.scale.setScalar(0.92 + pulse * 0.2); ring.material.opacity = 0.55 + pulse * 0.4; }
     }
-    this.ball.update(dt);
+    this.ball.update(motionDt);
     this.updateFlameThree(rdt);
     if (this.netKick > 0) { this.netKick = Math.max(0, this.netKick - dt * 2.5); this.net.scale.set(1 - this.netKick * 0.25, 1 + this.netKick * 0.5, 1 - this.netKick * 0.25); }
     this.boardTex.offset.x = (this.boardTex.offset.x + rdt * 0.03) % 1;
@@ -1603,7 +1628,7 @@ export class World {
       want.copy(this.keyartCamera.pos); wat.copy(this.keyartCamera.at); fov = this.keyartCamera.fov; rate = 2.5;
     } else if (m === 'celebrate' && this.star) {
       const s = this.star.pos; this.celA += rdt * 0.35;
-      want.set(s.x + Math.sin(this.celA) * 3.9, 1.5, s.z + Math.cos(this.celA) * 3.9); wat.set(s.x, 1.3, s.z); fov = 38; rate = 6;
+      want.set(s.x + Math.sin(this.celA) * 3.9, 1.5, Math.max(s.z + Math.cos(this.celA) * 3.9, HOOP.z + 2.5)); wat.set(s.x, 1.3, s.z); fov = 38; rate = 6;
     } else if (m === 'special' && this.specialCamera) {
       const special = this.specialCamera;
       if (special.targetKind === 'shooter') {

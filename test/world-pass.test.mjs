@@ -64,28 +64,40 @@ test('outline thickness is a uniform shared by one outline program', () => {
   }
 });
 
-test('online home and away seats keep the same jerseys and only mark the local team as YOU', () => {
+test('online seats keep the shared court view and mark the local team as HOME and YOU', () => {
   assert.deepEqual(ONLINE_TEAM_NUMBERS, { us: [4, 7, 11], them: [3, 8, 23] });
   assert.equal(ONLINE_TEAM_NUMBERS[onlineTeamForSeat(0)][1], 7);
   assert.equal(ONLINE_TEAM_NUMBERS[onlineTeamForSeat(1)][1], 8);
 
-  const mark = () => ({ userData: { label: '', setLabel(label) { this.label = label; } } });
+  const mark = () => ({
+    userData: { label: '', setLabel(label) { this.label = label; } },
+    scale: { value: 0, setScalar(value) { this.value = value; } },
+    position: { y: 0, set(_x, y) { this.y = y; } },
+  });
   const world = Object.create(World.prototype);
-  world.us = Array.from({ length: 3 }, () => ({ homeMark: mark() }));
-  world.them = Array.from({ length: 3 }, () => ({ teamMark: mark() }));
+  world.us = Array.from({ length: 3 }, () => ({ height: 1.95, homeMark: mark() }));
+  world.them = Array.from({ length: 3 }, () => ({ height: 1.95, teamMark: mark() }));
   world.camBase = { pos: new THREE.Vector3(), at: new THREE.Vector3(), fov: 46 };
   world.camPeek = { pos: new THREE.Vector3(), at: new THREE.Vector3(), fov: 36 };
   world.dPos = new THREE.Vector3(); world.dAt = new THREE.Vector3();
   world.setOnlinePerspective(0);
   assert.deepEqual(world.us.map((actor) => actor.homeMark.userData.label), ['HOME', 'YOU', 'HOME']);
   assert.deepEqual(world.them.map((actor) => actor.teamMark.userData.label), ['', '', '']);
-  const homeView = world.camBase.pos.z;
+  const homePosition = world.camBase.pos.clone(), homeTarget = world.camBase.at.clone();
+  const homePeekPosition = world.camPeek.pos.clone(), homePeekTarget = world.camPeek.at.clone();
+  assert.equal(world.camPeek.at.x, 7.9);
+  assert.equal(world.camPeek.at.z, -7.0);
+
   world.setOnlinePerspective(1);
-  assert.deepEqual(world.us.map((actor) => actor.homeMark.userData.label), ['HOME', 'HOME', 'HOME']);
-  assert.deepEqual(world.them.map((actor) => actor.teamMark.userData.label), ['', 'YOU', '']);
-  assert.notEqual(world.camBase.pos.z, homeView);
-  assert.equal(world.camBase.pos.z, -18);
-  assert.equal(world.camBase.at.z, -4.4);
+  assert.deepEqual(world.us.map((actor) => actor.homeMark.userData.label), ['', '', '']);
+  assert.deepEqual(world.them.map((actor) => actor.teamMark.userData.label), ['HOME', 'YOU', 'HOME']);
+  assert.deepEqual(world.camBase.pos.toArray(), homePosition.toArray());
+  assert.deepEqual(world.camBase.at.toArray(), homeTarget.toArray());
+  assert.deepEqual(world.camPeek.pos.toArray(), homePeekPosition.toArray());
+  assert.deepEqual(world.camPeek.at.toArray(), homePeekTarget.toArray());
+  assert.ok(world.us.every((actor) => actor.homeMark.scale.value < world.them[0].teamMark.scale.value), 'seat 1 opponents use only the smaller arrow marker');
+  assert.match(source, /pipCam\.position\.set\(4\.4, 2\.2, -3\.0\); this\.pipCam\.lookAt\(7\.9, 1\.5, -7\.0\)/,
+    'the rival-coach inset camera points at the right-side Coach model');
   world.setOnlinePerspective(null);
   assert.deepEqual(world.us.map((actor) => actor.homeMark.userData.label), ['HOME', 'HOME', 'HOME']);
   assert.deepEqual(world.them.map((actor) => actor.teamMark.userData.label), ['', '', '']);
@@ -365,12 +377,76 @@ test('every online result gets a shot animation, waiting for a valid pass catch 
   }
 });
 
+test('a timed online block keeps both local shot guesses suspended until the server result', () => {
+  assert.match(source, /const motionDt = this\.defenseTiming \? 0 : dt;[\s\S]*a\.update\(motionDt\)[\s\S]*this\.ball\.update\(motionDt\)/,
+    'the shooter and ball stay frozen while the offense waits for the server');
+  const makeTimedWorld = (localMade) => {
+    const makePlayer = (x) => ({
+      pos: new THREE.Vector3(x, 0, -8), armsT: 0, played: [], clearPassPose() {}, faceTo() {}, moveTo() {},
+      play(name) { this.played.push(name); },
+    });
+    const world = Object.create(World.prototype), events = [], callbacks = [], outcomes = [];
+    world.us = Array.from({ length: 3 }, (_, index) => makePlayer(index));
+    world.them = Array.from({ length: 3 }, (_, index) => makePlayer(index + 4));
+    world.events = []; world.playT = 0; world.playing = true; world.defenseTiming = null; world.shake = 0;
+    world.setOpenLane = () => {}; world.focusShot = () => {}; world.clearShotFocus = () => {}; world.setSlow = () => {};
+    world.burst = () => {};
+    world.celebrate = (target) => { world.celebrated = target; };
+    world.ball = {
+      pos: new THREE.Vector3(),
+      hold(actor) { this.owner = actor; this.pos.copy(actor.pos); },
+      fly(_target, _duration, _arc, done) { callbacks.push('finishShot'); done(); },
+      free() { this.owner = null; },
+    };
+    world.offensePlay = { team: 'them', round: 7, stage: 'shoot', shotCallbacks: [] };
+    world.shootOffense(2, localMade, (...event) => events.push(event), false, {
+      timedDefense: true, waitForOutcome: true, celebrationSeed: 917, onComplete: () => callbacks.push('complete'),
+    });
+    while (world.events.length && !world.defenseTiming) {
+      const event = world.events.shift(); world.playT = event.t; event.fn();
+    }
+    assert.ok(world.defenseTiming, 'the jump reaches the timed-defense window');
+    assert.deepEqual(callbacks, [], 'the local guess cannot call finishShot or complete before round_result');
+    assert.equal(world.ball.owner, world.them[2], 'the ball stays suspended with the shooter instead of following a guessed shot');
+    world.advanceDefenseWait(1.3);
+    assert.ok(world.defenseTiming, 'the shooter remains suspended before the 1.4 second limit');
+    world.advanceDefenseWait(0.1);
+    assert.equal(world.defenseTiming, null, 'the local pause is capped at 1.4 seconds');
+    world.setShotOutcome('stuffed');
+    while (world.events.length) {
+      const event = world.events.shift(); world.playT = event.t; event.fn();
+    }
+    outcomes.push(world.ball.pos.toArray());
+    return { world, callbacks, outcomes };
+  };
+
+  const predictedScore = makeTimedWorld(true), predictedMiss = makeTimedWorld(false);
+  assert.deepEqual(predictedScore.callbacks, ['complete']);
+  assert.deepEqual(predictedMiss.callbacks, ['complete']);
+  assert.deepEqual(predictedScore.outcomes, predictedMiss.outcomes, 'both clients end at the same authoritative rebound location');
+  assert.equal(predictedScore.world.ball.owner, predictedScore.world.us[2]);
+  assert.equal(predictedMiss.world.ball.owner, predictedMiss.world.us[2]);
+});
+
 test('single-player and online shots share the close camera and shooter scale focus', () => {
   assert.match(source, /this\.focusShot\(A\)/, 'the single-player shot choreography focuses its shooter');
   assert.match(source, /this\.focusShot\(shooter\)/, 'online shots focus the same shooter target');
   assert.match(source, /fov = m === 'shot' \? 23/);
   assert.match(source, /multiplyScalar\(1 \+ 0\.45 \* focus\.amount\)/);
   assert.match(source, /this\.clearShotFocus\(shooter\)/);
+});
+
+test('play-seeded celebration cameras stay in front of the basket support', () => {
+  const world = Object.create(World.prototype), actor = { pos: new THREE.Vector3(0, 0, -11.6), tyaw: 0 };
+  world.camBase = { pos: new THREE.Vector3(0.4, 6.4, 6) };
+  world.dPos = new THREE.Vector3(); world.dAt = new THREE.Vector3();
+  world.celebrate(actor, () => 0.2);
+  const firstPosition = world.dPos.toArray();
+  assert.ok(world.dPos.z > -12.75, 'the view point stays in front of the basket support and crossbar');
+  world.celebrate(actor, () => 0.2);
+  assert.deepEqual(world.dPos.toArray(), firstPosition, 'the same play seed picks the same celebration side');
+  assert.match(source, /seededRandom\(celebrationSeed \^ 0x6d2b79f5\)/);
+  assert.match(source, /Math\.max\(s\.z \+ Math\.cos\(this\.celA\) \* 3\.9, HOOP\.z \+ 2\.5\)/);
 });
 
 test('open-lane marker is a large green OPEN! banner above HOME with a pulsing green foot ring', () => {
