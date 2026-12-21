@@ -134,7 +134,7 @@ export function setCall(type, phase, power, round = 0) {
   setOffenseMode(null);
   el.callT.textContent = (type === 'off' ? 'YOUR BALL' : 'DEFENSE') + (power ? (type === 'off' ? ' · 3-POINTER' : ' · DOUBLE TEAM') : '');
   el.callS.textContent = round
-    ? `ROUND ${round} · ${type === 'off' ? 'ATTACK' : 'DEFEND'} · ENTER LOCK · H HUDDLE · F FAKE TURN`
+    ? `ROUND ${round} · ${type === 'off' ? 'ATTACK A LANE' : 'GUARD A LANE'} · ENTER LOCK · H HUDDLE · F FAKE TURN`
     : type === 'off' ? 'Attack the lane they left OPEN' : 'Guard the lane they will ATTACK';
 }
 export function setOffenseMode(stage, openLane = -1) {
@@ -144,7 +144,13 @@ export function setOffenseMode(stage, openLane = -1) {
   if (stage === 'travel' || stage === 'shot' || stage === 'blocked') el.cards.classList.add('locked');
   const online = document.body.classList.contains('online-game');
   const labels = online ? onlineButtonLabels(el.cards.classList.contains('def') ? 'def' : 'off', stage) : null;
-  el.card.forEach((c, i) => { c.querySelector('span').textContent = online ? labels[i] : pass ? 'PASS' : shoot ? 'SHOOT' : block ? 'BLOCK' : LANES[i]; c.classList.toggle('open', stage === 'pass' && i === openLane); });
+  el.card.forEach((c, i) => {
+    const unavailable = (stage === 'pass' || stage === 'travel') && openLane >= 0 && i !== openLane;
+    c.querySelector('span').textContent = online ? labels[i] : pass ? 'PASS' : shoot ? 'SHOOT' : block ? 'BLOCK' : LANES[i];
+    c.classList.toggle('open', stage === 'pass' && i === openLane);
+    c.classList.toggle('no', unavailable);
+    c.disabled = unavailable;
+  });
 }
 export function setShotTiming(progress, visible, defense = false) {
   el.timing.hidden = !visible;

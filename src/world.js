@@ -1191,7 +1191,7 @@ export class World {
     const offense = team === 'us' ? this.us : this.them, defense = team === 'us' ? this.them : this.us;
     const window = options.window || openWindow(plannedLane, openLane);
     this.openStart = window.start; this.openEnd = window.end;
-    const state = this.offensePlay = { plannedLane, openLane, window, on, three, team, round: options.round, seed: options.seed, online: !!options.online, trace: !!options.trace, tolerance: options.tolerance || 0, random: options.seed == null ? Math.random : seededRandom(options.seed), autoPass: options.autoPass !== false, stage: 'pass', passRequested: false, shotAnimationStarted: false, shotAnimationDone: false, shotCallbacks: [] };
+    const state = this.offensePlay = { plannedLane, openLane, window, on, three, team, round: options.round, seed: options.seed, guarded: !!options.guarded, online: !!options.online, trace: !!options.trace, tolerance: options.tolerance || 0, random: options.seed == null ? Math.random : seededRandom(options.seed), autoPass: options.autoPass !== false, stage: 'pass', passRequested: false, shotAnimationStarted: false, shotAnimationDone: false, shotCallbacks: [] };
     if (state.trace) console.info('[online:world] tactic started', { round: state.round, team, plannedLane, openLane, window, seed: options.seed, autoPass: state.autoPass });
     const receiver = offense[openLane], defender = defense[openLane], ax = LANE_X[openLane];
     offense.forEach((a, i) => {
@@ -1205,7 +1205,7 @@ export class World {
       defense.forEach((a, i) => { if (i !== openLane) a.slideTo(offense[i].pos.x * 0.9, offense[i].pos.z - 0.4, 0.75, offense[i].pos); });
     });
     if (plannedLane === openLane && plannedLane !== 1) this.at(0.32, () => receiver.moveTo(ax * 0.88, -8.7, 0.55, { face: HOOP }));
-    this.at(window.start, () => {
+    if (!state.guarded) this.at(window.start, () => {
       if (!state.passRequested) {
         this.setOpenLane(openLane, team);
         if (plannedLane !== openLane && openLane !== 1) receiver.moveTo(ax * 0.88, -8.7, 0.5, { face: HOOP });
@@ -1213,7 +1213,7 @@ export class World {
         on('open', openLane);
       }
     });
-    this.at(window.end, () => { this.setOpenLane(-1); if (!state.passRequested) on('closed', openLane); });
+    if (!state.guarded) this.at(window.end, () => { this.setOpenLane(-1); if (!state.passRequested) on('closed', openLane); });
     if (state.autoPass) {
       const autoPassTime = state.online ? Math.min(PASS_DEADLINE, Math.max(window.start, window.end - 0.02)) : PASS_DEADLINE;
       const autoPassLane = state.online ? openLane : automaticPassLane(plannedLane);
@@ -1225,7 +1225,8 @@ export class World {
     if (!state || state.passRequested || state.stage !== 'pass' || lane < 0 || lane > 2) return false;
     state.passRequested = true; state.stage = 'travel'; this.setOpenLane(-1);
     const O = state.team === 'us' ? this.us : this.them;
-    const { on, three, openLane, window } = state, valid = passIsOpen(lane, openLane, passTime, window, state.tolerance);
+    const { on, three, openLane, window } = state;
+    const valid = state.guarded ? lane === state.plannedLane : passIsOpen(lane, openLane, passTime, window, state.tolerance);
     state.passValid = valid;
     if (state.trace) console.info('[online:world] pass processed', { round: state.round, lane: lane + 1, passTime, openLane: openLane + 1, window, valid });
     on('pass', lane, passTime, valid);
@@ -1331,7 +1332,7 @@ export class World {
       const resolveDefense = (result) => {
         this.defenseTiming = null;
         state.timedDefenseResolved = true;
-        if (result === 'stuffed') {
+        if (result === 'stuffed' || result === 'double-team') {
           this.at(this.playT, () => { guard.clearPassPose(); guard.play('run', { once: true, fade: 0.08 }); guard.moveTo(LANE_X[1], -11.2, 0.65, { face: HOOP }); ball.hold(guard, true); this.shake = 0.25; on('stop', 'stuffed'); });
           scheduleCompletion(0.65);
           return;
@@ -1345,16 +1346,17 @@ export class World {
         scheduleCompletion(flight + (special ? 0.45 : 0.24));
       };
       if (state.authoritativeOutcome != null) {
-        resolveDefense('normal');
-      } else if (!options.timedDefense) { finishShot(); }
+        resolveDefense(state.authoritativeOutcome === 'stuffed' || state.authoritativeOutcome === 'double-team'
+          ? 'stuffed' : state.authoritativeOutcome === 'foul' ? 'foul' : 'normal');
+      } else if (!options.timedDefense && !options.waitForOutcome) { finishShot(); }
       else {
         state.timedDefenseResolve = resolveDefense;
         this.defenseTiming = { resolve: resolveDefense, waitRemaining: options.waitForOutcome ? 1.4 : null };
-        on('block-window');
+        if (options.timedDefense) on('block-window');
       }
     });
     this.at(start + 0.34 + flight + 0.24, () => {
-      if (options.timedDefense && !state.timedDefenseResolved) { state.shotCompletionPending = true; return; }
+      if ((options.timedDefense || options.waitForOutcome) && !state.timedDefenseResolved) { state.shotCompletionPending = true; return; }
       if (state.shotCompletionAt !== undefined && this.playT < state.shotCompletionAt) return;
       completeAnimation();
     });
@@ -1370,7 +1372,7 @@ export class World {
     if (this.offensePlay && ['score', 'miss', 'contest', 'stuffed', 'foul', 'double-team', 'closed-pass'].includes(outcome)) {
       this.offensePlay.authoritativeOutcome = outcome;
       const resolve = this.defenseTiming?.resolve || this.offensePlay.timedDefenseResolve;
-      if (outcome === 'stuffed' && resolve) resolve('stuffed');
+      if ((outcome === 'stuffed' || outcome === 'double-team') && resolve) resolve('stuffed');
       else if (outcome === 'foul' && resolve) resolve('foul');
       else if (resolve) resolve('normal');
     }

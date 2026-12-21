@@ -52,6 +52,8 @@ test('two clients agree on possession, carrier and score every round, and the ne
     const assignments = plays.map(onlinePlayAssignments);
     assert.deepEqual(assignments[0], assignments[1], 'both screens build the same possession');
     assert.equal(assignments[0].offenseSeat, offense);
+    assert.equal(plays[0].guarded, false);
+    assert.equal(plays[0].openLane, assignments[0].offensePick);
     assert.equal(ONLINE_TEAM_NUMBERS[assignments[0].team][1], offense === 0 ? 7 : 8, 'carrier is the offense seat\'s #7 or #8 on both screens');
 
     // 進攻方在空檔窗內把球傳到空檔，完美出手；防守選錯路 → 一定要得分
@@ -77,6 +79,37 @@ test('two clients agree on possession, carrier and score every round, and the ne
   assert.ok(scoresOf(room)[0] > 0 && scoresOf(room)[1] > 0);
 });
 
+test('guarded round_play carries no open lane and both clients apply authoritative block and foul results', () => {
+  for (const [defenseTiming, outcome, defensePoints, offensePoints] of [
+    ['perfect', 'stuffed', 1, 0],
+    ['bad', 'foul', 0, 1],
+  ]) {
+    const { room, clients, inbox, deliver } = match();
+    const round = room.roundIndex, offense = room.roles.offense, defense = room.roles.defense;
+    const at = room.lastNow + 100;
+    for (const seat of [0, 1]) {
+      deliver(roomAction(room, seat, { type: 'pick', round, lane: 2 }, at, { random }));
+      deliver(roomAction(room, seat, { type: 'lock', round }, at, { random }));
+    }
+    const play = last(inbox[0], 'round_play');
+    assert.equal(play.guarded, true);
+    assert.equal(play.openLane, null);
+    assert.equal(play.openWindow, null);
+    assert.deepEqual(clients.map((client) => [client.roundData.guarded, client.roundData.openLane]), [[true, null], [true, null]]);
+
+    const passTime = 0.6;
+    deliver(roomAction(room, offense, { type: 'offense_action', round, kind: 'pass', lane: 2, passTime }, at, { random }));
+    deliver(roomAction(room, offense, { type: 'report', round, passLane: 2, passTime, shotProgress: 0.5 }, at, { random }));
+    const resultEvents = deliver(roomAction(room, defense, { type: 'report', round, defenseTiming }, at, { random }));
+    const result = resultEvents.find((event) => event.type === 'round_result').data;
+    assert.equal(result.outcome, outcome);
+    assert.equal(result.points[defense], defensePoints);
+    assert.equal(result.points[offense], offensePoints);
+    assert.deepEqual(clients.map((client) => client.lastResult.outcome), [outcome, outcome]);
+    assert.deepEqual(clients.map((client) => client.scores), [scoresOf(room), scoresOf(room)]);
+  }
+});
+
 test('the client shows the server score as soon as round_result arrives and never waits forever for the animation', async () => {
   const { readFileSync } = await import('node:fs');
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
@@ -89,13 +122,28 @@ test('a correct non-double-team defense makes the offense wait for the authorita
   const { readFileSync } = await import('node:fs');
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   const offenseShot = main.slice(main.indexOf('function shoot('), main.indexOf('function block('));
-  assert.match(offenseShot, /const timedDefense = activePlay\.correct && !activePlay\.defensePower/);
-  assert.match(offenseShot, /waitForOutcome:\s*timedDefense/);
+  assert.match(offenseShot, /const timedDefense = activePlay\.guarded && !activePlay\.defensePower/);
+  assert.match(offenseShot, /waitForOutcome:\s*activePlay\.guarded/);
+  assert.match(offenseShot, /if \(!activePlay\.offensePower \|\| activePlay\.guarded\)/,
+    'a guarded 3-POINTER still starts its suspended shot animation');
+  assert.match(main, /if \(play\.offensePower && !play\.guarded\) return/,
+    'a remote guarded 3-POINTER must not skip the pre-result jump');
   assert.match(offenseShot, /celebrationSeed:\s*activePlay\.playSeed/);
   assert.match(offenseShot, /onComplete:\s*\(\) => finishOnlineShot\(activePlay\)/);
   assert.match(main, /world\.setShotOutcome\(message\.outcome\)/,
     'round_result applies the authoritative outcome before the final shot animation');
   assert.ok(SHOT_WINDOW <= 0.9, 'the defense timing bar cannot exceed 0.9 seconds');
+  assert.match(main, /guarded\s*\?\s*message\.openLane === null && message\.openWindow === null/);
+  assert.match(main, /if \(guarded\) shoot\(true\)/, 'the guarded offense auto-shoots without showing a timing bar');
+  const block = main.slice(main.indexOf('function block('), main.indexOf('function nextRound('));
+  const onlineDefense = block.slice(block.indexOf('if (G.online)'), block.lastIndexOf('  G.shotResult = result;'));
+  assert.doesNotMatch(onlineDefense, /world\.resolveDefenseTiming\(outcome\.outcome\)/,
+    'online defense guesses cannot animate before the server outcome arrives');
+  const ui = readFileSync(new URL('../src/ui.js', import.meta.url), 'utf8');
+  assert.match(ui, /ATTACK A LANE/);
+  assert.match(ui, /GUARD A LANE/);
+  assert.match(ui, /c\.classList\.toggle\('no', unavailable\)/, 'unavailable pass cards remain visible but are faded and disabled');
+  assert.match(main, /message\.outcome === 'stuffed' \? 'STUFFED!'/);
   const coachUpdate = main.slice(main.indexOf('function tick('), main.indexOf('function paint('));
   const hudUpdate = main.slice(main.indexOf('function syncOnlineHud('), main.indexOf('function traceOnlineRoundControls('));
   const coach = readFileSync(new URL('../src/coach.js', import.meta.url), 'utf8');

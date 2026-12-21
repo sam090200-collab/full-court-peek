@@ -74,7 +74,7 @@ test('scoring burst cheers the color-matched team and defensive hooks create sma
   World.prototype.burst.call(world, 0x2f7bff);
   World.prototype.burst.call(world, 0xff5a1f);
   assert.deepEqual(cheerCalls, [['us', 1], ['them', 1]]);
-  assert.match(mainSource, /if \(!mine && pw\) world\.crowdCheer\('us', 0\.95\)/);
+  assert.match(mainSource, /if \(!mine && \(online \? G\.onlinePlay\?\.defensePower : pw\)\) world\.crowdCheer\('us', 0\.95\)/);
   assert.match(mainSource, /how === 'steal' \|\| how === 'block'\) world\.crowdCheer\(mine \? 'them' : 'us', 0\.32\)/);
   assert.match(mainSource, /world\.crowdCheer\('them', 0\.9\)/, 'technical foul points cheer RIVALS');
 });

@@ -139,6 +139,7 @@ function roomSnapshot(room, seat) {
       powers: { ...room.round.powers },
       locked: room.players.map((player) => player.locked),
       reportsReceived: room.round.reports.map(Boolean),
+      guarded: room.round.guarded,
       openLane: room.round.openLane,
       openWindow: room.round.openWindow ? { ...room.round.openWindow } : null,
       playSeed: room.round.playSeed,
@@ -211,7 +212,7 @@ function startCall(room, at, events) {
   room.reportDeadline = null;
   room.round = {
     picks: [null, null], reports: [null, null], powers: { offense: false, defense: false },
-    openLane: null, openWindow: null, playSeed: null, passAction: null, shotAction: null, offenseActions: [],
+    guarded: null, openLane: null, openWindow: null, playSeed: null, passAction: null, shotAction: null, offenseActions: [],
     result: null, animationDone: null,
   };
   for (const player of room.players) {
@@ -257,8 +258,9 @@ function startPlay(room, at, events, random = Math.random) {
   const defPower = playerPowerIsAvailable(room.players[defense], 'defense');
   const offenseLane = room.players[offense].lane - 1;
   const defenseLane = room.players[defense].lane - 1;
-  room.round.openLane = defenseLane + 1;
-  room.round.openWindow = openWindow(offenseLane, defenseLane, random);
+  room.round.guarded = offenseLane === defenseLane;
+  room.round.openLane = room.round.guarded ? null : offenseLane + 1;
+  room.round.openWindow = room.round.guarded ? null : openWindow(offenseLane, offenseLane, random);
   room.round.playSeed = Math.floor(random() * 0x1_0000_0000);
   room.round.powers = { offense: offPower, defense: defPower };
   for (const [seat, role, enabled] of [[offense, 'offense', offPower], [defense, 'defense', defPower]]) {
@@ -275,8 +277,9 @@ function startPlay(room, at, events, random = Math.random) {
     roles: room.roles,
     picks: [...room.round.picks],
     powers: { ...room.round.powers },
+    guarded: room.round.guarded,
     openLane: room.round.openLane,
-    openWindow: { ...room.round.openWindow },
+    openWindow: room.round.openWindow ? { ...room.round.openWindow } : null,
     playSeed: room.round.playSeed,
     deadline: room.deadline,
     reportDeadline: room.reportDeadline,
@@ -313,16 +316,15 @@ function finishRoundAnimation(room, at, events) {
 function resolvePlay(room, at, events) {
   const offenseSeat = room.roles.offense;
   const defenseSeat = room.roles.defense;
-  const offense = room.players[offenseSeat];
-  const defense = room.players[defenseSeat];
   const attackReport = room.round.reports[offenseSeat] ?? { passLane: null, passTime: null, shotTiming: 'normal' };
   const defendReport = room.round.reports[defenseSeat] ?? { defenseTiming: 'normal' };
-  const correct = offense.lane === defense.lane;
+  const guarded = room.round.guarded;
+  const correct = guarded;
   const rule = defensePlayResult(correct, room.round.powers.defense, defendReport.defenseTiming);
   const points = [0, 0];
-  let outcome = rule.outcome;
+  let outcome;
   let shot = attackReport.shotTiming;
-  const passOpen = !!room.round.passAction && passIsOpen(
+  const passOpen = !guarded && !!room.round.passAction && passIsOpen(
     room.round.passAction.lane - 1,
     room.round.openLane - 1,
     room.round.passAction.passTime,
@@ -330,14 +332,18 @@ function resolvePlay(room, at, events) {
     PASS_TIME_TOLERANCE,
   );
 
-  if (!room.round.passAction) {
+  if (guarded) {
+    points[defenseSeat] += rule.us;
+    points[offenseSeat] += rule.them;
+    outcome = rule.outcome;
+  } else if (room.round.powers.defense) {
+    points[offenseSeat] += rule.them;
+    outcome = rule.outcome;
+  } else if (!room.round.passAction) {
     outcome = 'closed-pass';
   } else if (passOpen) {
     points[offenseSeat] += shotPoints(room.round.powers.offense, shot);
     outcome = shot === 'bad' ? 'miss' : 'score';
-  } else if (correct) {
-    points[defenseSeat] += rule.us;
-    points[offenseSeat] += rule.them;
   } else outcome = 'closed-pass';
 
   room.players.forEach((player, seat) => { player.score += points[seat]; });
@@ -346,8 +352,9 @@ function resolvePlay(room, at, events) {
     roles: room.roles,
     picks: room.players.map((player) => player.lane),
     correct,
+    guarded,
     openLane: room.round.openLane,
-    openWindow: { ...room.round.openWindow },
+    openWindow: room.round.openWindow ? { ...room.round.openWindow } : null,
     passLane: room.round.passAction?.lane ?? null,
     passTime: room.round.passAction?.passTime ?? null,
     passOpen,

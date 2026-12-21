@@ -44,7 +44,7 @@ test('a wrong call keeps the rival score and exposes no timing; DOUBLE TEAM keep
   assert.deepEqual(defensePlayResult(true, true), { timing: false, outcome: 'double-team', us: 2, them: 0 });
   assert.match(main, /world\.runPlay\('them', p\.lane, !ok, finish, pw && !ok, undefined, defense\.timing\)/);
   assert.match(world, /timedDefense && off === 'them' && !scored && \(!three \|\| timedThree\)/);
-  assert.match(main, /else if \(pw\) \{\s*if \(!online\) \{ G\.us \+= 2;/);
+  assert.match(main, /else if \(online \? G\.onlinePlay\?\.defensePower : pw\) \{\s*if \(!online\) \{ G\.us \+= 2;/);
   assert.match(main, /G\.them \+= pts/);
 });
 
@@ -63,7 +63,7 @@ test('online defense keeps selected lane icons and labels while adding only an o
 });
 
 test('online call hints fit within two lines and BACK TO TITLE uses the secondary result-button style', () => {
-  assert.match(ui, /ROUND \$\{round\} · \$\{type === 'off' \? 'ATTACK' : 'DEFEND'\} · ENTER LOCK · H HUDDLE · F FAKE TURN/);
+  assert.match(ui, /ROUND \$\{round\} · \$\{type === 'off' \? 'ATTACK A LANE' : 'GUARD A LANE'\} · ENTER LOCK · H HUDDLE · F FAKE TURN/);
   assert.match(css, /body\.online-game #call span\{[^}]*-webkit-line-clamp:2/);
   assert.match(html, /id="onlineBackTitle" class="online-result-button"/);
   assert.match(css, /#onlineRematch,#onlineBackTitle\{width:min\(360px,76vw\)\}/);

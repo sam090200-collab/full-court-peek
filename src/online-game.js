@@ -110,6 +110,7 @@ function applySnapshot(state, snapshot, now) {
     state.powers = round.powers || state.powers;
     state.roundData = {
       round: state.round,
+      guarded: round.guarded === true,
       openLane: round.openLane ?? null,
       openWindow: round.openWindow ? { ...round.openWindow } : null,
       playSeed: round.playSeed ?? null,
@@ -233,6 +234,7 @@ export function applyOnlineMessage(state, message, now = Date.now()) {
       if (Number.isFinite(message.deadline)) setFallbackServerOffset(state, message.deadline - 5300, now);
       state.powers = message.powers || state.powers;
       state.roundData = {
+        guarded: message.guarded === true,
         openLane: validLane(message.openLane) ? message.openLane : null,
         openWindow: message.openWindow && Number.isFinite(message.openWindow.start) && Number.isFinite(message.openWindow.end)
           ? { start: message.openWindow.start, end: message.openWindow.end } : null,
@@ -417,6 +419,7 @@ export function completeOnlineRoundAnimation(play, round) {
 export function onlineTacticOptions(message, ownOffense) {
   return {
     team: onlineTeamForSeat(message.roles.offense),
+    guarded: message.guarded === true,
     window: message.openWindow,
     seed: message.playSeed,
     tolerance: 0.15,
