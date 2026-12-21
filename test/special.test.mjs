@@ -10,7 +10,10 @@ const worldBundle = await esbuild.build({
   bundle: true, format: 'esm', platform: 'browser', write: false,
   alias: { three: fileURLToPath(new URL('../vendor/three.module.js', import.meta.url)) },
 });
-const { World, FLAME_PARTICLE_SIZE, FLAME_TRAIL_LENGTH } = await import('data:text/javascript;base64,' + Buffer.from(worldBundle.outputFiles[0].text).toString('base64'));
+const {
+  World, FLAME_PARTICLE_SIZE, FLAME_TRAIL_LENGTH, createFlameParticleTexture,
+  createFlameParticleMaterials, flameArcPosition, flameTrailPoint,
+} = await import('data:text/javascript;base64,' + Buffer.from(worldBundle.outputFiles[0].text).toString('base64'));
 const mainSource = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
 
 test('pickSpecial chooses only made three-pointers or perfect made twos', () => {
@@ -21,6 +24,28 @@ test('pickSpecial chooses only made three-pointers or perfect made twos', () => 
   assert.equal(pickSpecial({ three: false, timing: 'perfect', made: false }), null);
   assert.equal(pickSpecial({ timing: 'perfect', made: true }), 'dunk360');
   assert.equal(pickSpecial(), null);
+});
+
+test('flame and celebration particles share one soft circular texture', () => {
+  const stops = [], fills = [];
+  const context = {
+    createRadialGradient(...args) {
+      assert.deepEqual(args, [32, 32, 0, 32, 32, 32]);
+      return { addColorStop: (...stop) => stops.push(stop) };
+    },
+    fillRect: (...rect) => fills.push(rect),
+  };
+  const canvas = { width: 0, height: 0, getContext: (type) => type === '2d' ? context : null };
+  const texture = createFlameParticleTexture(canvas);
+  const materials = createFlameParticleMaterials(texture);
+
+  assert.equal(canvas.width, 64);
+  assert.equal(canvas.height, 64);
+  assert.deepEqual(stops, [[0, '#ffffff'], [0.35, 'rgba(255,255,255,0.72)'], [0.72, 'rgba(255,255,255,0.18)'], [1, 'rgba(255,255,255,0)']]);
+  assert.deepEqual(fills, [[0, 0, 64, 64]]);
+  assert.equal(materials.flame.map, texture);
+  assert.equal(materials.fx.map, texture);
+  assert.equal(materials.flame.opacity, 0.5);
 });
 
 test('special timelines finish once and invoke every registered shot callback', () => {
@@ -118,19 +143,37 @@ test('flame camera progresses from shooter to ball to hoop and charge emits part
 
   world.flameAccumulator = 0; world.ball = { pos: { x: -4.6, y: 2, z: -7.5 } };
   world.flameLight = { position: { copy() {} }, intensity: 0 };
-  world.particleGeometry = { attributes: { position: { setXYZ() {} }, color: { setXYZ() {} } } };
+  world.particleGeometry = { attributes: { position: { setXYZ() {} }, color: { setXYZ() {} }, particleScale: { setX() {} } } };
   world.shockwaveLife = 0; world.flameFlashLife = 0; world.flameBloomLife = 0;
   world.updateFlameThree(0.08);
   assert.ok(world.particlePool.active > 0, 'charge stage must populate the flame particle pool');
 
   world.launchFlameThree();
   assert.equal(world.specialCamera.targetKind, 'ball');
+  assert.equal(world.specialCamera.target, world.ball.pos, 'flight camera must point at the ball itself');
   world.burst = () => {}; world.crowdCheer = () => {};
   world.shockwave = { visible: false, scale: { setScalar() {} }, material: { opacity: 0 } };
   world.impactFlameThree();
   assert.equal(world.specialCamera.targetKind, 'hoop');
-  assert.ok(FLAME_PARTICLE_SIZE >= 1.15, 'flame particles must be at least 2.5 ball diameters wide');
+  assert.ok(FLAME_PARTICLE_SIZE <= 0.6, 'flame particles must stay small enough to preserve a soft silhouette');
   assert.ok(FLAME_TRAIL_LENGTH >= 2, 'the flight tail must be at least two meters long');
+});
+
+test('three-point flame ignition advances in 0.35-meter steps from the shooter', () => {
+  const state = { shooter: { pos: { x: 0, z: -7.5 } }, lineAngle: 0, lineRadius: 4.1 };
+  const first = flameArcPosition(state, 1, 0);
+  const next = flameArcPosition(state, 1, 0.35);
+  assert.deepEqual(first, { x: 0, y: 0.5, z: -7.5 });
+  assert.ok(Math.abs(Math.hypot(next.x - first.x, next.z - first.z) - 0.35) < 1e-6);
+  assert.equal(flameArcPosition(state, 1, 20), null, 'ignition must stop at the three-point arc end');
+});
+
+test('flight flame tail follows the trajectory backward for more than two meters', () => {
+  const ball = { x: 0, y: 2, z: -2 };
+  const flight = { p0: { x: 0, y: 1, z: 0 }, to: { x: 0, y: 3, z: -4 }, dur: 1, arc: 1, t: 0.5 };
+  const tail = flameTrailPoint(ball, flight, FLAME_TRAIL_LENGTH);
+  assert.ok(Math.abs(Math.hypot(tail.x - ball.x, tail.y - ball.y, tail.z - ball.z) - FLAME_TRAIL_LENGTH) < 1e-6);
+  assert.ok(tail.y < ball.y && tail.z > ball.z, 'tail should trail down and backward against the ball trajectory');
 });
 
 test('special and low-quality particle pools have hard caps and clear all active particles', () => {

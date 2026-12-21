@@ -15,9 +15,55 @@ export const LANE_X = [-4.6, 0, 4.6];
 export const HOOP = new THREE.Vector3(0, 3.0, -11.6);
 const BALL_R = 0.23, TAU = Math.PI * 2;
 const ease = (k) => (k < 0 ? 0 : k > 1 ? 1 : k * k * (3 - 2 * k));
-const FLAME_COLORS = [[1, 1, 1], [1, 0.86, 0.16], [1, 0.38, 0.025], [0.62, 0.035, 0.008]];
-export const FLAME_PARTICLE_SIZE = 1.2;
+const FLAME_COLORS = [[1, 0.9, 0.55], [1, 0.62, 0.1], [0.95, 0.28, 0.02], [0.5, 0.03, 0.006]];
+export const FLAME_PARTICLE_SIZE = 0.5;
 export const FLAME_TRAIL_LENGTH = 2.4;
+const FLAME_ARC_RADIUS = 6.75, FLAME_ARC_LIMIT = Math.PI / 2 - 0.21;
+const FLAME_GROUND_SPACING = 0.35, FLAME_GROUND_SPEED = 18;
+export function createFlameParticleTexture(canvas = document.createElement('canvas')) {
+  canvas.width = canvas.height = 64;
+  const context = canvas.getContext('2d'), gradient = context.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gradient.addColorStop(0, '#ffffff');
+  gradient.addColorStop(0.35, 'rgba(255,255,255,0.72)');
+  gradient.addColorStop(0.72, 'rgba(255,255,255,0.18)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  context.fillStyle = gradient; context.fillRect(0, 0, 64, 64);
+  const texture = new THREE.CanvasTexture(canvas); texture.encoding = THREE.sRGBEncoding; texture.needsUpdate = true;
+  return texture;
+}
+export function createFlameParticleMaterials(texture = createFlameParticleTexture()) {
+  const flame = new THREE.PointsMaterial({ map: texture, size: FLAME_PARTICLE_SIZE, vertexColors: true, transparent: true, opacity: 0.5, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true, toneMapped: false });
+  flame.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nattribute float particleScale;').replace('gl_PointSize = size;', 'gl_PointSize = size * particleScale;');
+  };
+  flame.customProgramCacheKey = () => 'fcp-flame-particle-scale';
+  const fx = new THREE.PointsMaterial({ map: texture, size: 0.16, color: 0xffffff, transparent: true, opacity: 0, depthWrite: false });
+  return { texture, flame, fx };
+}
+export function flameArcPosition(state, direction, distance) {
+  const shooter = state.shooter.pos, angle = state.lineAngle;
+  const arcX = Math.sin(angle) * FLAME_ARC_RADIUS, arcZ = HOOP.z + Math.cos(angle) * FLAME_ARC_RADIUS;
+  const connector = Math.max(0, FLAME_ARC_RADIUS - state.lineRadius);
+  if (distance <= connector) {
+    const progress = connector > 0 ? distance / connector : 1;
+    return { x: THREE.MathUtils.lerp(shooter.x, arcX, progress), y: 0.5, z: THREE.MathUtils.lerp(shooter.z, arcZ, progress) };
+  }
+  const arcAngle = angle + direction * (distance - connector) / FLAME_ARC_RADIUS;
+  if (arcAngle < -FLAME_ARC_LIMIT || arcAngle > FLAME_ARC_LIMIT) return null;
+  return { x: Math.sin(arcAngle) * FLAME_ARC_RADIUS, y: 0.5, z: HOOP.z + Math.cos(arcAngle) * FLAME_ARC_RADIUS };
+}
+export function flameTrailPoint(ball, flight, distance) {
+  let dx = HOOP.x - ball.x, dy = HOOP.y - ball.y, dz = HOOP.z - ball.z;
+  if (flight && flight.dur > 0) {
+    const to = typeof flight.to === 'function' ? flight.to() : flight.to, k = Math.min(1, flight.t / flight.dur);
+    dx = (to.x - flight.p0.x) / flight.dur;
+    dy = (to.y - flight.p0.y) / flight.dur + Math.cos(k * Math.PI) * Math.PI * flight.arc / flight.dur;
+    dz = (to.z - flight.p0.z) / flight.dur;
+  }
+  const length = Math.hypot(dx, dy, dz) || 1, flatLength = Math.hypot(dx, dz) || 1;
+  const backX = -dx / length, backY = -dy / length, backZ = -dz / length;
+  return { x: ball.x + backX * distance, y: ball.y + backY * distance, z: ball.z + backZ * distance, sideX: dz / flatLength, sideZ: -dx / flatLength };
+}
 function seededRandom(seed) {
   let value = seed >>> 0;
   return () => {
@@ -698,16 +744,19 @@ export class World {
     this.pipCam = new THREE.PerspectiveCamera(34, 1, 0.1, 60); this.pipCam.position.set(4.4, 2.2, -3.0); this.pipCam.lookAt(7.9, 1.5, -7.0); this.pipRect = null;
     this.crowdUniforms = { time: { value: 0 }, idle: { value: quality === 'low' ? 0 : 1 }, team: { value: -1 }, cheer: { value: 0 }, strength: { value: 0 } };
     this.crowdCheerLife = 0; this.crowdCheerDuration = 1.5; this.crowdQuality = quality;
+    const specialParticles = createFlameParticleMaterials();
+    this.flameTexture = specialParticles.texture; this.flameParticleMaterial = specialParticles.flame; this.fxMaterial = specialParticles.fx;
     this.buildCourt();
     this.ball = new Ball(sc);
     this.flameLight = new THREE.PointLight(0xff7626, 0, 4, 2); this.flameLight.layers.enable(BLOOM_LAYER); sc.add(this.flameLight);
     this.particleGeometry = new THREE.BufferGeometry();
-    const particlePositions = new Float32Array(400 * 3), particleColors = new Float32Array(400 * 3);
-    for (let i = 0; i < 400; i++) particlePositions[i * 3 + 1] = -100;
+    const particlePositions = new Float32Array(400 * 3), particleColors = new Float32Array(400 * 3), particleScales = new Float32Array(400);
+    for (let i = 0; i < 400; i++) { particlePositions[i * 3 + 1] = -100; particleScales[i] = 1; }
     this.particleGeometry.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
     this.particleGeometry.setAttribute('color', new THREE.BufferAttribute(particleColors, 3));
+    this.particleGeometry.setAttribute('particleScale', new THREE.BufferAttribute(particleScales, 1));
     this.particleGeometry.setDrawRange(0, this.particlePool.capacity);
-    this.flameParticles = new THREE.Points(this.particleGeometry, new THREE.PointsMaterial({ size: FLAME_PARTICLE_SIZE, vertexColors: true, transparent: true, opacity: 0.92, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true, toneMapped: false }));
+    this.flameParticles = new THREE.Points(this.particleGeometry, this.flameParticleMaterial);
     this.flameParticles.frustumCulled = false; this.flameParticles.renderOrder = 20; this.flameParticles.layers.enable(BLOOM_LAYER); sc.add(this.flameParticles);
     this.flameAccumulator = 0; this.flameFlashLife = 0;
     this.us = []; this.them = []; this.actors = []; this.events = []; this.playT = 0; this.playing = false; this.offensePlay = null; this.openLane = -1; this.shotFocus = null;
@@ -751,7 +800,7 @@ export class World {
     this.setBoards(['FULL-COURT PEEK'], '#ffffff', '#0b1020');
     // 進球時籃框噴出的彩帶
     const N = 60, fg = new THREE.BufferGeometry(); fg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
-    this.fx = new THREE.Points(fg, new THREE.PointsMaterial({ size: 0.16, color: 0xffffff, transparent: true, opacity: 0, depthWrite: false })); this.fx.frustumCulled = false; this.fx.layers.enable(BLOOM_LAYER);
+    this.fx = new THREE.Points(fg, this.fxMaterial); this.fx.frustumCulled = false; this.fx.layers.enable(BLOOM_LAYER);
     this.fxV = new Float32Array(N * 3); this.fxLife = 0; sc.add(this.fx);
     // 對手板凳
     const bench = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.45, 5), new THREE.MeshLambertMaterial({ color: 0x0e1626 })); bench.position.set(10.0, 0.22, -7.0); sc.add(bench);
@@ -973,7 +1022,7 @@ export class World {
         uniform.value.set(0xff7b24);
       }
     });
-    this.flameState = { shooter, lane, round, team, random, rimUniforms, stage: 'charge', elapsed: 0, impactSlow: false, emitted: 0, groundAccumulator: 0 };
+    this.flameState = { shooter, lane, round, team, random, rimUniforms, stage: 'charge', elapsed: 0, impactSlow: false, emitted: 0, groundDistance: 0, nextGroundDistance: 0 };
     this.setFlameCameraStage('charge');
     this.setSlow(0.25, 0.4, 0.12);
     return this.flameState;
@@ -986,9 +1035,9 @@ export class World {
       const orbitAngle = state.lane === 0 ? -2.35 : state.lane === 2 ? 2.35 : Math.PI;
       this.specialCamera = { stage, targetKind: 'shooter', target: state.shooter, distance: 3.8, height: 1.55, lookHeight: 1.2, fov: 46, orbitAngle };
     } else if (stage === 'flight') {
-      this.specialCamera = { stage, targetKind: 'ball', distance: 2.7, height: 1.35, fov: 52, side };
+      this.specialCamera = { stage, targetKind: 'ball', target: this.ball?.pos ?? null, distance: 4.2, height: 1.55, fov: 64, side };
     } else if (stage === 'impact') {
-      this.specialCamera = { stage, targetKind: 'hoop', distance: 3.25, height: 1.2, fov: 43, orbitAngle: state.lane === 0 ? -0.68 : state.lane === 2 ? 0.68 : 0 };
+      this.specialCamera = { stage, targetKind: 'hoop', distance: 4.1, height: 1.35, fov: 50, orbitAngle: state.lane === 0 ? -0.68 : state.lane === 2 ? 0.68 : 0 };
     }
     this.camMode = 'special';
   }
@@ -1000,12 +1049,12 @@ export class World {
     this.setSlow(1);
     state.lineAngle = Math.atan2(state.shooter.pos.x, state.shooter.pos.z - HOOP.z);
     state.lineRadius = Math.hypot(state.shooter.pos.x, state.shooter.pos.z - HOOP.z);
-    state.groundAccumulator = 0;
+    state.groundDistance = 0; state.nextGroundDistance = 0;
   }
-  spawnFlameParticle(x, y, z, random, life = 0.75, spread = 0.3, rise = 1.2, depthSpread = spread) {
+  spawnFlameParticle(x, y, z, random, life = 0.75, spread = 0.3, rise = 1.2, depthSpread = spread, scale = 1, flameProgress = null) {
     return this.particlePool.spawn({
       x, y, z, vx: (random() - 0.5) * spread, vy: rise + random() * rise,
-      vz: (random() - 0.5) * depthSpread, life, maxLife: life, hue: random(),
+      vz: (random() - 0.5) * depthSpread, life, maxLife: life, hue: random(), scale, flameProgress,
     });
   }
   impactFlameThree(onSpecialEvent = null) {
@@ -1032,47 +1081,50 @@ export class World {
         this.flameAccumulator -= 0.02;
         const ball = this.ball.pos, random = state.random;
         if (state.stage === 'charge') {
-          for (let i = 0; i < 8; i++) this.spawnFlameParticle(ball.x, ball.y, ball.z, random, 0.3 + random() * 0.3, 0.48, 0.55 + random() * 0.9, 0.48);
-        } else {
-          const dx = HOOP.x - ball.x, dz = HOOP.z - ball.z, length = Math.hypot(dx, dz) || 1;
-          const backX = -dx / length, backZ = -dz / length;
-          const sideX = -backZ, sideZ = backX;
-          for (let i = 0; i < 3; i++) this.spawnFlameParticle(ball.x, ball.y, ball.z, random, 0.28 + random() * 0.18, 0.2, 0.45 + random() * 0.55, 0.2);
-          for (let i = 0; i < 6; i++) {
-            const distance = FLAME_TRAIL_LENGTH * (i + 1) / 6;
-            this.spawnFlameParticle(ball.x + backX * distance + sideX * (random() - 0.5) * 0.12, ball.y - distance * 0.08, ball.z + backZ * distance + sideZ * (random() - 0.5) * 0.12,
-              random, 0.24 + random() * 0.08, 0.1, 0.28 + random() * 0.42, 0.1);
+          for (let i = 0; i < 12; i++) {
+            const angle = random() * TAU, radius = 0.08 + random() * 0.32;
+            this.spawnFlameParticle(ball.x + Math.cos(angle) * radius, ball.y - 0.35 + random() * 0.32, ball.z + Math.sin(angle) * radius,
+              random, 0.38 + random() * 0.16, 0.2, 0.08 + random() * 0.12, 0.2, 0.8 + random() * 0.35, random() * 0.2);
           }
-          state.groundAccumulator += 0.02;
-          if (state.groundAccumulator >= 0.12) {
-            state.groundAccumulator -= 0.12;
-            for (const direction of [-1, 1]) for (let i = 0; i <= 6; i++) {
-              const progress = i / 6, angle = state.lineAngle + direction * progress * 0.62;
-              const radius = THREE.MathUtils.lerp(state.lineRadius, 6.75, progress);
-              this.spawnFlameParticle(Math.sin(angle) * radius, 0.08, HOOP.z + Math.cos(angle) * radius, random, 0.4 + random() * 0.18, 0.08, 0.25 + random() * 0.42, 0.08);
+        } else {
+          const flight = this.ball.mode === 'fly' ? this.ball.f : null;
+          for (let i = 0; i < 3; i++) this.spawnFlameParticle(ball.x, ball.y, ball.z, random, 0.28 + random() * 0.18, 0.2, 0.3 + random() * 0.25, 0.2, 1.05, 0);
+          for (let i = 0; i < 6; i++) {
+            const progress = (i + 1) / 6, distance = FLAME_TRAIL_LENGTH * progress, jitter = (random() - 0.5) * 0.12;
+            const point = flameTrailPoint(ball, flight, distance);
+            this.spawnFlameParticle(point.x + point.sideX * jitter, point.y, point.z + point.sideZ * jitter,
+              random, 0.3 + random() * 0.08, 0.08, 0.1, 0.08, 1.15 - progress * 0.72, progress);
+          }
+          state.groundDistance += 0.02 * FLAME_GROUND_SPEED;
+          while (state.nextGroundDistance <= state.groundDistance) {
+            for (const direction of [-1, 1]) {
+              const point = flameArcPosition(state, direction, state.nextGroundDistance);
+              if (point) this.spawnFlameParticle(point.x, point.y, point.z, random, 0.85, 0.08, 0.05, 0.08, 0.95, 0.55);
             }
+            state.nextGroundDistance += FLAME_GROUND_SPACING;
           }
         }
       }
       this.flameLight.position.copy(this.ball.pos);
       this.flameLight.intensity = state.stage === 'charge' ? 1.8 + Math.sin(state.elapsed * 24) * 0.3 : 2.8;
     } else this.flameLight.intensity = Math.max(0, this.flameLight.intensity - rdt * 8);
-    const position = this.particleGeometry.attributes.position, color = this.particleGeometry.attributes.color;
+    const position = this.particleGeometry.attributes.position, color = this.particleGeometry.attributes.color, scale = this.particleGeometry.attributes.particleScale;
     for (let i = 0; i < this.particlePool.capacity; i++) {
       const particle = this.particlePool.particles[i];
-      if (!particle.active) { position.setXYZ(i, 0, -100, 0); color.setXYZ(i, 0, 0, 0); continue; }
+      if (!particle.active) { position.setXYZ(i, 0, -100, 0); color.setXYZ(i, 0, 0, 0); scale.setX(i, 0); continue; }
       particle.life -= rdt;
-      if (particle.life <= 0) { this.particlePool.release(i); position.setXYZ(i, 0, -100, 0); color.setXYZ(i, 0, 0, 0); continue; }
+      if (particle.life <= 0) { this.particlePool.release(i); position.setXYZ(i, 0, -100, 0); color.setXYZ(i, 0, 0, 0); scale.setX(i, 0); continue; }
       particle.x += particle.vx * rdt; particle.y += particle.vy * rdt; particle.z += particle.vz * rdt;
       particle.vy += rdt * 0.25;
       position.setXYZ(i, particle.x, particle.y, particle.z);
-      const age = 1 - particle.life / particle.maxLife, point = age * 3, segment = Math.min(2, Math.floor(point)), blend = point - segment;
-      const brightness = Math.max(0, 1 - age * 0.55) * (0.75 + particle.hue * 0.25);
+      const age = 1 - particle.life / particle.maxLife, point = (particle.flameProgress ?? age) * 3, segment = Math.min(2, Math.floor(point)), blend = point - segment;
+      const brightness = Math.max(0, 1 - age * 0.35) * Math.max(0.25, 1 - (particle.flameProgress ?? age) * 0.5) * (0.75 + particle.hue * 0.25);
+      scale.setX(i, particle.scale ?? 1);
       color.setXYZ(i, THREE.MathUtils.lerp(FLAME_COLORS[segment][0], FLAME_COLORS[segment + 1][0], blend) * brightness,
         THREE.MathUtils.lerp(FLAME_COLORS[segment][1], FLAME_COLORS[segment + 1][1], blend) * brightness,
         THREE.MathUtils.lerp(FLAME_COLORS[segment][2], FLAME_COLORS[segment + 1][2], blend) * brightness);
     }
-    position.needsUpdate = true; color.needsUpdate = true;
+    position.needsUpdate = true; color.needsUpdate = true; scale.needsUpdate = true;
     if (this.shockwaveLife > 0) {
       this.shockwaveLife = Math.max(0, this.shockwaveLife - rdt);
       const progress = 1 - this.shockwaveLife / 0.42;
@@ -1093,9 +1145,9 @@ export class World {
     if (this.flameLight) this.flameLight.intensity = 0;
     if (this.particlePool) this.particlePool.clear();
     if (this.particleGeometry) {
-      const position = this.particleGeometry.attributes.position, color = this.particleGeometry.attributes.color;
-      for (let i = 0; i < 400; i++) { position.setXYZ(i, 0, -100, 0); color.setXYZ(i, 0, 0, 0); }
-      position.needsUpdate = true; color.needsUpdate = true;
+      const position = this.particleGeometry.attributes.position, color = this.particleGeometry.attributes.color, scale = this.particleGeometry.attributes.particleScale;
+      for (let i = 0; i < 400; i++) { position.setXYZ(i, 0, -100, 0); color.setXYZ(i, 0, 0, 0); scale?.setX(i, 0); }
+      position.needsUpdate = true; color.needsUpdate = true; if (scale) scale.needsUpdate = true;
     }
     if (this.shockwave) { this.shockwave.visible = false; this.shockwave.material.opacity = 0; }
     this.shockwaveLife = 0; this.flameFlashLife = 0; this.flameBloomLife = 0;
@@ -1639,13 +1691,13 @@ export class World {
         wat.set(target.x, target.y + special.lookHeight, target.z);
       } else if (special.targetKind === 'hoop') {
         const orbit = special.orbitAngle + Math.sin(this.camT * 0.28) * 0.025;
-        want.set(HOOP.x + Math.sin(orbit) * special.distance, HOOP.y + special.height, HOOP.z + Math.cos(orbit) * special.distance);
+        want.set(HOOP.x + Math.sin(orbit) * special.distance, HOOP.y + special.height, HOOP.z + Math.abs(Math.cos(orbit)) * special.distance);
         wat.set(HOOP.x, HOOP.y - 0.12, HOOP.z);
       } else {
-        const dx = HOOP.x - bp.x, dz = HOOP.z - bp.z, length = Math.hypot(dx, dz) || 1;
+        const target = special.target || bp, dx = HOOP.x - target.x, dz = HOOP.z - target.z, length = Math.hypot(dx, dz) || 1;
         const backX = -dx / length, backZ = -dz / length, sideX = -backZ * special.side, sideZ = backX * special.side;
-        want.set(bp.x + backX * special.distance + sideX * 0.9, bp.y + special.height, bp.z + backZ * special.distance + sideZ * 0.9);
-        wat.set(bp.x + dx * 0.56, bp.y + (HOOP.y - bp.y) * 0.56, bp.z + dz * 0.56);
+        want.set(target.x + backX * special.distance + sideX * 0.7, target.y + special.height, target.z + backZ * special.distance + sideZ * 0.7);
+        wat.copy(target);
       }
       fov = special.fov; rate = 5;
     } else {
