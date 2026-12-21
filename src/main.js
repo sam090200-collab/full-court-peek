@@ -351,7 +351,7 @@ function handleOnlineRoundResult(message) {
   const shotTiming = message.shotTiming ?? message.timing ?? null;
   play.special = pickSpecial({ three: message.powers?.offense ?? play.offensePower, timing: shotTiming, made: message.outcome === 'score' });
   G.specialShot = play.special === 'flame3' ? { name: 'flame3', timing: shotTiming, points: message.points?.[play.roles.offense] || 0 } : null;
-  world.setShotOutcome(message.outcome);
+  world.setShotOutcome(message.outcome, play.special);
   renderOnlineScore();   // 比分以伺服器為準，結果一到就更新，不等動畫
   // 動畫靠 rAF 推進；視窗被遮住或節流時也要在 4.5 秒內回報完成，免得伺服器卡到 6 秒逾時
   setTimeout(() => showOnlineRoundResult(message, play), 4500);
@@ -791,6 +791,7 @@ function playRemoteShot(message, play, replay = false) {
     timedDefense: play.guarded && !play.defensePower,
     waitForOutcome: play.guarded,
     celebrationSeed: play.playSeed,
+    onSpecialEvent: (event) => handleFlameEvent(event, shotPoints(play.offensePower, message.timing)),
     onComplete: () => finishOnlineShot(play),
   });
 }
@@ -1016,6 +1017,7 @@ function shoot(timeout = false) {
         timedDefense,
         waitForOutcome: activePlay.guarded,
         celebrationSeed: activePlay.playSeed,
+        onSpecialEvent: (event) => handleFlameEvent(event, shotPoints(activePlay.offensePower, result)),
         onComplete: () => finishOnlineShot(activePlay),
       });
     }

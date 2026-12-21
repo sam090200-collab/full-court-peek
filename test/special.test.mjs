@@ -11,10 +11,11 @@ const worldBundle = await esbuild.build({
   alias: { three: fileURLToPath(new URL('../vendor/three.module.js', import.meta.url)) },
 });
 const {
-  World, FLAME_PARTICLE_SIZE, FLAME_TRAIL_LENGTH, createFlameParticleTexture,
+  World, HOOP, FLAME_PARTICLE_SIZE, FLAME_TRAIL_LENGTH, createFlameParticleTexture,
   createFlameParticleMaterials, flameArcPosition, flameTrailPoint,
 } = await import('data:text/javascript;base64,' + Buffer.from(worldBundle.outputFiles[0].text).toString('base64'));
 const mainSource = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+const worldSource = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
 
 test('pickSpecial chooses only made three-pointers or perfect made twos', () => {
   assert.equal(pickSpecial({ three: true, timing: 'bad', made: true }), 'flame3');
@@ -60,15 +61,15 @@ test('special timelines finish once and invoke every registered shot callback', 
   world.playT = 0; world.events = []; world.playing = true; world.actors = [];
   world.ball = {
     hold() {}, free() {},
-    fly(to, duration, arc, then, progress) { progress?.(0.82); then(); },
+    fly(to, duration, arc, then, progress) { callbacks.push(`ball-fly-${world.flameState?.stage}`); progress?.(0.82); then(); },
   };
   world.onSpecialComplete = () => callbacks.push('special-complete');
   world.at = (time, fn) => { events.push({ time, fn }); events.sort((a, b) => a.time - b.time); };
   world.setOpenLane = () => {}; world.focusShot = () => callbacks.push('focus-shot'); world.clearShotFocus = () => {};
   world.setSlow = () => {}; world.celebrate = () => {};
-  world.beginFlameThree = () => { world.flameState = { random: () => 0.5 }; callbacks.push('charge'); };
-  world.launchFlameThree = () => callbacks.push('launch');
-  world.impactFlameThree = (onSpecialEvent) => { callbacks.push('impact'); onSpecialEvent?.('impact'); };
+  world.beginFlameThree = () => { world.flameState = { stage: 'charge', random: () => 0.5 }; callbacks.push('charge'); };
+  world.launchFlameThree = () => { world.flameState.stage = 'flight'; callbacks.push('flight'); };
+  world.impactFlameThree = (onSpecialEvent) => { world.flameState.stage = 'impact'; callbacks.push('impact'); onSpecialEvent?.('impact'); };
   world.finishFlameThree = () => { world.flameState = null; };
 
   assert.equal(world.shootOffense(1, true, (event) => callbacks.push(event), true, {
@@ -91,7 +92,49 @@ test('special timelines finish once and invoke every registered shot callback', 
   assert.equal(callbacks.filter((event) => event === 'special-complete').length, 1);
   assert.ok(callbacks.includes('event-ignite'));
   assert.ok(callbacks.includes('event-impact'));
+  assert.deepEqual(callbacks.filter((event) => ['charge', 'flight', 'impact'].includes(event)), ['charge', 'flight', 'impact']);
+  assert.ok(callbacks.includes('ball-fly-flight'), 'the player shot must launch the flame before the ball flies');
   assert.ok(!callbacks.includes('focus-shot'), 'special shots must not apply focusShot zoom');
+});
+
+test('online offense and defense both activate the authoritative made flame shot before flight', () => {
+  for (const team of ['us', 'them']) {
+    const stages = [], events = [], specialEvents = [];
+    const actor = {
+      armsT: 0, pos: { x: team === 'us' ? -4.6 : 4.6, y: 0, z: -7.5 }, height: 1.8,
+      clearPassPose() {}, faceTo() {}, play() {}, moveTo() {},
+    };
+    const world = Object.create(World.prototype);
+    const state = world.offensePlay = { team, round: 5, stage: 'shoot', shotCallbacks: [] };
+    const offense = [actor, actor, actor];
+    world.us = team === 'us' ? offense : [actor, actor, actor];
+    world.them = team === 'them' ? offense : [actor, actor, actor];
+    world.playT = 0; world.events = []; world.playing = true; world.actors = [];
+    world.ball = { hold() {}, free() {}, fly(to, duration, arc, then) { stages.push(`ball-${world.flameState?.stage}`); then(); } };
+    world.at = (time, fn) => { events.push({ time, fn }); events.sort((a, b) => a.time - b.time); };
+    world.setOpenLane = () => {}; world.focusShot = () => {}; world.clearShotFocus = () => {}; world.celebrate = () => {};
+    world.setSlow = () => {};
+    world.beginFlameThree = (shooter) => { world.flameState = { shooter, stage: 'charge', random: () => 0.5 }; stages.push('charge'); };
+    world.launchFlameThree = () => { world.flameState.stage = 'flight'; stages.push('flight'); };
+    world.impactFlameThree = (callback) => { world.flameState.stage = 'impact'; stages.push('impact'); callback?.('impact'); };
+    world.finishFlameThree = () => { world.flameState = null; };
+
+    assert.equal(world.shootOffense(1, true, () => {}, true, {
+      waitForOutcome: true, onSpecialEvent: (event) => specialEvents.push(event),
+    }), true);
+    while (events.length && events[0].time <= 0.35) {
+      const event = events.shift(); world.playT = event.time; event.fn();
+    }
+    world.setShotOutcome('score', 'flame3');
+
+    assert.deepEqual(stages, ['charge', 'flight', 'ball-flight', 'impact'], `${team} view should show charge → flight → impact`);
+    assert.deepEqual(specialEvents, ['ignite', 'impact'], `${team} view should receive matching flame effects`);
+    assert.equal(state.authoritativeOutcome, 'score');
+  }
+  assert.match(mainSource, /world\.setShotOutcome\(message\.outcome,\s*play\.special\)/,
+    'the server-confirmed special must be passed into an already-started online shot');
+  assert.ok((mainSource.match(/onSpecialEvent: \(event\) => handleFlameEvent\(event,/g) || []).length >= 2,
+    'local and remote online shots must route ignite and impact effects to both clients');
 });
 
 test('ordinary shot completion survives the default celebration random and clears shot focus', () => {
@@ -131,13 +174,15 @@ test('ordinary shot completion survives the default celebration random and clear
   assert.ok(callbacks.includes('registered-complete'));
 });
 
-test('flame camera progresses from shooter to ball to hoop and charge emits particles', () => {
+test('flame camera switches from shooter to a fixed court panorama and charge emits particles', () => {
   const world = Object.create(World.prototype);
+  const slowCalls = [];
   const shooter = { pos: { x: -4.6, y: 0, z: -7.5 }, height: 1.8, model: { traverse() {} } };
   world.particlePool = createParticlePool();
   world.finishFlameThree = () => { world.flameState = null; };
-  world.setSlow = () => {};
+  world.setSlow = (...args) => slowCalls.push(args);
   world.beginFlameThree(shooter, 0, 3, 'us', 123);
+  slowCalls.length = 0;
   assert.equal(world.specialCamera.targetKind, 'shooter');
   assert.ok(world.specialCamera.distance >= 3.2);
 
@@ -147,16 +192,36 @@ test('flame camera progresses from shooter to ball to hoop and charge emits part
   world.shockwaveLife = 0; world.flameFlashLife = 0; world.flameBloomLife = 0;
   world.updateFlameThree(0.08);
   assert.ok(world.particlePool.active > 0, 'charge stage must populate the flame particle pool');
+  const charged = world.particlePool.particles.filter((particle) => particle.active);
+  assert.ok(Math.min(...charged.map((particle) => particle.y)) > world.ball.pos.y - 0.2);
+  assert.ok(Math.max(...charged.map((particle) => particle.y)) > world.ball.pos.y, 'charge flames must wrap above the ball');
 
   world.launchFlameThree();
-  assert.equal(world.specialCamera.targetKind, 'ball');
-  assert.equal(world.specialCamera.target, world.ball.pos, 'flight camera must point at the ball itself');
+  const activeFlame = world.flameState;
+  assert.equal(world.specialCamera.targetKind, 'court');
+  assert.equal(world.specialCamera.fov, 44);
+  assert.equal(world.specialCamera.rate, 16);
+  assert.equal(world.specialCamera.position.y, 2.3);
+  assert.ok(world.specialCamera.position.z > Math.max(shooter.pos.z, HOOP.z), 'flight camera must stay on the court side');
+  const middleX = (shooter.pos.x + HOOP.x) / 2, middleZ = (shooter.pos.z + HOOP.z) / 2;
+  assert.ok(Math.abs(Math.hypot(world.specialCamera.position.x - middleX, world.specialCamera.position.z - middleZ) - 6.4) < 1e-6);
+  assert.deepEqual([world.specialCamera.midpoint.x, world.specialCamera.midpoint.z], [middleX, middleZ]);
+  assert.deepEqual(slowCalls, [[0.5, 1.6, 0.12]], 'the full ball flight should be slowed to half speed');
+  for (const x of [-4.6, 0, 4.6]) {
+    world.flameState = { lane: 1, shooter: { pos: { x, y: 0, z: -7.5 } } };
+    world.setFlameCameraStage('flight');
+    const position = world.specialCamera.position;
+    assert.ok(position.z > Math.max(-7.5, HOOP.z), `lane x=${x} must stay on the inside of both shooter and hoop`);
+    assert.ok(Math.abs(Math.hypot(position.x - x / 2, position.z - (-7.5 + HOOP.z) / 2) - 6.4) < 1e-6);
+  }
+  world.flameState = activeFlame;
   world.burst = () => {}; world.crowdCheer = () => {};
   world.shockwave = { visible: false, scale: { setScalar() {} }, material: { opacity: 0 } };
   world.impactFlameThree();
   assert.equal(world.specialCamera.targetKind, 'hoop');
   assert.ok(FLAME_PARTICLE_SIZE <= 0.6, 'flame particles must stay small enough to preserve a soft silhouette');
   assert.ok(FLAME_TRAIL_LENGTH >= 2, 'the flight tail must be at least two meters long');
+  assert.match(worldSource, /const FLAME_COLORS = \[\[1, 0\.75, 0\.25\]/, 'the flame palette should start orange, not near-white');
 });
 
 test('three-point flame ignition advances in 0.35-meter steps from the shooter', () => {

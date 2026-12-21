@@ -130,8 +130,8 @@ test('a correct non-double-team defense makes the offense wait for the authorita
     'a remote guarded 3-POINTER must not skip the pre-result jump');
   assert.match(offenseShot, /celebrationSeed:\s*activePlay\.playSeed/);
   assert.match(offenseShot, /onComplete:\s*\(\) => finishOnlineShot\(activePlay\)/);
-  assert.match(main, /world\.setShotOutcome\(message\.outcome\)/,
-    'round_result applies the authoritative outcome before the final shot animation');
+  assert.match(main, /world\.setShotOutcome\(message\.outcome,\s*play\.special\)/,
+    'round_result applies the authoritative outcome and special before the final shot animation');
   assert.ok(SHOT_WINDOW <= 0.9, 'the defense timing bar cannot exceed 0.9 seconds');
   assert.match(main, /guarded\s*\?\s*message\.openLane === null && message\.openWindow === null/);
   assert.match(main, /if \(guarded\) shoot\(true\)/, 'the guarded offense auto-shoots without showing a timing bar');

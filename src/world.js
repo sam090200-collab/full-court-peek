@@ -15,7 +15,7 @@ export const LANE_X = [-4.6, 0, 4.6];
 export const HOOP = new THREE.Vector3(0, 3.0, -11.6);
 const BALL_R = 0.23, TAU = Math.PI * 2;
 const ease = (k) => (k < 0 ? 0 : k > 1 ? 1 : k * k * (3 - 2 * k));
-const FLAME_COLORS = [[1, 0.9, 0.55], [1, 0.62, 0.1], [0.95, 0.28, 0.02], [0.5, 0.03, 0.006]];
+const FLAME_COLORS = [[1, 0.75, 0.25], [1, 0.52, 0.08], [0.95, 0.22, 0.015], [0.5, 0.03, 0.006]];
 export const FLAME_PARTICLE_SIZE = 0.5;
 export const FLAME_TRAIL_LENGTH = 2.4;
 const FLAME_ARC_RADIUS = 6.75, FLAME_ARC_LIMIT = Math.PI / 2 - 0.21;
@@ -1030,12 +1030,20 @@ export class World {
   setFlameCameraStage(stage) {
     const state = this.flameState;
     if (!state) return;
-    const side = state.lane === 0 ? -1 : 1;
     if (stage === 'charge') {
       const orbitAngle = state.lane === 0 ? -2.35 : state.lane === 2 ? 2.35 : Math.PI;
       this.specialCamera = { stage, targetKind: 'shooter', target: state.shooter, distance: 3.8, height: 1.55, lookHeight: 1.2, fov: 46, orbitAngle };
     } else if (stage === 'flight') {
-      this.specialCamera = { stage, targetKind: 'ball', target: this.ball?.pos ?? null, distance: 4.2, height: 1.55, fov: 64, side };
+      const shooter = state.shooter.pos, dx = HOOP.x - shooter.x, dz = HOOP.z - shooter.z, length = Math.hypot(dx, dz) || 1;
+      const midX = (shooter.x + HOOP.x) / 2, midZ = (shooter.z + HOOP.z) / 2;
+      let sideX = -dz / length, sideZ = dx / length;
+      if (sideZ < 0) { sideX = -sideX; sideZ = -sideZ; }
+      if (sideZ < 0.08) { sideX = 0; sideZ = 1; }
+      this.specialCamera = {
+        stage, targetKind: 'court',
+        position: new THREE.Vector3(midX + sideX * 6.4, 2.3, midZ + sideZ * 6.4),
+        midpoint: new THREE.Vector3(midX, 2.65, midZ), fov: 44, rate: 16,
+      };
     } else if (stage === 'impact') {
       this.specialCamera = { stage, targetKind: 'hoop', distance: 4.1, height: 1.35, fov: 50, orbitAngle: state.lane === 0 ? -0.68 : state.lane === 2 ? 0.68 : 0 };
     }
@@ -1046,7 +1054,7 @@ export class World {
     if (!state) return;
     state.stage = 'flight';
     this.setFlameCameraStage('flight');
-    this.setSlow(1);
+    this.setSlow(0.5, 1.6, 0.12);
     state.lineAngle = Math.atan2(state.shooter.pos.x, state.shooter.pos.z - HOOP.z);
     state.lineRadius = Math.hypot(state.shooter.pos.x, state.shooter.pos.z - HOOP.z);
     state.groundDistance = 0; state.nextGroundDistance = 0;
@@ -1083,12 +1091,12 @@ export class World {
         if (state.stage === 'charge') {
           for (let i = 0; i < 12; i++) {
             const angle = random() * TAU, radius = 0.08 + random() * 0.32;
-            this.spawnFlameParticle(ball.x + Math.cos(angle) * radius, ball.y - 0.35 + random() * 0.32, ball.z + Math.sin(angle) * radius,
+            this.spawnFlameParticle(ball.x + Math.cos(angle) * radius, ball.y - 0.05 + random() * 0.4, ball.z + Math.sin(angle) * radius,
               random, 0.38 + random() * 0.16, 0.2, 0.08 + random() * 0.12, 0.2, 0.8 + random() * 0.35, random() * 0.2);
           }
         } else {
           const flight = this.ball.mode === 'fly' ? this.ball.f : null;
-          for (let i = 0; i < 3; i++) this.spawnFlameParticle(ball.x, ball.y, ball.z, random, 0.28 + random() * 0.18, 0.2, 0.3 + random() * 0.25, 0.2, 1.05, 0);
+          for (let i = 0; i < 2; i++) this.spawnFlameParticle(ball.x, ball.y, ball.z, random, 0.28 + random() * 0.18, 0.2, 0.3 + random() * 0.25, 0.2, 1.05, 0);
           for (let i = 0; i < 6; i++) {
             const progress = (i + 1) / 6, distance = FLAME_TRAIL_LENGTH * progress, jitter = (random() - 0.5) * 0.12;
             const point = flameTrailPoint(ball, flight, distance);
@@ -1118,7 +1126,7 @@ export class World {
       particle.vy += rdt * 0.25;
       position.setXYZ(i, particle.x, particle.y, particle.z);
       const age = 1 - particle.life / particle.maxLife, point = (particle.flameProgress ?? age) * 3, segment = Math.min(2, Math.floor(point)), blend = point - segment;
-      const brightness = Math.max(0, 1 - age * 0.35) * Math.max(0.25, 1 - (particle.flameProgress ?? age) * 0.5) * (0.75 + particle.hue * 0.25);
+      const brightness = 0.72 * Math.max(0, 1 - age * 0.35) * Math.max(0.25, 1 - (particle.flameProgress ?? age) * 0.5) * (0.75 + particle.hue * 0.25);
       scale.setX(i, particle.scale ?? 1);
       color.setXYZ(i, THREE.MathUtils.lerp(FLAME_COLORS[segment][0], FLAME_COLORS[segment + 1][0], blend) * brightness,
         THREE.MathUtils.lerp(FLAME_COLORS[segment][1], FLAME_COLORS[segment + 1][1], blend) * brightness,
@@ -1317,8 +1325,22 @@ export class World {
     const O = state.team === 'us' ? this.us : this.them, D = state.team === 'us' ? this.them : this.us;
     const shooter = O[lane], guard = D[lane], ball = this.ball, ax = LANE_X[lane], wing = lane !== 1;
     const rim = new THREE.Vector3(HOOP.x, HOOP.y + 0.3, HOOP.z), miss = new THREE.Vector3(HOOP.x + (ax >= 0 ? 0.75 : -0.75), HOOP.y + 0.05, HOOP.z + 0.35);
-    const start = this.playT, flight = three ? 0.8 : 0.68, special = options.special === 'flame3' && three;
+    const start = this.playT, flight = three ? 0.8 : 0.68;
+    let special = options.special === 'flame3' && three;
     const actualMade = () => state.authoritativeOutcome == null ? made : state.authoritativeOutcome === 'score';
+    const beginFlameCharge = () => {
+      if (!special || state.flameChargeStarted) return;
+      state.flameChargeStarted = true;
+      this.clearShotFocus(shooter);
+      this.beginFlameThree(shooter, lane, options.round ?? state.round, state.team, options.seed);
+      options.onSpecialEvent?.('ignite');
+    };
+    state.activateFlameThree = () => {
+      if (!three || !actualMade()) return false;
+      special = true;
+      if (state.shotStartedAt) beginFlameCharge();
+      return true;
+    };
     if (state.trace) console.info('[online:world] shot scheduled', { round: state.round, lane: lane + 1, made, playT: start, timedDefense: !!options.timedDefense });
     const completeAnimation = () => {
       if (state.shotAnimationDone) return;
@@ -1340,17 +1362,19 @@ export class World {
       this.at(state.shotCompletionAt, completeAnimation);
     };
     this.at(start + 0.06, () => {
-      if (special) this.clearShotFocus(shooter); else this.focusShot(shooter);
+      state.shotStartedAt = true;
+      if (!special) this.focusShot(shooter);
       shooter.clearPassPose(); shooter.faceTo(HOOP); shooter.play(wing ? 'jump' : 'runjump', { once: true, fade: 0.08, ts: 1.2 }); shooter.armsT = 1;
       if (three) shooter.moveTo(ax * 0.95, -7.5, 0.34, { face: HOOP });
       else shooter.moveTo(ax * 0.32, -10.0, 0.34, { face: HOOP });
-      if (special) { this.beginFlameThree(shooter, lane, options.round ?? state.round, state.team, options.seed); options.onSpecialEvent?.('ignite'); }
+      if (special) beginFlameCharge();
       else { this.camMode = 'shot'; this.setSlow(0.4, 0.18); }
       ball.hold(shooter, false);
     });
     const finishShot = () => {
       if (options.waitForOutcome && state.authoritativeOutcome == null) { state.shotCompletionPending = true; return; }
       shooter.armsT = 0;
+      if (special && actualMade()) this.launchFlameThree();
       ball.fly(actualMade() ? rim : miss, flight, three ? 2.2 : 1.15, () => {
         if (actualMade()) {
           ball.free(0, -2.5, 0); this.netKick = 1;
@@ -1420,9 +1444,10 @@ export class World {
     (state.shotCallbacks ||= []).push(callback);
     return true;
   }
-  setShotOutcome(outcome) {
+  setShotOutcome(outcome, special = null) {
     if (this.offensePlay && ['score', 'miss', 'contest', 'stuffed', 'foul', 'double-team', 'closed-pass'].includes(outcome)) {
       this.offensePlay.authoritativeOutcome = outcome;
+      if (outcome === 'score' && special === 'flame3') this.offensePlay.activateFlameThree?.();
       const resolve = this.defenseTiming?.resolve || this.offensePlay.timedDefenseResolve;
       if ((outcome === 'stuffed' || outcome === 'double-team') && resolve) resolve('stuffed');
       else if (outcome === 'foul' && resolve) resolve('foul');
@@ -1693,13 +1718,16 @@ export class World {
         const orbit = special.orbitAngle + Math.sin(this.camT * 0.28) * 0.025;
         want.set(HOOP.x + Math.sin(orbit) * special.distance, HOOP.y + special.height, HOOP.z + Math.abs(Math.cos(orbit)) * special.distance);
         wat.set(HOOP.x, HOOP.y - 0.12, HOOP.z);
+      } else if (special.targetKind === 'court') {
+        want.copy(special.position);
+        wat.copy(special.midpoint).lerp(bp, 0.35);
       } else {
         const target = special.target || bp, dx = HOOP.x - target.x, dz = HOOP.z - target.z, length = Math.hypot(dx, dz) || 1;
         const backX = -dx / length, backZ = -dz / length, sideX = -backZ * special.side, sideZ = backX * special.side;
         want.set(target.x + backX * special.distance + sideX * 0.7, target.y + special.height, target.z + backZ * special.distance + sideZ * 0.7);
         wat.copy(target);
       }
-      fov = special.fov; rate = 5;
+      fov = special.fov; rate = special.rate ?? 5;
     } else {
       want.set(a.pos.x + Math.sin(this.camT * 0.5) * 0.35, a.pos.y * z, a.pos.z + (z - 1) * 9); wat.copy(a.at);
       if (m === 'follow' || m === 'shot') {
