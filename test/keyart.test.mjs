@@ -151,28 +151,27 @@ test('fixed keyart applies the complete cover pose to all three players without 
 });
 
 test('cover restores the four gameplay tips without extending over the player art', () => {
-  const how = html.match(/<ol class="how">([\s\S]*?)<\/ol>/);
+  const sheet = html.match(/<div class="sheet">([\s\S]*?)<\/div>\s*<div id="lbMini"/);
+  assert.ok(sheet, 'the start sheet ends before the separate leaderboard');
+  const how = sheet[1].match(/<ol class="how">([\s\S]*?)<\/ol>/);
   assert.ok(how, 'the gameplay guide is present');
   assert.equal((how[1].match(/<li>/g) || []).length, 4);
   for (const label of ['PEEK', 'CALL', "DON'T GET CAUGHT", 'PASS + SHOOT']) assert.match(how[1], new RegExp(`<b>${label.replace(/[+]/g, '\\+')}</b>`));
-  assert.match(css, /#attract \.how\{[^}]*max-width:min\(35vw/);
-  assert.match(css, /#attract\{[^}]*background:linear-gradient\(90deg,[^;]*transparent 38%/);
+  assert.match(css, /#attract \.sheet\{[^}]*display:flex/);
+  assert.match(css, /#attract \.how\{[^}]*max-width:none/);
   assert.match(css, /body\.keyart #attract \.how/);
 });
 
-test('cover tips, start button, leaderboard, and loading status use a non-overlapping flex flow', () => {
+test('cover tips, start button, leaderboard, and loading status use the paper sheet layout', () => {
   assert.match(css, /#attract \.how\{[^}]*display:flex[^}]*flex-direction:column[^}]*gap:/);
   const viewports = [[1280, 720], [1366, 768], [1920, 1080]];
   for (const [width, height] of viewports) {
     assert.ok(width / height > 1, `${width}x${height} uses the wide cover layout`);
-    assert.match(css, /\.screen\{[^}]*display:flex;flex-direction:column/);
-    assert.match(css, /#attract\{[^}]*overflow-y:auto/);
-    for (const selector of ['#attract .big', '#attract .lb', '#attract #loading', '#loadProgress']) {
-      const escaped = selector.replace(/[.#]/g, '\\$&');
-      const rules = [...css.matchAll(new RegExp(`${escaped}\\{[^}]*\\}`, 'g'))];
-      assert.ok(rules.length, `${selector} has a dedicated cover rule`);
-      for (const rule of rules) assert.doesNotMatch(rule[0], /position:absolute|(?:top|bottom):(?:\d|calc\()/, `${selector} stays in the vertical flex flow at ${width}x${height}`);
-    }
+    assert.match(css, /#attract \.sheet\{[^}]*position:absolute[^}]*width:min\(39vw,600px\)[^}]*display:flex/);
+    assert.match(css, /#attract \.lb\{[^}]*position:absolute[^}]*right:2\.6vw[^}]*width:min\(25vw,360px\)/);
+    assert.match(css, /#attract #loading\{[^}]*color:#55514a/);
+    assert.match(css, /#attract \.big\{[^}]*align-self:stretch/);
+    assert.match(css, /#attract>\*:not\(\.sr-only\):not\(\.sheet\):not\(\.lb\)/);
   }
 });
 
@@ -180,10 +179,9 @@ test('cover and keyart show the title logo while preserving a screen-reader head
   assert.match(html, /<h1 class="sr-only">FULL-COURT PEEK<\/h1>/);
   assert.match(html, /<img class="title-logo" src="assets\/title-logo\.svg" alt="" aria-hidden="true">/);
   assert.match(css, /\.sr-only\{[^}]*clip:rect\(0,0,0,0\)/);
-  assert.match(css, /#attract>\*:not\(\.sr-only\)\{position:relative;z-index:1\}/);
-  assert.match(css, /#attract \.title-logo\{[^}]*width:40vw[^}]*filter:drop-shadow\(/);
-  assert.match(css, /#attract \.title-logo\{[^}]*margin:0 0 0 -4\.5vw/);
-  assert.doesNotMatch(css, /body\.keyart #attract \.title-logo/);
+  assert.match(css, /#attract \.sheet>\.sr-only\{position:absolute/);
+  assert.match(css, /#attract \.title-logo\{[^}]*width:86%[^}]*filter:drop-shadow\(/);
+  assert.match(css, /body\.keyart #attract \.sheet\{[^}]*background:none/);
 });
 
 test('loading denominator includes the model loads and both scene preparation stages', () => {
@@ -202,12 +200,28 @@ class TestElement {
   setAttribute() {}
 }
 
+const uiElements = new Map(), bootVariables = new Map();
 globalThis.document = {
-  getElementById: () => new TestElement(),
+  documentElement: { style: { setProperty(name, value) { bootVariables.set(name, value); } } },
+  getElementById: (id) => {
+    if (!uiElements.has(id)) uiElements.set(id, new TestElement());
+    return uiElements.get(id);
+  },
   querySelectorAll: () => [],
   createElement: () => new TestElement(),
 };
 const ui = await import('../src/ui.js');
+
+test('loading progress updates the start status, boot label, and CSS progress value', () => {
+  ui.setLoadingProgress(4, 10, 'Loading models…');
+  assert.equal(ui.el.loading.textContent, 'Loading models… 4/10');
+  assert.equal(ui.el.bootLabel.textContent, 'Loading models… 4/10');
+  assert.equal(ui.el.progress.max, 10);
+  assert.equal(ui.el.progress.value, 4);
+  assert.equal(bootVariables.get('--boot'), '0.4');
+  ui.setLoadingProgress(0, 0, 'Loading…');
+  assert.equal(bootVariables.get('--boot'), '0');
+});
 
 test('empty leaderboard explicitly invites the first score', () => {
   const box = new TestElement();

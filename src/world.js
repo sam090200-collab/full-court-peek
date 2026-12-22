@@ -138,7 +138,7 @@ export function look(proto, gradeEnabled = GRADE_ENABLED) {
         sh.uniforms.fcpRim = rimUniform;
         sh.uniforms.fcpGrade = { value: gradeEnabled ? 1 : 0 };
         const mapChunk = THREE.ShaderChunk.map_fragment.replace('texture2D( map, vUv )', 'texture2D( map, vUv, 1.4 )');
-        sh.fragmentShader = ('uniform vec3 fcpRim;uniform float fcpGrade;\n' + sh.fragmentShader).replace('#include <map_fragment>', mapChunk + '\nfloat fcpLuma=dot(diffuseColor.rgb,vec3(0.2126,0.7152,0.0722));diffuseColor.rgb=mix(diffuseColor.rgb,mix(vec3(fcpLuma),diffuseColor.rgb,1.75)*0.95,fcpGrade);');
+        sh.fragmentShader = ('uniform vec3 fcpRim;uniform float fcpGrade;\n' + sh.fragmentShader).replace('#include <map_fragment>', mapChunk + '\nfloat fcpLuma=dot(diffuseColor.rgb,vec3(0.2126,0.7152,0.0722));diffuseColor.rgb=mix(diffuseColor.rgb,mix(vec3(fcpLuma),diffuseColor.rgb,1.45)*0.93,fcpGrade);');
         // 輪廓光：越接近側面（法線跟視線垂直）越亮
         sh.fragmentShader = sh.fragmentShader.replace('#include <output_fragment>', 'float fr=1.-clamp(dot(normalize(normal),normalize(vViewPosition)),0.,1.);outgoingLight+=fcpRim*pow(fr,3.)*.2;\n#include <output_fragment>');
       };
@@ -153,7 +153,7 @@ export function look(proto, gradeEnabled = GRADE_ENABLED) {
 /** 描邊：用同一個骨架再畫一次模型，往法線方向撐開一點、只畫背面＝一圈深色線（呼應心宅標誌的素描線） */
 export function outlineMat(thick) {
   const m = new THREE.MeshBasicMaterial({ color: 0x020306, side: THREE.BackSide });
-  m.onBeforeCompile = (sh) => { sh.uniforms.fcpOl = { value: thick }; sh.vertexShader = 'uniform float fcpOl;\n' + sh.vertexShader.replace('#include <project_vertex>', '{vec4 fcpMv=modelViewMatrix*vec4(transformed,1.0);float fcpK=clamp(-fcpMv.z/7.0,0.3,1.0);transformed+=normalize(objectNormal)*fcpOl*fcpK;}\n#include <project_vertex>'); };
+  m.onBeforeCompile = (sh) => { sh.uniforms.fcpOl = { value: thick }; sh.vertexShader = 'uniform float fcpOl;\n' + sh.vertexShader.replace('#include <project_vertex>', '{vec4 fcpMv=modelViewMatrix*vec4(transformed,1.0);float fcpK=clamp(-fcpMv.z/9.0,0.22,1.0);transformed+=normalize(objectNormal)*fcpOl*fcpK;}\n#include <project_vertex>'); };
   m.customProgramCacheKey = () => 'fcp-ol-uniform';
   return m;
 }
@@ -218,7 +218,7 @@ function coverIcon(actor, kind) {
   }
   const texture = new THREE.CanvasTexture(c); texture.encoding = THREE.sRGBEncoding;
   const icon = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false, depthWrite: false }));
-  icon.position.set(0, actor.height + 0.28, 0); icon.scale.set(0.54, 0.54, 1); icon.renderOrder = 10; icon.visible = false;
+  icon.position.set(0, actor.height + 0.28, 0); icon.scale.set(0.3, 0.3, 1); icon.renderOrder = 10; icon.visible = false;
   actor.root.add(icon); return icon;
 }
 
@@ -256,7 +256,7 @@ export class Actor {
     const fit = new THREE.Group(); fit.scale.setScalar(s); fit.position.y = -proto.R.minY * s; fit.add(model);
     // 描邊：基準粗細約 2.4 公分，近距離會依視線距離變細
     fit.updateMatrixWorld(true); const ws = new THREE.Vector3(), skinned = []; model.traverse((o) => { if (o.isSkinnedMesh) skinned.push(o); });
-    for (const o of skinned) { if (o.userData.skipOutline) continue; o.getWorldScale(ws); const ol = new THREE.SkinnedMesh(o.geometry, outlineMat(0.024 / (ws.x || 1))); ol.frustumCulled = false; ol.position.copy(o.position); ol.quaternion.copy(o.quaternion); ol.scale.copy(o.scale); o.parent.add(ol); ol.bind(o.skeleton, o.bindMatrix); }
+    for (const o of skinned) { if (o.userData.skipOutline) continue; o.getWorldScale(ws); const ol = new THREE.SkinnedMesh(o.geometry, outlineMat(0.02 / (ws.x || 1))); ol.frustumCulled = false; ol.position.copy(o.position); ol.quaternion.copy(o.quaternion); ol.scale.copy(o.scale); o.parent.add(ol); ol.bind(o.skeleton, o.bindMatrix); }
     // 手指：動作資料沒有手指，維持靜止姿勢會整隻手僵直張開 → 每格讓手指自然微彎
     const byName = {}; model.traverse((o) => { if (o.name) byName[o.name] = o; });
     const fb = (side, f, i) => byName['mixamorig' + side + 'Hand' + f + i] || byName['mixamorig:' + side + 'Hand' + f + i] || byName[side + '_' + f + SEG[i]];

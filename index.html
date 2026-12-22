@@ -62,20 +62,36 @@
 </section>
 
 <section id="attract" class="screen">
-  <h1 class="sr-only">FULL-COURT PEEK</h1>
-  <img class="title-logo" src="assets/title-logo.svg" alt="" aria-hidden="true">
-  <p class="tag">You're the coach. Steal the rival's plays — just don't get caught.</p>
-  <ol class="how">
+  <div class="sheet">
+    <span class="sheet-clip" aria-hidden="true"></span>
+    <h1 class="sr-only">FULL-COURT PEEK</h1>
+    <img class="title-logo" src="assets/title-logo.svg" alt="" aria-hidden="true">
+    <p class="tag">You're the coach. Steal the rival's plays — just don't get caught.</p>
+    <ol class="how">
     <li><b>PEEK</b> Hold <kbd>SPACE</kbd> while the rival coach looks away to read his clipboard.</li>
     <li><b>CALL</b> Press <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> to send your team left, middle or right. <kbd>4</kbd> plays a power card: a 3-pointer on offense, a double team on defense (2 each).</li>
     <li><b>DON'T GET CAUGHT</b> Let go before he turns around. Two technical fouls and you're out.</li>
     <li><b>PASS + SHOOT</b> PASS to the open man · tap on time for PERFECT · BLOCK on time on defense. <span id="onlineHow" hidden>ONLINE: hold <kbd>H</kbd> to HUDDLE · press <kbd>F</kbd> for a FAKE TURN.</span></li>
-  </ol>
-  <button id="start" class="big">PRESS SPACE TO START</button>
-  <button id="onlineEntry" class="online-entry" type="button" hidden>PLAY ONLINE <kbd>O</kbd></button>
+    </ol>
+    <button id="start" class="big">PRESS SPACE TO START</button>
+    <button id="onlineEntry" class="online-entry" type="button" hidden>PLAY ONLINE <kbd>O</kbd></button>
+    <p id="loading">Loading…</p>
+    <progress id="loadProgress" max="10" value="0" aria-label="Loading game"></progress>
+    <svg class="sheet-doodle" viewBox="0 0 120 90" aria-hidden="true"><g fill="none" stroke="#111" stroke-width="1.6" stroke-linecap="round"><path d="M8 82 Q60 70 112 82"/><path d="M40 82 V52 H80 V82"/><circle cx="60" cy="52" r="10"/><path d="M22 30 l8 8 m0 -8 l-8 8"/><path d="M92 24 l8 8 m0 -8 l-8 8"/><circle cx="60" cy="20" r="5"/><path d="M60 27 Q58 40 44 46" stroke-dasharray="3 4"/><path d="M44 46 l5 -6 m-5 6 l8 1"/><path d="M30 40 Q34 58 48 66"/><path d="M48 66 l-7 -2 m7 2 l-3 -7"/></g></svg>
+  </div>
   <div id="lbMini" class="lb"></div>
-  <p id="loading">Loading…</p>
-  <progress id="loadProgress" max="10" value="0" aria-label="Loading game"></progress>
+</section>
+
+<section id="boot" aria-live="polite">
+  <img class="boot-logo" src="assets/title-logo.svg" alt="Full-Court Peek">
+  <div class="boot-track" role="progressbar" aria-label="Loading game">
+    <svg viewBox="0 0 600 24" preserveAspectRatio="none" aria-hidden="true"><path d="M2 14 C80 11 150 16 230 13 S400 15 470 12 S560 15 598 13" fill="none" stroke="#FAF8F3" stroke-width="1.4" stroke-linecap="round"/><path d="M6 17 C120 15 260 18 380 15 S540 17 594 16" fill="none" stroke="#FAF8F3" stroke-width=".6" stroke-linecap="round" opacity=".5"/></svg>
+    <span class="boot-fill"></span><span class="boot-ball" aria-hidden="true"></span>
+  </div>
+  <p id="bootLabel" class="boot-label">Chalking the lines…</p>
+  <p class="boot-tip"><i>Coach's note</i> Peek only while his back is turned.</p>
+  <p class="boot-skip">Press <kbd>SPACE</kbd> any time — we tip off the moment it's ready.</p>
+  <p class="boot-foot">A HAVENBY MINI GAME · 心宅</p>
 </section>
 
 <section id="onlineOverlay" class="pause-overlay online-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="onlineTitle">
@@ -144,8 +160,8 @@
 </section>
 
 <script>
-/* If the game code never starts, say so instead of "Loading…" forever. */
-setTimeout(function(){if(!window.__fcpBooted){var el=document.getElementById('loading');el.textContent='The game code did not start. Press F12 and tell the developer what the Console says.';el.style.cssText='opacity:1;color:#fff;background:#0b1e4a;padding:.6em 1em;border-radius:.6em';}},6000);
+/* If the game code never starts, leave the boot screen visible with a useful error. */
+setTimeout(function(){if(!window.__fcpBooted){var message='The game code did not start. Press F12 and tell the developer what the Console says.';document.body.classList.add('boot-error');document.getElementById('bootLabel').textContent=message;var el=document.getElementById('loading');el.textContent=message;el.style.cssText='opacity:1;color:#fff;background:#0b1e4a;padding:.6em 1em;border-radius:.6em';}},6000);
 </script>
 <!--BUNDLE--><script src="fcp.bundle.js"></script><!--/BUNDLE-->
 </body>

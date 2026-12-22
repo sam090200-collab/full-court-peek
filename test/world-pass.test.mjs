@@ -50,7 +50,7 @@ test('actor outline shader scales thickness by view distance', () => {
   assert.ok(material, 'actor creates a back-side outline material for its skinned mesh');
   const shader = { uniforms: {}, vertexShader: '#include <project_vertex>' };
   material.onBeforeCompile(shader);
-  assert.match(shader.vertexShader, /vec4 fcpMv=modelViewMatrix\*vec4\(transformed,1\.0\);float fcpK=clamp\(-fcpMv\.z\/7\.0,0\.3,1\.0\);transformed\+=normalize\(objectNormal\)\*fcpOl\*fcpK;/);
+  assert.match(shader.vertexShader, /vec4 fcpMv=modelViewMatrix\*vec4\(transformed,1\.0\);float fcpK=clamp\(-fcpMv\.z\/9\.0,0\.22,1\.0\);transformed\+=normalize\(objectNormal\)\*fcpOl\*fcpK;/);
 });
 
 test('outline thickness is a uniform shared by one outline program', () => {
@@ -62,6 +62,12 @@ test('outline thickness is a uniform shared by one outline program', () => {
     assert.equal(shader.uniforms.fcpOl.value, thickness);
     assert.match(shader.vertexShader, /uniform float fcpOl/);
   }
+});
+
+test('actor paper-look tweaks soften skin grading and cover icons', () => {
+  assert.match(source, /mix\(vec3\(fcpLuma\),diffuseColor\.rgb,1\.45\)\*0\.93/);
+  assert.match(source, /outlineMat\(0\.02 \/ \(ws\.x \|\| 1\)\)/);
+  assert.match(source, /icon\.scale\.set\(0\.3, 0\.3, 1\)/);
 });
 
 test('online seats keep the shared court view and mark the local team as HOME and YOU', () => {

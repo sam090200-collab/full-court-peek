@@ -18,6 +18,7 @@ import { ONLINE_TEAM_NUMBERS, onlineTeamForSeat } from './online-teams.js';
 import { advanceGameClocks, createSeededRandom, pickSpecial, specialSeed } from './special.js';
 
 window.__fcpBooted = true;   // index.html 用這個判斷程式有沒有跑起來
+const bootStartedAt = performance.timeOrigin || Date.now();
 const Q = new URLSearchParams(location.search);
 const TRACE_ONLINE = Q.has('onlineTrace');
 const traceOnline = (...args) => { if (TRACE_ONLINE) console.info(...args); };
@@ -66,7 +67,7 @@ try { onlineNickname = localStorage.getItem(ONLINE_NICKNAME_KEY) || ''; } catch 
 if (!/^[A-Za-z]{3}$/.test(onlineNickname)) onlineNickname = '';
 let onlineNickLetters = [...(onlineNickname || 'AAA')], onlineNickIndex = 0, onlineClient = null, onlineMenuOpen = false;
 const lowFpsMonitor = new SustainedLowFpsMonitor();
-const startGate = new DeferredStart(() => { if (!G.online) newGame(false); });
+const startGate = new DeferredStart(() => { document.body.classList.add('booted'); if (!G.online) newGame(false); });
 const pauseController = new PauseController({
   onPause() { G.paused = true; G.hold = false; document.body.classList.add('paused'); ui.setPaused(true); },
   onResume() { G.paused = false; G.hold = false; document.body.classList.remove('paused'); ui.setPaused(false); lastT = performance.now(); },
@@ -931,6 +932,7 @@ function fakeOnlineTurn() {
 // ---------- 一局的狀態 ----------
 function newGame(demo) {
   if (KEYART) return;
+  document.body.classList.add('booted');
   ui.setSpecialPresentation(false);
   G.online = null;
   ui.setOnlineControls(false); ui.setOnlinePlayers('HOME', 'RIVAL'); ui.setConnectionNotice('');
@@ -1415,9 +1417,14 @@ async function boot() {
     world.setKeyart(true, KEYART); coach.setKeyart(true, KEYART); me.actor.root.visible = false;
   }
   window.__fcp = { G, CFG, world, coach, me, startGate, pauseController, newGame, pick, shoot, togglePower, setHold, togglePause, tick, paint, step(dt, n) { for (let i = 0; i < (n || 1); i++) tick(dt); paint(); } };
-  startGate.markReady();
+  const startedEarly = startGate.markReady();
+  if (!startedEarly && !document.body.classList.contains('booted')) {
+    const remaining = 1000 - (Date.now() - bootStartedAt);
+    if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
+    document.body.classList.add('booted');
+  }
   if (Q.has('auto') && !KEYART && G.mode === 'attract') { unlock(); newGame(false); }
   document.title = 'Full-Court Peek';
   if (Q.has('test')) { tick(0.016); paint(); document.title = 'ready'; } else { lastT = performance.now(); requestAnimationFrame(frame); }
 }
-boot().catch((e) => { console.error(e); G.mode = 'error'; ui.el.start.disabled = true; ui.el.progress.hidden = true; ui.el.loading.hidden = false; ui.el.loading.textContent = 'Could not load the game: ' + e.message; });
+boot().catch((e) => { console.error(e); G.mode = 'error'; document.body.classList.add('boot-error'); ui.el.bootLabel.textContent = 'Could not load the game: ' + e.message; ui.el.start.disabled = true; ui.el.progress.hidden = true; ui.el.loading.hidden = false; ui.el.loading.textContent = 'Could not load the game: ' + e.message; });
