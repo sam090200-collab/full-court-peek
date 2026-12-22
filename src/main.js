@@ -51,6 +51,7 @@ const CFG = {
   // 兩隊、兩位教練都用不同的心宅角色
   usModels: ['m3d-npc-class6-44423d1616', 'm3d-npc-class1-9858ece88e', 'm3d-npc-class3-27f73bc069'],
   themModels: ['m3d-npc-class4-008a909b78', 'm3d-npc-class5-0bce4a1a26', 'm3d-npc-class2-cf754f6a80'],
+  modelHeightMultipliers: { 'm3d-npc-class3-27f73bc069': 1.08 },
   coach: 'm3d-npc-teacher-2a6ac1f2c1', me: 'm3d-npc-neighbor1-a15a5249b2',
 };
 const DEMO_RATE = 5.5;
@@ -1398,7 +1399,7 @@ async function boot() {
   if (location.protocol === 'file:' || Q.has('embedded')) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'assets/embedded.js'; s.onload = ok; s.onerror = () => no(new Error('assets/embedded.js is missing')); document.head.append(s); });
   const L = (m) => prog(loadProto(m));
   const [usP, themP, cp, mp] = await Promise.all([Promise.all(CFG.usModels.map(L)), Promise.all(CFG.themModels.map(L)), L(CFG.coach), L(CFG.me)]);
-  world.addTeams(usP, themP, TH.usColor, TH.themColor);
+  world.addTeams(usP, themP, TH.usColor, TH.themColor, CFG.modelHeightMultipliers);
   coach = new Coach(world, cp, [themP[0], themP[2]]);
   me = new UserCoach(world, mp);
   ui.setLoadingProgress(++done, total, 'Preparing scene…');

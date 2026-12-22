@@ -115,7 +115,11 @@ export async function loadProto(name) {
   const R = retarget(g.scene);
   // Tripo 的材質帶金屬感，沒有環境貼圖時會整個變黑 → 一律改成不反光
   g.scene.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material)) if ('metalness' in m) { m.metalness = 0; m.roughness = 0.85; } });
-  return { scene: g.scene, R };
+  return { scene: g.scene, R, modelName: name };
+}
+
+export function playerHeight(modelName, modelHeightMultipliers = {}) {
+  return 1.95 * (modelHeightMultipliers[modelName] ?? 1);
 }
 
 /**
@@ -160,8 +164,8 @@ export function outlineMat(thick) {
 const FINGERS = ['Index', 'Middle', 'Ring', 'Pinky'], SEG = { 1: 'Proximal', 2: 'Intermediate', 3: 'Distal' }, CURL = [0, 0.45, 0.62, 0.45];
 
 const COVER_BACK = {
-  Left: { innocent: [[0.52, -0.15, -0.84], [-0.2, 0.08, -0.98]] },
-  Right: { innocent: [[-0.52, -0.15, -0.84], [0.2, 0.08, -0.98]] },
+  Left: { innocent: [[0.28, -0.9, -0.33], [-0.5, -0.5, -0.7]] },
+  Right: { innocent: [[-0.28, -0.9, -0.33], [0.5, -0.5, -0.7]] },
 };
 const COVER_POSES = {
   4: {
@@ -832,10 +836,11 @@ export class World {
     else if (this.themColor && scored === this.themColor.getHex()) this.crowdCheer('them', 1);
   }
   /** 建立兩隊各 3 人（兩隊用不同的角色） */
-  addTeams(usProtos, themProtos, usColor, themColor) {
+  addTeams(usProtos, themProtos, usColor, themColor, modelHeightMultipliers = {}) {
     const mk = (team, color, i) => {
       const side = team ? 'them' : 'us', number = ONLINE_TEAM_NUMBERS[side][i];
-      const a = new Actor((team ? themProtos : usProtos)[i], { height: 1.95, ring: color, number });
+      const proto = (team ? themProtos : usProtos)[i];
+      const a = new Actor(proto, { height: playerHeight(proto.modelName, modelHeightMultipliers), ring: color, number });
       a.team = team; a.number = number; this.scene.add(a.root); this.actors.push(a); return a;
     };
     for (let i = 0; i < 3; i++) { this.us.push(mk(0, usColor, i)); this.them.push(mk(1, themColor, i)); }

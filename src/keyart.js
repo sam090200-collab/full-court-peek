@@ -32,7 +32,7 @@ export const KEYART_CAMERA = {
 export const KEYART_PLAYER_POSITIONS = [
   [-0.7, 0, -2.15],
   [0, 0, -1.3],
-  [1.05, 0, -2.15],
+  [0.85, 0, -2.15],
 ];
 
-export const KEYART_COACH_POSITION = [2.8, 0, -4.65];
+export const KEYART_COACH_POSITION = [3.55, 0, -5.4];

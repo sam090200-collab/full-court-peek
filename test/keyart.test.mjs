@@ -72,6 +72,8 @@ test('keyart projection makes all three players large, lower-framed, and right o
 
 test('keyart coach is framed behind the right player with his upper body visible', () => {
   assert.match(coachSource, /KEYART_COACH_POSITION/);
+  assert.deepEqual(KEYART_PLAYER_POSITIONS[2], [0.85, 0, -2.15]);
+  assert.deepEqual(KEYART_COACH_POSITION, [3.55, 0, -5.4]);
   const { project } = keyartProjection();
   const rightPlayer = KEYART_PLAYER_POSITIONS[2];
   const rightPlayerX = project(rightPlayer).x;
@@ -114,6 +116,8 @@ test('cover players react to the coach turn and clear the pose on game start', (
 });
 
 test('cover comedy poses use readable silhouettes and only show innocence icons while acting innocent', () => {
+  assert.match(worldSource, /Left: \{ innocent: \[\[0\.28, -0\.9, -0\.33\], \[-0\.5, -0\.5, -0\.7\]\] \}/);
+  assert.match(worldSource, /Right: \{ innocent: \[\[-0\.28, -0\.9, -0\.33\], \[0\.5, -0\.5, -0\.7\]\] \}/);
   assert.match(worldSource, /4: \{[\s\S]*?Left: \{ sneak: \[\[0\.62, 0\.48, 0\.62\], \[0\.58, 0\.55, 0\.6\]\][\s\S]*?Right: \{ sneak: \[\[-0\.62, 0\.48, 0\.62\], \[-0\.58, 0\.55, 0\.6\]\]/);
   assert.match(worldSource, /7: \{\s*torso: \[\[-0\.342, 0\.94, 0\]/);
   assert.match(worldSource, /11: \{\s*torso: \[\[-0\.38, 0\.906, -0\.18\]/);

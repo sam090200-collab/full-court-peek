@@ -11,8 +11,9 @@ const worldBundle = await esbuild.build({
   bundle: true, format: 'esm', platform: 'browser', write: false,
   alias: { three: fileURLToPath(new URL('../vendor/three.module.js', import.meta.url)) },
 });
-const { Actor, Ball, MIN_CARRIER_GAP, World, outlineMat, separateFromBallCarrier } = await import('data:text/javascript;base64,' + Buffer.from(worldBundle.outputFiles[0].text).toString('base64'));
+const { Actor, Ball, MIN_CARRIER_GAP, World, outlineMat, playerHeight, separateFromBallCarrier } = await import('data:text/javascript;base64,' + Buffer.from(worldBundle.outputFiles[0].text).toString('base64'));
 const source = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
+const mainSource = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
 
 function actor() {
   const scene = new THREE.Group(), bones = {};
@@ -68,6 +69,27 @@ test('actor paper-look tweaks soften skin grading and cover icons', () => {
   assert.match(source, /mix\(vec3\(fcpLuma\),diffuseColor\.rgb,1\.45\)\*0\.93/);
   assert.match(source, /outlineMat\(0\.02 \/ \(ws\.x \|\| 1\)\)/);
   assert.match(source, /icon\.scale\.set\(0\.3, 0\.3, 1\)/);
+});
+
+test('player heights use model-name multipliers for the six team models', () => {
+  const setting = mainSource.match(/modelHeightMultipliers:\s*\{\s*['"]([^'"]+)['"]\s*:\s*([\d.]+)\s*\}/);
+  assert.ok(setting, 'CFG declares a model-name height multiplier');
+  const [, tallModel, multiplier] = setting;
+  assert.equal(tallModel, 'm3d-npc-class3-27f73bc069');
+  assert.equal(Number(multiplier), 1.08);
+  assert.match(source, /return \{ scene: g\.scene, R, modelName: name \}/, 'loadProto preserves each model filename');
+  assert.match(source, /height: playerHeight\(proto\.modelName, modelHeightMultipliers\)/, 'World.addTeams applies height by model filename');
+  assert.match(mainSource, /world\.addTeams\(usP, themP, TH\.usColor, TH\.themColor, CFG\.modelHeightMultipliers\)/);
+
+  const teamModels = [...mainSource.matchAll(/(?:usModels|themModels): \[([^\]]+)\]/g)]
+    .flatMap(([, list]) => [...list.matchAll(/['"]([^'"]+)['"]/g)].map(([, model]) => model));
+  assert.equal(teamModels.length, 6);
+  const multipliers = { [tallModel]: Number(multiplier) };
+  const heights = new Map(teamModels.map((model) => [model, playerHeight(model, multipliers)]));
+  assert.equal(heights.get(tallModel), 1.95 * 1.08, 'number 11 model is 1.08 times the base height');
+  for (const [model, height] of heights) {
+    if (model !== tallModel) assert.equal(height, 1.95, `${model} keeps the base player height`);
+  }
 });
 
 test('online seats keep the shared court view and mark the local team as HOME and YOU', () => {
