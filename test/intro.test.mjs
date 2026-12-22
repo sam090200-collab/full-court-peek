@@ -105,7 +105,9 @@ test('main isolates intro from picks, peek, coach penalties, and non-single-play
   assert.match(mainSource, /G\.phase !== 'intro' \|\| !on/);
   assert.match(mainSource, /world\.pipRect = G\.phase === 'intro' \? null/);
   assert.match(mainSource, /!demo && !G\.online && !KEYART && !Q\.has\('board'\) && !Q\.has\('test'\)/);
-  assert.match(mainSource, /world\.runIntro\(offense, \(shot\) => ui\.setIntroShot\(shot, shot === 1 \? ONLINE_TEAM_NUMBERS\.them : ONLINE_TEAM_NUMBERS\.us\),/);
+  assert.match(mainSource, /world\.runIntro\(offense, \(shot\) => \{ introSideline\(shot >= 2\); ui\.setIntroShot\(shot, shot === 1 \? ONLINE_TEAM_NUMBERS\.them : ONLINE_TEAM_NUMBERS\.us\); \},/);
+  assert.match(mainSource, /function introSideline\(visible\) \{\s*if \(me\) me\.actor\.root\.visible = visible;\s*if \(coach\) \{ coach\.actor\.root\.visible = visible; coach\.subs\?\.forEach\(\(sub\) => \{ sub\.root\.visible = visible; \}\); \}\s*\}/);
+  assert.equal([...mainSource.matchAll(/ui\.setIntro\(false\);\s*introSideline\(true\);/g)].length, 4);
   assert.match(mainSource, /if \(G\.phase === 'intro'\) \{\s*if \(\['Space', 'Enter', 'Digit1', 'Digit2', 'Digit3', 'Numpad1', 'Numpad2', 'Numpad3'\]\.includes\(e\.code\)\) \{ e\.preventDefault\(\); skipIntro\(\); \}\s*return;/);
   assert.match(mainSource, /function toAttract\(\) \{[\s\S]*?world\.finishIntro\(false\)/);
   assert.match(mainSource, /ui\.el\.introSkip\.addEventListener\('pointerdown'[\s\S]*?skipIntro\(\)/);
@@ -118,4 +120,7 @@ test('intro captions use existing team numbers and keep the scoreboard while hid
   assert.match(html, /id="introSkip"[^>]*>SKIP ›/);
   assert.match(css, /body\.intro #cards[\s\S]*?body\.intro #call[\s\S]*?body\.intro #pip[\s\S]*?body\.intro #scout/);
   assert.match(css, /body\.intro #score/);
+  assert.match(css, /#introCaption\{[^}]*bottom:6vh;min-width:min\(40vw,460px\);padding:\.6vh 2\.4vw \.9vh/);
+  assert.match(css, /#introTitle\{[^}]*font-size:clamp\(22px,4\.4vh,44px\)/);
+  assert.match(css, /@media \(max-aspect-ratio:1\/1\)\{#introCaption\{bottom:9vh;/);
 });

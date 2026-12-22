@@ -498,7 +498,7 @@ function handleOnlineMessage(message) {
 
 function newOnlineGame() {
   if (!G.online || KEYART) return;
-  world.finishIntro(false); ui.setIntro(false);
+  world.finishIntro(false); ui.setIntro(false); introSideline(true);
   ui.setSpecialPresentation(false);
   pauseController.resume();
   if (world.keyartActive) { world.setKeyart(false); coach.setKeyart(false); me.actor.root.visible = true; }
@@ -934,7 +934,7 @@ function fakeOnlineTurn() {
 // ---------- 一局的狀態 ----------
 function newGame(demo) {
   if (KEYART) return;
-  world.finishIntro(false); ui.setIntro(false);
+  world.finishIntro(false); ui.setIntro(false); introSideline(true);
   document.body.classList.add('booted');
   ui.setSpecialPresentation(false);
   G.online = null;
@@ -959,9 +959,9 @@ function newGame(demo) {
     const offense = play(0).type === 'off' ? 'us' : 'them';
     G.phase = 'intro';
     ui.setIntro(true);
-    world.runIntro(offense, (shot) => ui.setIntroShot(shot, shot === 1 ? ONLINE_TEAM_NUMBERS.them : ONLINE_TEAM_NUMBERS.us), () => {
+    world.runIntro(offense, (shot) => { introSideline(shot >= 2); ui.setIntroShot(shot, shot === 1 ? ONLINE_TEAM_NUMBERS.them : ONLINE_TEAM_NUMBERS.us); }, () => {
       G.phase = 'call'; G.pt = 0;
-      ui.setIntro(false); ui.pop('TIP-OFF!', 'peek · call · score'); sfx.start();
+      ui.setIntro(false); introSideline(true); ui.pop('TIP-OFF!', 'peek · call · score'); sfx.start();
     });
   } else if (!demo) { ui.pop('TIP-OFF!', 'peek · call · score'); sfx.start(); }
 }
@@ -1131,7 +1131,7 @@ function saveName() {
   ui.el.entry.hidden = true; ui.el.again.hidden = false; idleT = 0; sfx.reveal();
 }
 function toAttract() {
-  world.finishIntro(false); ui.setIntro(false); G.phase = 'call';
+  world.finishIntro(false); ui.setIntro(false); introSideline(true); G.phase = 'call';
   pauseController.resume(); ui.setPauseAvailable(false);
   ui.setSpecialPresentation(false);
   ui.setOnlineControls(false); ui.setConnectionNotice('');
@@ -1282,6 +1282,10 @@ function anyKeyStart() {
 function skipIntro() {
   if (G.mode !== 'play' || G.phase !== 'intro' || pauseController.paused) return false;
   return world.finishIntro(true);
+}
+function introSideline(visible) {
+  if (me) me.actor.root.visible = visible;
+  if (coach) { coach.actor.root.visible = visible; coach.subs?.forEach((sub) => { sub.root.visible = visible; }); }
 }
 function toggleMusic() { pauseController.touch(); setMusicMuted(!musicMuted); ui.setMusicMuted(musicMuted); }
 function toggleSound() { pauseController.touch(); setSoundMuted(!soundMuted); ui.setSoundMuted(soundMuted); }
