@@ -738,7 +738,7 @@ export class World {
     this.peekK = 0; this.shake = 0; this._at = new THREE.Vector3();
     // 鏡頭導播：wide（喊戰術時的全景）、follow（跟球）、shot（球在空中，推近）、celebrate（切到得分／守住的人的特寫）
     this.camMode = 'wide'; this.star = null; this.celA = 0; this.camT = 0; this.slow = 0; this.ts = 1;
-    this.slowEffect = null; this.specialCamera = null; this.flameState = null; this.flameBloomLife = 0; this.flameBloomBase = 0;
+    this.slowEffect = null; this.specialCamera = null; this.flameState = null; this.dunkState = null; this.specialMarkerVisibility = null; this.flameBloomLife = 0; this.flameBloomBase = 0;
     this.particlePool = createParticlePool(quality === 'low'); this.onSpecialComplete = null;
     this.dPos = this.camBase.pos.clone(); this.dAt = this.camBase.at.clone(); this.dFov = this.camBase.fov; this._wp = new THREE.Vector3(); this._wa = new THREE.Vector3();
     this.pipCam = new THREE.PerspectiveCamera(34, 1, 0.1, 60); this.pipCam.position.set(4.4, 2.2, -3.0); this.pipCam.lookAt(7.9, 1.5, -7.0); this.pipRect = null;
@@ -783,9 +783,9 @@ export class World {
     sc.add(...this.crowdMeshes.parts);
     // 籃架
     const dark = new THREE.MeshLambertMaterial({ color: 0x2a2f3a });
-    const bb = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.1, 0.06), new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 })); bb.position.set(0, 3.45, -12.2); sc.add(bb);
+    const bb = this.backboard = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.1, 0.06), new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 })); bb.position.set(0, 3.45, -12.2); sc.add(bb);
     const sq = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.46), new THREE.MeshBasicMaterial({ color: 0xd8442e, wireframe: false, transparent: true, opacity: 0.55 })); sq.position.set(0, 3.3, -12.16); sc.add(sq);
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.035, 8, 24), new THREE.MeshLambertMaterial({ color: 0xe8552e })); rim.rotation.x = Math.PI / 2; rim.position.copy(HOOP); sc.add(rim);
+    const rim = this.rim = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.035, 8, 24), new THREE.MeshLambertMaterial({ color: 0xe8552e })); rim.rotation.x = Math.PI / 2; rim.position.copy(HOOP); sc.add(rim);
     const net = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.26, 0.5, 12, 3, true), new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: 0.7 })); net.position.set(HOOP.x, HOOP.y - 0.26, HOOP.z); sc.add(net); this.net = net;
     const shockwave = this.shockwave = new THREE.Mesh(new THREE.RingGeometry(0.88, 1, 64), new THREE.MeshBasicMaterial({ color: 0xff9a32, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
     shockwave.rotation.x = -Math.PI / 2; shockwave.position.set(HOOP.x, 0.06, HOOP.z); shockwave.visible = false; shockwave.layers.enable(BLOOM_LAYER); sc.add(shockwave);
@@ -799,7 +799,7 @@ export class World {
     led(15, 0, -13.75, 0); led(15, -7.75, -6.2, Math.PI / 2);
     this.setBoards(['FULL-COURT PEEK'], '#ffffff', '#0b1020');
     // 進球時籃框噴出的彩帶
-    const N = 60, fg = new THREE.BufferGeometry(); fg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
+    const N = 120, fg = new THREE.BufferGeometry(); fg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
     this.fx = new THREE.Points(fg, this.fxMaterial); this.fx.frustumCulled = false; this.fx.layers.enable(BLOOM_LAYER);
     this.fxV = new Float32Array(N * 3); this.fxLife = 0; sc.add(this.fx);
     // 對手板凳
@@ -825,7 +825,7 @@ export class World {
   /** 籃框噴彩帶 */
   burst(color, random = Math.random) {
     const p = this.fx.geometry.attributes.position, v = this.fxV;
-    for (let i = 0; i < p.count; i++) { p.setXYZ(i, HOOP.x, HOOP.y - 0.1, HOOP.z); const a = random() * TAU, r = 1 + random() * 2.6; v[i * 3] = Math.cos(a) * r; v[i * 3 + 1] = 1.5 + random() * 4; v[i * 3 + 2] = Math.sin(a) * r; }
+    for (let i = 0; i < p.count; i++) { p.setXYZ(i, HOOP.x, HOOP.y - 0.1, HOOP.z); const a = random() * TAU, r = 2 + random() * 5.2; v[i * 3] = Math.cos(a) * r; v[i * 3 + 1] = 2 + random() * 5; v[i * 3 + 2] = Math.sin(a) * r; }
     p.needsUpdate = true; this.fx.material.color.set(color); this.fxLife = 0.9;
     const scored = new THREE.Color(color).getHex();
     if (this.usColor && scored === this.usColor.getHex()) this.crowdCheer('us', 1);
@@ -1009,8 +1009,23 @@ export class World {
       if (fadeOut >= 1) { this.slowEffect = null; this.slow = 0; this.ts = 1; }
     }
   }
+  setSpecialMarkersVisible(visible) {
+    if (!visible) {
+      if (this.specialMarkerVisibility) return;
+      this.specialMarkerVisibility = [];
+      for (const actor of this.actors || []) for (const key of ['homeMark', 'teamMark', 'openMark', 'openRing']) {
+        const marker = actor[key];
+        if (!marker) continue;
+        this.specialMarkerVisibility.push([marker, marker.visible]); marker.visible = false;
+      }
+      return;
+    }
+    for (const [marker, wasVisible] of this.specialMarkerVisibility || []) marker.visible = wasVisible;
+    this.specialMarkerVisibility = null;
+  }
   beginFlameThree(shooter, lane, round, team = 'us', seed = null) {
     this.finishFlameThree(false);
+    this.setSpecialMarkersVisible(false);
     const random = createSeededRandom(seed ?? specialSeed(round, lane, team));
     const rimUniforms = [];
     shooter.model.traverse((object) => {
@@ -1077,7 +1092,7 @@ export class World {
     this.flameFlashLife = 0.12;
     this.flameBloomBase = this.post?.bloomPass?.strength ?? 0.16;
     this.post?.setBloomStrength?.(0.6); this.flameBloomLife = 0.5;
-    for (let i = 0; i < 90; i++) this.spawnFlameParticle(HOOP.x, HOOP.y - 0.12, HOOP.z, state.random, 0.45 + state.random() * 0.65, 3.2, 2.2 + state.random() * 3.2, 3.2);
+    for (let i = 0; i < 180; i++) this.spawnFlameParticle(HOOP.x, HOOP.y - 0.12, HOOP.z, state.random, 0.45 + state.random() * 0.65, 5.8, 2.2 + state.random() * 4.2, 5.8);
     onSpecialEvent?.('impact');
   }
   updateFlameThree(rdt) {
@@ -1096,12 +1111,12 @@ export class World {
           }
         } else {
           const flight = this.ball.mode === 'fly' ? this.ball.f : null;
-          for (let i = 0; i < 2; i++) this.spawnFlameParticle(ball.x, ball.y, ball.z, random, 0.28 + random() * 0.18, 0.2, 0.3 + random() * 0.25, 0.2, 1.05, 0);
-          for (let i = 0; i < 6; i++) {
-            const progress = (i + 1) / 6, distance = FLAME_TRAIL_LENGTH * progress, jitter = (random() - 0.5) * 0.12;
+          for (let i = 0; i < 4; i++) this.spawnFlameParticle(ball.x, ball.y, ball.z, random, 0.28 + random() * 0.18, 0.16, 0.3 + random() * 0.25, 0.16, 1.65 + random() * 0.2, 0);
+          for (let i = 0; i < 12; i++) {
+            const progress = (i + 1) / 12, distance = FLAME_TRAIL_LENGTH * progress, jitter = (random() - 0.5) * 0.09;
             const point = flameTrailPoint(ball, flight, distance);
             this.spawnFlameParticle(point.x + point.sideX * jitter, point.y, point.z + point.sideZ * jitter,
-              random, 0.3 + random() * 0.08, 0.08, 0.1, 0.08, 1.15 - progress * 0.72, progress);
+              random, 0.34 + random() * 0.08, 0.06, 0.08, 0.06, 1.65 - progress * 1.25, progress);
           }
           state.groundDistance += 0.02 * FLAME_GROUND_SPEED;
           while (state.nextGroundDistance <= state.groundDistance) {
@@ -1159,12 +1174,182 @@ export class World {
     }
     if (this.shockwave) { this.shockwave.visible = false; this.shockwave.material.opacity = 0; }
     this.shockwaveLife = 0; this.flameFlashLife = 0; this.flameBloomLife = 0;
+    this.setSpecialMarkersVisible(true);
     if (this.post?.setBloomStrength) this.post.setBloomStrength(this.flameBloomBase || this.post.bloomPass?.strength || 0.16);
     if (this.camMode === 'special') this.camMode = 'follow';
     if (notify) this.onSpecialComplete?.();
   }
+  beginDunk360(shooter, lane, team = 'us', seed = null, onSpecialEvent = null, onComplete = null, onScore = null) {
+    this.finishDunk360(false);
+    this.setSpecialMarkersVisible(false);
+    const root = shooter.root, color = team === 'us' ? this.usColor : this.themColor;
+    const start = shooter.pos.clone(); start.y = 0;
+    const target = new THREE.Vector3(HOOP.x, Math.max(0.6, HOOP.y - shooter.height - 0.3), HOOP.z + 0.62);
+    const back = new THREE.Vector3(start.x - target.x, 0, start.z - target.z), backLength = back.length();
+    const takeoff = target.clone().add(backLength > 1e-6 ? back.multiplyScalar(Math.min(2.5, backLength) / backLength) : back);
+    takeoff.y = 0;
+    const random = createSeededRandom(seed ?? specialSeed(this.offensePlay?.round ?? 0, lane, team));
+    this.dunkState = {
+      shooter, lane, team, random, color: color?.getHex?.() ?? (team === 'us' ? 0x2f7bff : 0xff5a1f),
+      stage: 'charge', elapsed: 0, flightProgress: 0, start, target, takeoff,
+      handTarget: new THREE.Vector3(), impactBallStart: new THREE.Vector3(), ballDropTarget: new THREE.Vector3(HOOP.x, HOOP.y - 0.65, HOOP.z),
+      saved: {
+        position: root.position.clone(), rotation: root.rotation.clone(), scale: root.scale.clone(), visible: root.visible,
+        yaw: shooter.yaw, tyaw: shooter.tyaw, armsT: shooter.armsT, curName: shooter.curName, idle: shooter.idle,
+        mv: shooter.mv, look: shooter.look, passPose: shooter.passPose,
+        rimPosition: this.rim?.position.clone(), rimRotation: this.rim?.rotation.clone(),
+        backboardPosition: this.backboard?.position.clone(), backboardRotation: this.backboard?.rotation.clone(),
+        netPosition: this.net?.position.clone(), netRotation: this.net?.rotation.clone(), netScale: this.net?.scale.clone(),
+      },
+      onSpecialEvent, onComplete, onScore,
+    };
+    shooter.mv = null; shooter.look = null; shooter.clearPassPose?.(); shooter.faceTo?.(HOOP); shooter.play?.('dribble', { force: true, fade: 0.06 });
+    shooter.armsT = 0; this.ball.hold(shooter, true); this.setDunkCameraStage('charge'); this.setSlow(1);
+    const wind = new THREE.Group();
+    for (let strand = 0; strand < 4; strand++) {
+      const points = [];
+      for (let i = 0; i <= 24; i++) {
+        const t = i / 24, angle = t * TAU * 2.4 + strand * TAU / 4;
+        points.push(new THREE.Vector3(Math.cos(angle) * (0.48 + t * 0.22), t * 2.5, Math.sin(angle) * (0.48 + t * 0.22)));
+      }
+      const curve = new THREE.CatmullRomCurve3(points);
+      const geometry = new THREE.TubeGeometry(curve, 48, 0.028, 5, false);
+      const material = new THREE.MeshBasicMaterial({ color: 0xffffff, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.55, depthWrite: false });
+      wind.add(new THREE.Mesh(geometry, material));
+    }
+    wind.visible = false; this.dunkState.wind = wind; this.scene?.add(wind);
+    onSpecialEvent?.('charge');
+    return this.dunkState;
+  }
+  setDunkCameraStage(stage) {
+    const state = this.dunkState;
+    if (!state) return;
+    const { shooter, lane } = state;
+    if (stage === 'charge') {
+      this.specialCamera = { stage, targetKind: 'dunkCharge', target: shooter, distance: 3.2, height: 1.05, lookHeight: 0.95, fov: 40, orbitAngle: lane === 0 ? -2.25 : lane === 2 ? 2.25 : Math.PI };
+    } else if (stage === 'flight') {
+      this.specialCamera = { stage, targetKind: 'dunkFlight', target: shooter, fov: 42, rate: 10, side: lane === 2 ? -1 : 1, orbitProgress: 0 };
+    } else {
+      this.specialCamera = { stage, targetKind: 'dunkImpact', target: shooter, fov: 42, rate: 9, side: lane === 2 ? -1 : 1 };
+    }
+    this.camMode = 'special';
+  }
+  updateDunk360Hand(state) {
+    const { shooter, handTarget } = state, root = shooter.root;
+    handTarget.set(
+      root.position.x + (HOOP.x - root.position.x) * 0.12,
+      root.position.y + shooter.height + 0.3,
+      root.position.z + (HOOP.z - root.position.z) * 0.12,
+    );
+    shooter.setPassPose?.(handTarget, 'reach');
+    root.updateMatrixWorld?.(true);
+    shooter.applyPassPose?.();
+    root.updateMatrixWorld?.(true);
+    if (shooter.handPos) shooter.handPos(this.ball.pos);
+    else this.ball.pos.copy(handTarget);
+  }
+  updateDunkGroundMarkers(state) {
+    const { shooter } = state;
+    if (shooter.groundRing) shooter.groundRing.position.y = 0.016 - shooter.root.position.y;
+    if (shooter.shadow) shooter.shadow.position.y = 0.012 - shooter.root.position.y;
+  }
+  launchDunk360() {
+    const state = this.dunkState;
+    if (!state || state.stage !== 'charge') return false;
+    state.stage = 'flight'; state.elapsed = 0;
+    state.shooter.root.position.copy(state.takeoff);
+    state.spinStart = state.shooter.root.rotation.y;
+    state.shooter.play?.('jump', { force: true, once: true, fade: 0.05, ts: 1.25 }); state.shooter.armsT = 0;
+    this.ball.hold(state.shooter, false); this.updateDunk360Hand(state); this.updateDunkGroundMarkers(state);
+    if (state.wind) state.wind.visible = true;
+    this.setDunkCameraStage('flight'); this.setSlow(1); state.onSpecialEvent?.('flight');
+    return true;
+  }
+  impactDunk360() {
+    const state = this.dunkState;
+    if (!state || state.stage === 'impact') return false;
+    state.stage = 'impact'; state.elapsed = 0;
+    if (state.wind) state.wind.visible = false;
+    state.shooter.armsT = 0; state.shooter.root.position.copy(state.target);
+    this.updateDunk360Hand(state); state.impactBallStart.copy(this.ball.pos);
+    this.ball.mode = 'free'; this.ball.owner = null; this.ball.handAttachment = null; this.ball.vel?.set?.(0, 0, 0);
+    this.updateDunkGroundMarkers(state);
+    this.setDunkCameraStage('impact'); this.setSlow(1);
+    this.netKick = 1.5; this.burst(state.color, state.random); this.crowdCheer(state.team, 1.5);
+    this.shake = 0.5; this.shockwave.position.set(state.target.x, 0.06, state.target.z); this.shockwave.visible = true;
+    this.shockwave.scale.setScalar(0.45); this.shockwave.material.color?.set?.(state.color); this.shockwave.material.opacity = 1; this.shockwaveLife = 0.55;
+    this.flameFlashLife = 0.18; this.flameBloomBase = this.post?.bloomPass?.strength ?? 0.16;
+    this.post?.setBloomStrength?.(0.7); this.flameBloomLife = 0.55;
+    const points = [];
+    for (let i = 0; i < 28; i++) {
+      const angle = i / 28 * TAU, radius = 0.45 + state.random() * 0.65;
+      points.push(new THREE.Vector3(Math.cos(angle) * radius, 0.08 + state.random() * 0.24, Math.sin(angle) * radius));
+    }
+    const dustGeometry = new THREE.BufferGeometry().setFromPoints(points);
+    const dustMaterial = new THREE.PointsMaterial({ ...(this.flameTexture ? { map: this.flameTexture } : {}), color: 0xb9a58c, size: 0.42, transparent: true, opacity: 0.7, depthWrite: false });
+    state.dust = new THREE.Points(dustGeometry, dustMaterial); state.dust.position.set(state.target.x, 0, state.target.z); this.scene?.add(state.dust);
+    state.onScore?.(); state.onSpecialEvent?.('impact');
+    return true;
+  }
+  updateDunk360(rdt) {
+    const state = this.dunkState;
+    if (!state) return;
+    const { shooter, start, takeoff, target, saved } = state, root = shooter.root;
+    state.elapsed += rdt;
+    if (state.stage === 'charge') {
+      const k = THREE.MathUtils.clamp(state.elapsed / 0.34, 0, 1);
+      root.position.lerpVectors(start, takeoff, k); root.position.y = 0;
+      shooter.yaw = Math.atan2(HOOP.x - root.position.x, HOOP.z - root.position.z); shooter.tyaw = shooter.yaw; root.rotation.y = shooter.yaw;
+      if (state.elapsed >= 0.34) this.launchDunk360();
+    } else if (state.stage === 'flight') {
+      const k = THREE.MathUtils.clamp(state.elapsed / 0.7, 0, 1), glide = 1 - (1 - k) ** 2, e = ease(k);
+      if (k >= 0.3 && !state.apexSlow) { state.apexSlow = true; this.setSlow(0.3, 0.6, 0.1); }
+      state.flightProgress = e;
+      root.position.set(THREE.MathUtils.lerp(takeoff.x, target.x, glide), target.y * glide + Math.sin(k * Math.PI) * 0.62, THREE.MathUtils.lerp(takeoff.z, target.z, glide));
+      root.rotation.y = state.spinStart + TAU * e; shooter.yaw = root.rotation.y;
+      this.specialCamera.orbitProgress = k;
+      if (state.wind) { state.wind.position.set(root.position.x, root.position.y + 0.35, root.position.z); state.wind.rotation.y = root.rotation.y; }
+      this.updateDunk360Hand(state); this.updateDunkGroundMarkers(state);
+      if (k >= 1) this.impactDunk360();
+    } else if (state.stage === 'impact') {
+      const hang = 0.3, fall = 0.22, total = hang + fall, t = Math.min(1, state.elapsed / total), settle = THREE.MathUtils.clamp((state.elapsed - hang) / fall, 0, 1);
+      const bounce = Math.sin(state.elapsed * 42) * Math.exp(-state.elapsed * 9) * 0.18;
+      if (this.rim && saved.rimPosition) this.rim.position.y = saved.rimPosition.y - 0.2 * Math.exp(-state.elapsed * 17) + bounce;
+      if (this.backboard && saved.backboardPosition) this.backboard.position.x = saved.backboardPosition.x + Math.sin(state.elapsed * 36) * 0.035 * Math.exp(-state.elapsed * 7);
+      if (this.net && saved.netScale) { this.net.scale.set(saved.netScale.x * (1 + bounce), saved.netScale.y * (1 + Math.max(0, bounce) * 2.4), saved.netScale.z * (1 + bounce)); this.net.rotation.z = Math.sin(state.elapsed * 32) * 0.22 * Math.exp(-state.elapsed * 5); }
+      const fallEase = ease(settle);
+      root.position.set(target.x, target.y * (1 - fallEase), target.z + 0.25 * fallEase);
+      root.rotation.y = state.spinStart + TAU; shooter.yaw = root.rotation.y;
+      this.ball.pos.lerpVectors(state.impactBallStart, state.ballDropTarget, ease(THREE.MathUtils.clamp(state.elapsed / 0.22, 0, 1)));
+      this.specialCamera.orbitProgress = Math.min(1, t);
+      if (state.dust) state.dust.material.opacity = Math.max(0, 0.7 * (1 - t));
+      this.updateDunkGroundMarkers(state);
+      if (state.elapsed >= total) this.finishDunk360(true);
+    }
+  }
+  finishDunk360(notify = true) {
+    const state = this.dunkState;
+    if (!state) { this.setSpecialMarkersVisible(true); return false; }
+    const { shooter, saved } = state, root = shooter.root;
+    root.position.copy(saved.position); root.rotation.copy(saved.rotation); root.scale.copy(saved.scale); root.visible = saved.visible;
+    if (shooter.groundRing) shooter.groundRing.position.y = 0.016;
+    if (shooter.shadow) shooter.shadow.position.y = 0.012;
+    shooter.yaw = saved.yaw; shooter.tyaw = saved.tyaw; shooter.armsT = saved.armsT; shooter.idle = saved.idle;
+    shooter.mv = null; shooter.look = null; shooter.passPose = saved.passPose;
+    if (saved.curName) shooter.play?.(saved.curName, { force: true, fade: 0.05 });
+    if (this.rim && saved.rimPosition) { this.rim.position.copy(saved.rimPosition); this.rim.rotation.copy(saved.rimRotation); }
+    if (this.backboard && saved.backboardPosition) { this.backboard.position.copy(saved.backboardPosition); this.backboard.rotation.copy(saved.backboardRotation); }
+    if (this.net && saved.netPosition) { this.net.position.copy(saved.netPosition); this.net.rotation.copy(saved.netRotation); this.net.scale.copy(saved.netScale); }
+    if (state.wind) { this.scene?.remove(state.wind); state.wind.traverse((object) => { object.geometry?.dispose(); object.material?.dispose(); }); }
+    if (state.dust) { this.scene?.remove(state.dust); state.dust.geometry.dispose(); state.dust.material.dispose(); }
+    this.ball.free?.(0, -1.2, 0); this.netKick = 0; this.dunkState = null; this.specialCamera = null;
+    if (this.camMode === 'special') this.camMode = 'follow';
+    this.setSpecialMarkersVisible(true); this.setSlow(1);
+    if (notify) state.onComplete?.();
+    return true;
+  }
   clearSpecialEffects() {
-    this.finishFlameThree(true); this.slowEffect = null; this.slow = 0; this.ts = 1;
+    this.finishDunk360(false); this.finishFlameThree(true); this.slowEffect = null; this.slow = 0; this.ts = 1;
     this.fxLife = 0; if (this.fx) this.fx.material.opacity = 0;
   }
   crowdCheer(team, strength = 1) {
@@ -1326,29 +1511,48 @@ export class World {
     const shooter = O[lane], guard = D[lane], ball = this.ball, ax = LANE_X[lane], wing = lane !== 1;
     const rim = new THREE.Vector3(HOOP.x, HOOP.y + 0.3, HOOP.z), miss = new THREE.Vector3(HOOP.x + (ax >= 0 ? 0.75 : -0.75), HOOP.y + 0.05, HOOP.z + 0.35);
     const start = this.playT, flight = three ? 0.8 : 0.68;
-    let special = options.special === 'flame3' && three;
+    let special = options.special === 'flame3' && three ? 'flame3' : options.special === 'dunk360' && !three ? 'dunk360' : null;
     const actualMade = () => state.authoritativeOutcome == null ? made : state.authoritativeOutcome === 'score';
     const beginFlameCharge = () => {
-      if (!special || state.flameChargeStarted) return;
+      if (special !== 'flame3' || state.flameChargeStarted) return;
       state.flameChargeStarted = true;
       this.clearShotFocus(shooter);
       this.beginFlameThree(shooter, lane, options.round ?? state.round, state.team, options.seed);
       options.onSpecialEvent?.('ignite');
     };
+    const beginDunkCharge = () => {
+      if (special !== 'dunk360' || state.dunkChargeStarted || !actualMade()) return;
+      state.dunkChargeStarted = true; state.dunk360Active = true;
+      this.clearShotFocus(shooter);
+      this.beginDunk360(shooter, lane, state.team, options.seed ?? specialSeed(options.round ?? state.round, lane, state.team), options.onSpecialEvent,
+        () => { state.dunk360Active = false; completeAnimation(); }, () => on('score'));
+    };
     state.activateFlameThree = () => {
       if (!three || !actualMade()) return false;
-      special = true;
+      special = 'flame3';
       if (state.shotStartedAt) beginFlameCharge();
+      return true;
+    };
+    state.activateDunk360 = () => {
+      if (three || !actualMade() || state.shotAnimationDone) return false;
+      special = 'dunk360';
+      if (state.shotStartedAt) {
+        if (this.ball.mode === 'fly') this.ball.hold(shooter, true);
+        beginDunkCharge();
+      }
       return true;
     };
     if (state.trace) console.info('[online:world] shot scheduled', { round: state.round, lane: lane + 1, made, playT: start, timedDefense: !!options.timedDefense });
     const completeAnimation = () => {
       if (state.shotAnimationDone) return;
+      if (state.dunk360Active && this.dunkState) { state.shotCompletionPending = true; return; }
       const scored = actualMade();
       (scored ? O : D).forEach((a) => { a.armsT = 0; a.play(scored ? 'cheer' : 'defeated', { once: true }); });
       (scored ? D : O).forEach((a) => { a.armsT = 0; a.play(scored ? 'defeated' : 'ready', { once: true }); });
-      const specialRandom = special && typeof this.flameState?.random === 'function' ? this.flameState.random : undefined;
-      if (special) this.finishFlameThree(false);
+      const specialRandom = special === 'flame3' && typeof this.flameState?.random === 'function' ? this.flameState.random
+        : special === 'dunk360' && typeof this.dunkState?.random === 'function' ? this.dunkState.random : undefined;
+      if (special === 'flame3') this.finishFlameThree(false);
+      if (special === 'dunk360') this.finishDunk360(false);
       const celebrationSeed = options.celebrationSeed ?? state.seed;
       const celebrationRandom = Number.isFinite(celebrationSeed) ? seededRandom(celebrationSeed ^ 0x6d2b79f5) : specialRandom;
       this.celebrate(scored ? shooter : guard, celebrationRandom); this.clearShotFocus(shooter);
@@ -1367,25 +1571,27 @@ export class World {
       shooter.clearPassPose(); shooter.faceTo(HOOP); shooter.play(wing ? 'jump' : 'runjump', { once: true, fade: 0.08, ts: 1.2 }); shooter.armsT = 1;
       if (three) shooter.moveTo(ax * 0.95, -7.5, 0.34, { face: HOOP });
       else shooter.moveTo(ax * 0.32, -10.0, 0.34, { face: HOOP });
-      if (special) beginFlameCharge();
+      if (special === 'dunk360') beginDunkCharge();
+      else if (special === 'flame3') beginFlameCharge();
       else { this.camMode = 'shot'; this.setSlow(0.4, 0.18); }
-      ball.hold(shooter, false);
+      ball.hold(shooter, special === 'dunk360');
     });
     const finishShot = () => {
       if (options.waitForOutcome && state.authoritativeOutcome == null) { state.shotCompletionPending = true; return; }
+      if (special === 'dunk360' && actualMade()) return;
       shooter.armsT = 0;
-      if (special && actualMade()) this.launchFlameThree();
+      if (special === 'flame3' && actualMade()) this.launchFlameThree();
       ball.fly(actualMade() ? rim : miss, flight, three ? 2.2 : 1.15, () => {
         if (actualMade()) {
           ball.free(0, -2.5, 0); this.netKick = 1;
           if (!special) this.burst(state.team === 'us' ? this.usColor : this.themColor);
           if (state.trace) console.info('[online:world] shot scored', { round: state.round, team: state.team });
           on('score');
-          if (special) this.impactFlameThree(options.onSpecialEvent);
+          if (special === 'flame3') this.impactFlameThree(options.onSpecialEvent);
         }
         else { ball.free(wing ? ax * 2.2 : 0.8, 3.2, 2.4); this.shake = 0.18; if (state.trace) console.info('[online:world] shot missed', { round: state.round, team: state.team, outcome: state.authoritativeOutcome }); on('stop', state.authoritativeOutcome === 'stuffed' ? 'block' : 'miss'); }
       }, (progress) => {
-        if (special && progress >= 0.82 && !this.flameState?.impactSlow) {
+        if (special === 'flame3' && progress >= 0.82 && !this.flameState?.impactSlow) {
           if (this.flameState) this.flameState.impactSlow = true;
           this.setFlameCameraStage('impact');
           this.setSlow(0.2, 0.35, 0.18);
@@ -1448,6 +1654,7 @@ export class World {
     if (this.offensePlay && ['score', 'miss', 'contest', 'stuffed', 'foul', 'double-team', 'closed-pass'].includes(outcome)) {
       this.offensePlay.authoritativeOutcome = outcome;
       if (outcome === 'score' && special === 'flame3') this.offensePlay.activateFlameThree?.();
+      if (outcome === 'score' && special === 'dunk360') this.offensePlay.activateDunk360?.();
       const resolve = this.defenseTiming?.resolve || this.offensePlay.timedDefenseResolve;
       if ((outcome === 'stuffed' || outcome === 'double-team') && resolve) resolve('stuffed');
       else if (outcome === 'foul' && resolve) resolve('foul');
@@ -1485,6 +1692,8 @@ export class World {
     const O = off === 'us' ? this.us : this.them, D = off === 'us' ? this.them : this.us, ball = this.ball;
     const A = O[lane], H = O[1], G = D[lane], ax = LANE_X[lane], v = this._v, side = ax > 0 ? 1 : ax < 0 ? -1 : (random() < 0.5 ? 1 : -1), R = random();
     const flameThree = pickSpecial({ three, made: scored }) === 'flame3';
+    const dunk360 = off === 'them' && scored && !three && random() < 0.2;
+    const dunkSeed = dunk360 ? Math.floor(random() * 0x1_0000_0000) : null;
     this.events.length = 0; this.playT = 0; this.playing = true; this.defenseTiming = null; this.camMode = 'follow';
     for (const p of this.actors) p.clearPassPose();
     const wing = lane !== 1;
@@ -1523,6 +1732,13 @@ export class World {
       if (notifyPass) on('pass');
     });
     const score = (t, dur, arc) => {
+      if (dunk360) {
+        this.at(t, () => this.beginDunk360(A, lane, off, dunkSeed,
+          (event) => on(`dunk360-${event}`), () => {
+            O.forEach(cheer); D.forEach(sad); this.clearShotFocus(A); this.celebrate(A, random); this.onSpecialComplete?.();
+          }, () => on('score')));
+        return;
+      }
       if (flameThree) this.at(t - 0.1, () => { this.beginFlameThree(A, lane, this.offensePlay?.round || 0, off); on('flame-ignite'); });
       this.at(t, () => {
         if (flameThree) this.clearShotFocus(A); else this.focusShot(A);
@@ -1579,7 +1795,7 @@ export class World {
       }
       const tRel = tJump + 0.4;
       this.at(tJump, () => { A.clearPassPose(); A.play('runjump', { once: true, fade: 0.08 }); if (ball.owner === A) ball.hold(A, false); A.faceTo(HOOP); A.armsT = 1; });
-      this.at(tRel + 0.25, () => { A.armsT = 0; });
+      if (!dunk360) this.at(tRel + 0.25, () => { A.armsT = 0; });
       if (timed) {
         this.at(0.12, () => G.moveTo(ax * 0.22, -10.9, tJump - 0.3, { face: A.pos, then: () => {} }));
         timedShot(tRel, (result) => this.finishTimedDefense(result, kind, A, G, ball, side, wing, on, done, {}, random));
@@ -1593,7 +1809,7 @@ export class World {
       if (!far) this.at(t0, () => { A.idle = 'ready'; A.moveTo(spot[0], spot[1], 0.65, { then: () => {} }); });
       const tJump = far ? t0 + 0.05 : t0 + 0.6, tRel = tJump + 0.6, dur = far ? 0.95 : 0.75, arc = far ? 2.6 : 1.7;
       this.at(tJump, () => { A.clearPassPose(); A.play('jump', { once: true, fade: 0.08, ts: 1.35 }); ball.hold(A, false); A.faceTo(HOOP); A.armsT = 1; });
-      this.at(tRel + 0.3, () => { A.armsT = 0; });
+      if (!dunk360) this.at(tRel + 0.3, () => { A.armsT = 0; });
       const gx = spot[0] * 0.86, gz = spot[1] - 1.0;
       if (timed) {
         this.at(0.1, () => G.moveTo(gx, gz, tJump - 0.05, { face: A.pos, then: () => {} }));
@@ -1691,6 +1907,7 @@ export class World {
     this.ball.update(motionDt);
     this.updateFlameThree(rdt);
     if (this.netKick > 0) { this.netKick = Math.max(0, this.netKick - dt * 2.5); this.net.scale.set(1 - this.netKick * 0.25, 1 + this.netKick * 0.5, 1 - this.netKick * 0.25); }
+    this.updateDunk360(dt);
     this.boardTex.offset.x = (this.boardTex.offset.x + rdt * 0.03) % 1;
     this.updateCrowd(rdt);
     if (this.fxLife > 0) {
@@ -1710,10 +1927,20 @@ export class World {
       want.set(s.x + Math.sin(this.celA) * 3.9, 1.5, Math.max(s.z + Math.cos(this.celA) * 3.9, HOOP.z + 2.5)); wat.set(s.x, 1.3, s.z); fov = 38; rate = 6;
     } else if (m === 'special' && this.specialCamera) {
       const special = this.specialCamera;
-      if (special.targetKind === 'shooter') {
+      if (special.targetKind === 'shooter' || special.targetKind === 'dunkCharge') {
         const target = special.target.pos, orbit = special.orbitAngle + Math.sin(this.camT * 0.28) * 0.025;
         want.set(target.x + Math.sin(orbit) * special.distance, target.y + special.height, target.z + Math.cos(orbit) * special.distance);
         wat.set(target.x, target.y + special.lookHeight, target.z);
+      } else if (special.targetKind === 'dunkFlight') {
+        const target = special.target.pos, side = special.side, progress = special.orbitProgress ?? 0;
+        const midX = (target.x + HOOP.x) / 2, midZ = (target.z + HOOP.z) / 2;
+        const orbit = THREE.MathUtils.lerp(-0.95, 0.7, progress) * side;
+        want.set(midX + Math.sin(orbit) * 5.2, 2.6, midZ + Math.abs(Math.cos(orbit)) * 5.2);
+        wat.set(midX, THREE.MathUtils.lerp(target.y + 1.0, HOOP.y, 0.4), midZ);
+      } else if (special.targetKind === 'dunkImpact') {
+        const side = special.side;
+        want.set(HOOP.x + side * 2.3, 2.45, HOOP.z + 3.8);
+        wat.set(HOOP.x, HOOP.y - 0.8, HOOP.z + 0.45);
       } else if (special.targetKind === 'hoop') {
         const orbit = special.orbitAngle + Math.sin(this.camT * 0.28) * 0.025;
         want.set(HOOP.x + Math.sin(orbit) * special.distance, HOOP.y + special.height, HOOP.z + Math.abs(Math.cos(orbit)) * special.distance);

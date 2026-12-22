@@ -15,7 +15,7 @@ import { DuelClient } from './net.js';
 import { OnlineMenuFlow, resolveDuelUrl, sanitizeRoomCode } from './online-menu.js';
 import { applyOnlineMessage, canPickOnlineCard, completeOnlineRoundAnimation, createOnlineGame, onlineEnergy, onlinePlayAssignments, onlineReadRate, onlineRemainingPower, onlineTacticOptions, queueOnlineRoundResult, routeOnlineOffenseAction, setOnlineIntent } from './online-game.js';
 import { ONLINE_TEAM_NUMBERS, onlineTeamForSeat } from './online-teams.js';
-import { advanceGameClocks, pickSpecial, specialSeed } from './special.js';
+import { advanceGameClocks, createSeededRandom, pickSpecial, specialSeed } from './special.js';
 
 window.__fcpBooted = true;   // index.html 用這個判斷程式有沒有跑起來
 const Q = new URLSearchParams(location.search);
@@ -350,7 +350,7 @@ function handleOnlineRoundResult(message) {
   }
   const shotTiming = message.shotTiming ?? message.timing ?? null;
   play.special = pickSpecial({ three: message.powers?.offense ?? play.offensePower, timing: shotTiming, made: message.outcome === 'score' });
-  G.specialShot = play.special === 'flame3' ? { name: 'flame3', timing: shotTiming, points: message.points?.[play.roles.offense] || 0 } : null;
+  G.specialShot = play.special ? { name: play.special, timing: shotTiming, points: message.points?.[play.roles.offense] || 0 } : null;
   world.setShotOutcome(message.outcome, play.special);
   renderOnlineScore();   // 比分以伺服器為準，結果一到就更新，不等動畫
   // 動畫靠 rAF 推進；視窗被遮住或節流時也要在 4.5 秒內回報完成，免得伺服器卡到 6 秒逾時
@@ -374,7 +374,7 @@ function handleOnlineRoundResult(message) {
     special: play.special, shotTiming,
     seed: specialSeed(message.round, lane, `seat-${play.roles.offense}`),
     celebrationSeed: play.playSeed,
-    onSpecialEvent: (event) => handleFlameEvent(event, message.points?.[play.roles.offense] || 0),
+    onSpecialEvent: (event) => handleSpecialEvent(event, message.points?.[play.roles.offense] || 0),
     onComplete: () => finishOnlineShot(play),
   });
 }
@@ -630,21 +630,37 @@ function handleFlameEvent(event, points = 0) {
   if (event === 'ignite') { ui.setSpecialPresentation(true); sfx.flameIgnite(); }
   else if (event === 'impact') { sfx.flameImpact(); sfx.cheer(0.55); swell(1); ui.flashSpecial(); showFlameThreeCard(points); }
 }
+function showDunk360Card(points = 2) {
+  if (G.specialShot?.name !== 'dunk360') return;
+  ui.popSpecial('360 SLAM!', `PERFECT · +${points} POINTS`);
+}
+function handleDunk360Event(event, points = 2) {
+  if (event === 'charge') ui.setSpecialPresentation(true);
+  else if (event === 'flight') sfx.dunkWhoosh();
+  else if (event === 'impact') { sfx.dunkImpact(); sfx.dunkRim(); sfx.cheer(0.65); swell(1); ui.flashSpecial(); showDunk360Card(points); }
+}
+function handleSpecialEvent(event, points = 0) {
+  if (G.specialShot?.name === 'dunk360') handleDunk360Event(event, points || G.specialShot.points || 2);
+  else handleFlameEvent(event, points);
+}
 
 function makeFinishHandler(mine, pw, pts, defense, online = false, round = null) {
   return (ev, how, passTime, validPass) => {
     const activeOnlineRound = !online || (G.onlinePlay?.round === round && G.online?.round === round && G.online.phase === 'play');
     if (online && !activeOnlineRound) {
       if (ev === 'score') {
-        if (G.specialShot?.name !== 'flame3') sfx.swish();
-        if (mine) { if (G.specialShot?.name !== 'flame3') { sfx.cheer(pw ? 0.3 : 0.22); swell(pw ? 0.45 : 0.34); } me.react('cheer', 2.6); }
-        else if (G.specialShot?.name !== 'flame3') sfx.groan();
+        if (!['flame3', 'dunk360'].includes(G.specialShot?.name)) sfx.swish();
+        if (mine) { if (!['flame3', 'dunk360'].includes(G.specialShot?.name)) { sfx.cheer(pw ? 0.3 : 0.22); swell(pw ? 0.45 : 0.34); } me.react('cheer', 2.6); }
+        else if (!['flame3', 'dunk360'].includes(G.specialShot?.name)) sfx.groan();
       } else if (ev === 'stop') sfx.block();
       else if (ev === 'foul') sfx.whistle();
       return;
     }
     if (online) traceOnline('[online:main] world event', { round: G.onlinePlay?.round ?? G.onlineResultRound, event: ev, detail: how, passTime, validPass });
-    if (ev === 'flame-ignite') { if (!online) G.specialPause = true; ui.setSpecialPresentation(true); sfx.flameIgnite(); }
+    if (ev === 'dunk360-charge') { G.specialShot = { name: 'dunk360', timing: 'perfect', points: mine ? shotPoints(pw, G.shotResult || 'perfect') : pts }; if (!online) G.specialPause = true; ui.setSpecialPresentation(true); sfx.dunkWhoosh(); }
+    else if (ev === 'dunk360-flight') sfx.dunkWhoosh();
+    else if (ev === 'dunk360-impact') { sfx.dunkImpact(); sfx.dunkRim(); sfx.cheer(0.65); swell(1); ui.flashSpecial(); showDunk360Card(mine ? shotPoints(pw, G.shotResult || 'perfect') : pts); }
+    else if (ev === 'flame-ignite') { if (!online) G.specialPause = true; ui.setSpecialPresentation(true); sfx.flameIgnite(); }
     else if (ev === 'flame-three') { sfx.flameImpact(); sfx.cheer(0.55); swell(1); ui.flashSpecial(); showFlameThreeCard(mine ? shotPoints(pw, G.shotResult || 'normal') : pts); }
     else if (ev === 'block-window' && (online ? !mine : defense?.timing)) {
       G.timingStage = 'block'; G.shotStart = G.pt; G.shotResult = null; G.bot.blockDecision = null;
@@ -668,15 +684,15 @@ function makeFinishHandler(mine, pw, pts, defense, online = false, round = null)
         if (guarded) shoot(true);
       }
     } else if (ev === 'score') {
-      if (G.specialShot?.name !== 'flame3') sfx.swish();
+      if (!['flame3', 'dunk360'].includes(G.specialShot?.name)) sfx.swish();
       if (mine) {
         const earned = shotPoints(pw, G.shotResult || 'normal');
-        if (!online) { G.us += earned; ui.setScore(G.us, G.them, 'us'); if (G.specialShot?.name !== 'flame3') ui.pop('+' + earned, pw ? 'SPLASH! from downtown' : 'wide open!', US); }
-        if (G.specialShot?.name !== 'flame3') { sfx.cheer(pw ? 0.3 : 0.22); swell(pw ? 0.45 : 0.34); }
+        if (!online) { G.us += earned; ui.setScore(G.us, G.them, 'us'); if (!['flame3', 'dunk360'].includes(G.specialShot?.name)) ui.pop('+' + earned, pw ? 'SPLASH! from downtown' : 'wide open!', US); }
+        if (!['flame3', 'dunk360'].includes(G.specialShot?.name)) { sfx.cheer(pw ? 0.3 : 0.22); swell(pw ? 0.45 : 0.34); }
         me.react('cheer', 2.6);
       } else {
-        if (!online) { G.them += pts; ui.setScore(G.us, G.them, 'them'); if (G.specialShot?.name !== 'flame3') ui.pop('+' + pts + ' ' + TH.them, pw ? 'the double team left a shooter open' : 'wrong lane…', THEM); }
-        if (G.specialShot?.name !== 'flame3') sfx.groan();
+        if (!online) { G.them += pts; ui.setScore(G.us, G.them, 'them'); if (!['flame3', 'dunk360'].includes(G.specialShot?.name)) ui.pop('+' + pts + ' ' + TH.them, pw ? 'the double team left a shooter open' : 'wrong lane…', THEM); }
+        if (!['flame3', 'dunk360'].includes(G.specialShot?.name)) sfx.groan();
       }
     } else if (ev === 'foul') {
       if (!online) { G.them++; ui.setScore(G.us, G.them, 'them'); ui.pop('FOUL! +1', 'late or early on the block', THEM); world.crowdCheer('them', 0.5); }
@@ -791,7 +807,7 @@ function playRemoteShot(message, play, replay = false) {
     timedDefense: play.guarded && !play.defensePower,
     waitForOutcome: play.guarded,
     celebrationSeed: play.playSeed,
-    onSpecialEvent: (event) => handleFlameEvent(event, shotPoints(play.offensePower, message.timing)),
+    onSpecialEvent: (event) => handleSpecialEvent(event, shotPoints(play.offensePower, message.timing)),
     onComplete: () => finishOnlineShot(play),
   });
 }
@@ -990,14 +1006,14 @@ function resolve() {
   const pts = pw ? 3 : 2;   // 對手被包夾失敗後的空檔三分
   const finish = makeFinishHandler(mine, pw, pts, defense);
   const special = pickSpecial({ three: !mine && pw && !ok, made: !mine && !ok });
-  G.specialShot = special === 'flame3' ? { name: 'flame3', timing: null } : null;
+  G.specialShot = special ? { name: special, timing: null } : null;
   G.specialPause = false;
   G.finishPlay = finish;
   if (mine) {
     G.offenseStage = 'pass'; G.timingStage = null; G.shotStart = -1; G.shotResult = null; G.shotLane = -1;
     ui.setOffenseMode('pass'); ui.setShotTiming(0, false);
     world.runOffense(G.pick, p.lane, finish, pw);
-  } else world.runPlay('them', p.lane, !ok, finish, pw && !ok, undefined, defense.timing);
+  } else world.runPlay('them', p.lane, !ok, finish, pw && !ok, undefined, defense.timing, false, createSeededRandom(specialSeed(G.r, p.lane, 'ai-dunk360')));
 }
 function shoot(timeout = false) {
   if (G.mode !== 'play' || pauseController.paused || G.phase !== 'play' || G.offenseStage !== 'shoot') return;
@@ -1017,7 +1033,7 @@ function shoot(timeout = false) {
         timedDefense,
         waitForOutcome: activePlay.guarded,
         celebrationSeed: activePlay.playSeed,
-        onSpecialEvent: (event) => handleFlameEvent(event, shotPoints(activePlay.offensePower, result)),
+        onSpecialEvent: (event) => handleSpecialEvent(event, shotPoints(activePlay.offensePower, result)),
         onComplete: () => finishOnlineShot(activePlay),
       });
     }
@@ -1028,11 +1044,11 @@ function shoot(timeout = false) {
   if (result === 'perfect') { G.perfects++; ui.pop('PERFECT!', '+1 point', US); }
   else if (result === 'bad') ui.pop('NO GOOD!', 'bad timing · 0 points', 'var(--bad)');
   const special = pickSpecial({ three: G.pw, timing: result, made: result !== 'bad' });
-  G.specialShot = special === 'flame3' ? { name: 'flame3', timing: result } : null;
+  G.specialShot = special ? { name: special, timing: result } : null;
   G.specialPause = !!G.specialShot;
   world.shootOffense(lane, result !== 'bad', G.finishPlay, G.pw, {
     special, shotTiming: result, round: G.r,
-    onSpecialEvent: (event) => handleFlameEvent(event, shotPoints(G.pw, result)),
+    onSpecialEvent: (event) => handleSpecialEvent(event, shotPoints(G.pw, result)),
   });
 }
 function block(timeout = false) {

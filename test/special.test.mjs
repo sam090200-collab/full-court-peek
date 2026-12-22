@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import esbuild from '../tools/node_modules/esbuild/lib/main.js';
+import * as THREE from '../vendor/three.module.js';
 import { advanceGameClocks, createParticlePool, createSeededRandom, pickSpecial, specialSeed } from '../src/special.js';
 
 const worldBundle = await esbuild.build({
@@ -97,6 +98,122 @@ test('special timelines finish once and invoke every registered shot callback', 
   assert.ok(!callbacks.includes('focus-shot'), 'special shots must not apply focusShot zoom');
 });
 
+test('dunk360 advances charge → flight → impact, calls completion, and restores actor and markers', () => {
+  const stages = [], completions = [], visible = [], sceneObjects = [], slowCalls = [];
+  let flightCamera, impactCamera, windLines;
+  const hand = { position: new THREE.Vector3(), getWorldPosition(out) { return out.copy(this.position); } };
+  const actor = {
+    pos: new THREE.Vector3(-4.6, 0, -7.5), yaw: 0.25, tyaw: 0.4, armsT: 0.2, height: 1.8, hand,
+    mv: { marker: true }, look: { marker: true }, passPose: { marker: true }, curName: 'ready', idle: 'ready',
+    root: { position: null, rotation: new THREE.Euler(0, 0.25, 0), scale: new THREE.Vector3(1.1, 1, 0.9), visible: true },
+    groundRing: { position: new THREE.Vector3(0, 0.016, 0) }, shadow: { position: new THREE.Vector3(0, 0.012, 0) },
+    homeMark: { visible: true }, teamMark: { visible: true }, openMark: { visible: true }, openRing: { visible: true },
+    play(name) { this.curName = name; }, clearPassPose() { this.passPose = null; }, faceTo() {},
+    setPassPose(target, kind) { this.passPose = { target, kind }; }, applyPassPose() { if (this.passPose?.kind === 'reach') hand.position.copy(this.passPose.target); },
+    handPos(out) { return hand.getWorldPosition(out); },
+  };
+  actor.root.position = actor.pos;
+  const original = { position: actor.pos.clone(), rotation: actor.root.rotation.clone(), scale: actor.root.scale.clone(), yaw: actor.yaw, tyaw: actor.tyaw, armsT: actor.armsT, curName: actor.curName, mv: actor.mv, look: actor.look };
+  for (const mark of [actor.homeMark, actor.teamMark, actor.openMark, actor.openRing]) visible.push(mark);
+  const world = Object.create(World.prototype);
+  Object.assign(world, {
+    actors: [actor], us: [actor], them: [], scene: { add: (object) => sceneObjects.push(object), remove: (object) => sceneObjects.splice(sceneObjects.indexOf(object), 1) },
+    ball: { pos: new THREE.Vector3(), hold() {}, free() {} }, setSlow: (...args) => slowCalls.push(args), setOpenLane() {},
+    rim: { position: new THREE.Vector3(0, HOOP.y, HOOP.z), rotation: new THREE.Euler() },
+    net: { position: new THREE.Vector3(0, HOOP.y - 0.26, HOOP.z), rotation: new THREE.Euler(), scale: new THREE.Vector3(1, 1, 1) },
+    shockwave: { visible: false, scale: { setScalar() {} }, position: new THREE.Vector3(), material: { opacity: 0 } },
+    burst() {}, crowdCheer() {}, shake: 0, netKick: 0,
+  });
+  world.beginDunk360(actor, 0, 'us', 91, (event) => {
+    stages.push(event);
+    if (event === 'flight') { flightCamera = { ...world.specialCamera }; windLines = world.dunkState.wind.children.length; }
+    if (event === 'impact') impactCamera = { ...world.specialCamera };
+  }, () => completions.push('done'));
+  assert.deepEqual(stages, ['charge']);
+  assert.ok(visible.every((mark) => !mark.visible), 'all player indicators are hidden during the special');
+  const { start, target, takeoff } = world.dunkState;
+  assert.deepEqual(start.toArray(), [actor.pos.x, 0, actor.pos.z]);
+  assert.deepEqual(target.toArray(), [HOOP.x, Math.max(0.6, HOOP.y - actor.height - 0.3), HOOP.z + 0.62]);
+  const backX = start.x - target.x, backZ = start.z - target.z, distance = Math.min(2.5, Math.hypot(backX, backZ));
+  const horizontalDistance = Math.hypot(backX, backZ);
+  assert.ok(Math.abs(takeoff.x - (target.x + backX / horizontalDistance * distance)) < 1e-9);
+  assert.ok(Math.abs(takeoff.z - (target.z + backZ / horizontalDistance * distance)) < 1e-9);
+  assert.equal(takeoff.y, 0);
+  world.updateDunk360(0.17);
+  assert.deepEqual(actor.pos.toArray(), start.clone().lerp(takeoff, 0.5).toArray(), 'charge runs in a straight line toward takeoff');
+  world.updateDunk360(0.17);
+  assert.equal(world.dunkState.stage, 'flight', 'charge launches after 0.34 seconds');
+  assert.deepEqual(actor.pos.toArray(), takeoff.toArray());
+  flightCamera = { ...world.specialCamera };
+  windLines = world.dunkState.wind.children;
+  world.updateDunk360(0);
+  assert.deepEqual(actor.pos.toArray(), takeoff.toArray(), 'the first flight frame starts at takeoff rather than snapping back to start');
+  world.updateDunk360(0.21);
+  assert.ok(slowCalls.some(([scale, duration, fade]) => scale === 0.3 && duration === 0.6 && fade === 0.1), 'slow motion starts at k = 0.3');
+  assert.ok(Math.abs(actor.pos.y + actor.groundRing.position.y - 0.016) < 1e-9, 'the ground ring remains on the court during flight');
+  assert.ok(Math.abs(actor.pos.y + actor.shadow.position.y - 0.012) < 1e-9, 'the shadow remains on the court during flight');
+  assert.ok(actor.pos.distanceTo(hand.position) > 0, 'the raised hand is posed above the player');
+  assert.ok(world.ball.pos.distanceTo(hand.position) < 1e-9, 'the ball follows the raised hand');
+  world.updateDunk360(0.49);
+  assert.equal(world.dunkState.stage, 'impact');
+  assert.ok(Math.hypot(actor.pos.x - HOOP.x, actor.pos.z - HOOP.z) <= 0.7, 'impact starts at the hoop instead of a hard-coded floor height');
+  assert.ok(world.ball.pos.distanceTo(hand.position) < 1e-9, 'the ball starts impact at the hand');
+  assert.ok(Math.abs(world.ball.pos.y - HOOP.y) < 1e-9, 'the raised hand places the ball at rim height before it drops through');
+  const impactBallY = world.ball.pos.y;
+  world.updateDunk360(0.1);
+  assert.ok(world.ball.pos.y < impactBallY, 'the ball travels down through the hoop after impact');
+  assert.ok(Math.abs(actor.pos.y + actor.groundRing.position.y - 0.016) < 1e-9, 'the ground ring remains on the court during impact');
+  assert.ok(Math.abs(actor.pos.y + actor.shadow.position.y - 0.012) < 1e-9, 'the shadow remains on the court during impact');
+  world.updateDunk360(0.42);
+
+  assert.deepEqual(stages, ['charge', 'flight', 'impact']);
+  assert.deepEqual(completions, ['done']);
+  assert.equal(flightCamera.fov, 42); assert.equal(flightCamera.rate, 10); assert.equal(flightCamera.side, 1);
+  assert.equal(impactCamera.fov, 42); assert.equal(impactCamera.rate, 9); assert.equal(impactCamera.side, 1);
+  assert.equal(flightCamera.targetKind, 'dunkFlight'); assert.equal(windLines.length, 4);
+  for (const strand of windLines) {
+    assert.equal(strand.type, 'Mesh');
+    assert.equal(strand.geometry.type, 'TubeGeometry');
+    assert.equal(strand.geometry.parameters.tubularSegments, 48);
+    assert.equal(strand.geometry.parameters.radius, 0.028);
+    assert.equal(strand.material.color.getHex(), 0xffffff);
+    assert.equal(strand.material.blending, THREE.AdditiveBlending);
+    assert.equal(strand.material.opacity, 0.55);
+    assert.equal(strand.material.depthWrite, false);
+  }
+  assert.equal(world.dunkState, null);
+  assert.deepEqual(actor.pos.toArray(), original.position.toArray());
+  assert.deepEqual(actor.root.rotation.toArray(), original.rotation.toArray());
+  assert.deepEqual(actor.root.scale.toArray(), original.scale.toArray());
+  assert.equal(actor.groundRing.position.y, 0.016); assert.equal(actor.shadow.position.y, 0.012);
+  assert.equal(actor.yaw, original.yaw); assert.equal(actor.tyaw, original.tyaw); assert.equal(actor.armsT, original.armsT);
+  assert.equal(actor.curName, original.curName); assert.equal(actor.mv, null); assert.equal(actor.look, null);
+  assert.ok(visible.every((mark) => mark.visible), 'all player indicators return after the special');
+  assert.equal(sceneObjects.length, 0, 'generated wind lines are removed after the dunk');
+  assert.match(worldSource, /THREE\.MathUtils\.lerp\(-0\.95, 0\.7, progress\) \* side/);
+  assert.match(worldSource, /side: lane === 2 \? -1 : 1/);
+  assert.match(worldSource, /want\.set\(midX \+ Math\.sin\(orbit\) \* 5\.2, 2\.6, midZ \+ Math\.abs\(Math\.cos\(orbit\)\) \* 5\.2\)/);
+  assert.match(worldSource, /wat\.set\(midX, THREE\.MathUtils\.lerp\(target\.y \+ 1\.0, HOOP\.y, 0\.4\), midZ\)/);
+  assert.match(worldSource, /want\.set\(HOOP\.x \+ side \* 2\.3, 2\.45, HOOP\.z \+ 3\.8\)/);
+  assert.match(worldSource, /wat\.set\(HOOP\.x, HOOP\.y - 0\.8, HOOP\.z \+ 0\.45\)/);
+});
+
+test('authoritative online dunk activates only for a score, with UI and audio hooks wired', () => {
+  assert.match(mainSource, /pickSpecial\(\{[\s\S]*?made:\s*message\.outcome === 'score'[\s\S]*?\}\)/);
+  assert.match(mainSource, /world\.setShotOutcome\(message\.outcome,\s*play\.special\)/);
+  assert.match(worldSource, /outcome === 'score' && special === 'dunk360'.*activateDunk360/);
+  assert.match(mainSource, /ui\.popSpecial\('360 SLAM!'/);
+  assert.match(mainSource, /sfx\.dunkWhistle\(\)|sfx\.dunkImpact\(\)|sfx\.dunkRim\(\)/);
+  assert.match(worldSource, /off === 'them' && scored && !three && random\(\) < 0\.2/);
+  assert.match(mainSource, /createSeededRandom\(specialSeed\(G\.r, p\.lane, 'ai-dunk360'\)\)/);
+  const world = Object.create(World.prototype), activations = [];
+  world.offensePlay = { activateDunk360: () => activations.push('dunk') };
+  world.setShotOutcome('miss', 'dunk360');
+  assert.deepEqual(activations, [], 'a defended or missed online dunk must remain a normal shot');
+  world.setShotOutcome('score', 'dunk360');
+  assert.deepEqual(activations, ['dunk'], 'the server-confirmed score activates the dunk once');
+});
+
 test('online offense and defense both activate the authoritative made flame shot before flight', () => {
   for (const team of ['us', 'them']) {
     const stages = [], events = [], specialEvents = [];
@@ -133,8 +250,8 @@ test('online offense and defense both activate the authoritative made flame shot
   }
   assert.match(mainSource, /world\.setShotOutcome\(message\.outcome,\s*play\.special\)/,
     'the server-confirmed special must be passed into an already-started online shot');
-  assert.ok((mainSource.match(/onSpecialEvent: \(event\) => handleFlameEvent\(event,/g) || []).length >= 2,
-    'local and remote online shots must route ignite and impact effects to both clients');
+  assert.ok((mainSource.match(/onSpecialEvent: \(event\) => handleSpecialEvent\(event,/g) || []).length >= 3,
+    'local and remote online shots must route both specials to both clients');
 });
 
 test('ordinary shot completion survives the default celebration random and clears shot focus', () => {
@@ -217,7 +334,9 @@ test('flame camera switches from shooter to a fixed court panorama and charge em
   world.flameState = activeFlame;
   world.burst = () => {}; world.crowdCheer = () => {};
   world.shockwave = { visible: false, scale: { setScalar() {} }, material: { opacity: 0 } };
+  const impactParticlesBefore = world.particlePool.active;
   world.impactFlameThree();
+  assert.ok(world.particlePool.active > impactParticlesBefore + 90, 'the enlarged impact emits roughly twice the previous spark burst');
   assert.equal(world.specialCamera.targetKind, 'hoop');
   assert.ok(FLAME_PARTICLE_SIZE <= 0.6, 'flame particles must stay small enough to preserve a soft silhouette');
   assert.ok(FLAME_TRAIL_LENGTH >= 2, 'the flight tail must be at least two meters long');

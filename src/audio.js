@@ -135,4 +135,7 @@ export const sfx = {
   reveal() { tone('sine', 1320, 1760, 0.12, 0.18); },
   flameIgnite() { noise(1650, 0.55, 0.42, 0.19, 0, 'bandpass', 260); tone('sawtooth', 150, 760, 0.38, 0.14); },
   flameImpact() { noise(140, 0.8, 0.52, 0.38, 0, 'lowpass', 900); noise(1250, 0.7, 0.42, 0.28, 0.01, 'bandpass', 180); tone('sine', 90, 38, 0.44, 0.42); tone('triangle', 520, 115, 0.38, 0.28); },
+  dunkWhoosh() { noise(2400, 0.5, 0.42, 0.24, 0, 'highpass', 520); tone('sawtooth', 180, 680, 0.34, 0.18); },
+  dunkImpact() { noise(115, 0.75, 0.48, 0.46, 0, 'lowpass', 720); tone('sine', 78, 35, 0.48, 0.5); tone('triangle', 420, 92, 0.35, 0.3); },
+  dunkRim() { tone('triangle', 1380, 520, 0.34, 0.25); tone('sine', 920, 680, 0.42, 0.18, 0.04); noise(1800, 2.2, 0.18, 0.16, 0, 'bandpass', 780); },
 };
