@@ -742,7 +742,7 @@ export class World {
     this.peekK = 0; this.shake = 0; this._at = new THREE.Vector3();
     // 鏡頭導播：wide（喊戰術時的全景）、follow（跟球）、shot（球在空中，推近）、celebrate（切到得分／守住的人的特寫）
     this.camMode = 'wide'; this.star = null; this.celA = 0; this.camT = 0; this.slow = 0; this.ts = 1;
-    this.slowEffect = null; this.specialCamera = null; this.flameState = null; this.dunkState = null; this.specialMarkerVisibility = null; this.flameBloomLife = 0; this.flameBloomBase = 0;
+    this.slowEffect = null; this.specialCamera = null; this._introFace = new THREE.Vector3(); this.intro = null; this.flameState = null; this.dunkState = null; this.specialMarkerVisibility = null; this.flameBloomLife = 0; this.flameBloomBase = 0;
     this.particlePool = createParticlePool(quality === 'low'); this.onSpecialComplete = null;
     this.dPos = this.camBase.pos.clone(); this.dAt = this.camBase.at.clone(); this.dFov = this.camBase.fov; this._wp = new THREE.Vector3(); this._wa = new THREE.Vector3();
     this.pipCam = new THREE.PerspectiveCamera(34, 1, 0.1, 60); this.pipCam.position.set(4.4, 2.2, -3.0); this.pipCam.lookAt(7.9, 1.5, -7.0); this.pipRect = null;
@@ -902,6 +902,7 @@ export class World {
     this.dPos.copy(this.camBase.pos); this.dAt.copy(this.camBase.at); this.dFov = this.camBase.fov;
   }
   setKeyart(active, fixed = false) {
+    if (active) this.finishIntro(false);
     fixed = active && fixed;
     if (this.keyartActive === active && this.keyartFixed === fixed) return;
     this.keyartActive = active; this.keyartFixed = fixed;
@@ -1393,6 +1394,47 @@ export class World {
     }
     const h = O[1];
     if (dur > 0 && !instantBall && this.ball.owner !== h) this.ball.fly(() => h.handPos(this._v), Math.min(0.7, dur), 1.2, () => this.ball.hold(h, true)); else this.ball.hold(h, true);
+  }
+  runIntro(offense = 'us', onShot = null, onDone = null) {
+    this.finishIntro(false);
+    const line = (team, sign) => team.forEach((a, i) => {
+      const order = 2 - i;
+      a.mv = null; a.clearPassPose(); a.armsT = 0; a.faceTo(null);
+      a.pos.set(sign * (8.0 + order * 1.0), 0, -4.4);
+      a.introPlan = { x: sign * (1.2 + order * 1.1), z: -4.4, start: (sign < 0 ? 0.1 : 1.3) + order * 0.12, dur: sign < 0 ? 2.1 : 1.9, started: false };
+      a.play(a.idle === 'dribble' ? 'dribble' : 'ready', { force: true, fade: 0 });
+    });
+    line(this.us, -1); line(this.them, 1);
+    this.intro = { t: 0, shot: -1, offense, broke: false, onShot, onDone };
+    this.setSpecialMarkersVisible(false);
+    this.camMode = 'intro';
+  }
+  updateIntro(rdt) {
+    const s = this.intro;
+    if (!s) return;
+    s.t += rdt;
+    for (const a of [...this.us, ...this.them]) {
+      const plan = a.introPlan;
+      if (plan && !plan.started && s.t >= plan.start) {
+        plan.started = true;
+        a.moveTo(plan.x, plan.z, plan.dur, { then: () => { a.faceTo(this._introFace.set(a.pos.x * 0.6, 0, 4)); a.play(a.idle); } });
+      }
+    }
+    const shot = s.t < 1.9 ? 0 : s.t < 3.5 ? 1 : 2;
+    if (shot !== s.shot) { s.shot = shot; s.cut = true; s.onShot?.(shot); }
+    if (shot === 2 && !s.broke) { s.broke = true; this.formation(s.offense, 1.3); this.camMode = 'intro'; this.setSpecialMarkersVisible(false); }
+    if (s.t >= 5) this.finishIntro(true);
+  }
+  finishIntro(notify = true) {
+    const s = this.intro;
+    if (!s) return false;
+    this.intro = null;
+    for (const a of [...this.us, ...this.them]) { a.introPlan = null; a.mv = null; }
+    this.formation(s.offense, 0);
+    if (this.camMode === 'intro') this.camMode = 'wide';
+    this.setSpecialMarkersVisible(true);
+    if (notify) s.onDone?.();
+    return true;
   }
   /** 讓這隊的持球者（中路 #7/#8）拿球；本來就在他手上就不動，回傳有沒有改 */
   holdCarrier(team) {
@@ -1913,6 +1955,7 @@ export class World {
     this.updateFlameThree(rdt);
     if (this.netKick > 0) { this.netKick = Math.max(0, this.netKick - dt * 2.5); this.net.scale.set(1 - this.netKick * 0.25, 1 + this.netKick * 0.5, 1 - this.netKick * 0.25); }
     this.updateDunk360(dt);
+    this.updateIntro(rdt);
     this.boardTex.offset.x = (this.boardTex.offset.x + rdt * 0.03) % 1;
     this.updateCrowd(rdt);
     if (this.fxLife > 0) {
@@ -1925,7 +1968,12 @@ export class World {
     this.camT += rdt;
     const a = this.camBase, b = this.camPeek, z = this.camZoom || 1, c = this.cam, bp = this.ball.pos, m = this.camMode, want = this._wp, wat = this._wa;
     let fov = a.fov, rate = 3.5;
-    if (m === 'keyart') {
+    if (m === 'intro' && this.intro && this.intro.shot < 2) {
+      const s = this.intro, home = s.shot === 0, sign = home ? -1 : 1, u = home ? s.t / 1.9 : (s.t - 1.9) / 1.6;
+      const team = home ? this.us : this.them, cx = (team[0].pos.x + team[1].pos.x + team[2].pos.x) / 3;
+      want.set(cx * 0.5 - sign * 0.75, 0.95, -1.35); wat.set(cx, 1.3, -4.4); fov = 40; rate = 9;
+      if (s.cut) { s.cut = false; this.dPos.copy(want); this.dAt.copy(wat); this.dFov = fov; }
+    } else if (m === 'keyart') {
       want.copy(this.keyartCamera.pos); wat.copy(this.keyartCamera.at); fov = this.keyartCamera.fov; rate = 2.5;
     } else if (m === 'celebrate' && this.star) {
       const s = this.star.pos; this.celA += rdt * 0.35;

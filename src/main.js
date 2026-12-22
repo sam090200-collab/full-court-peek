@@ -498,6 +498,7 @@ function handleOnlineMessage(message) {
 
 function newOnlineGame() {
   if (!G.online || KEYART) return;
+  world.finishIntro(false); ui.setIntro(false);
   ui.setSpecialPresentation(false);
   pauseController.resume();
   if (world.keyartActive) { world.setKeyart(false); coach.setKeyart(false); me.actor.root.visible = true; }
@@ -933,6 +934,7 @@ function fakeOnlineTurn() {
 // ---------- 一局的狀態 ----------
 function newGame(demo) {
   if (KEYART) return;
+  world.finishIntro(false); ui.setIntro(false);
   document.body.classList.add('booted');
   ui.setSpecialPresentation(false);
   G.online = null;
@@ -953,13 +955,21 @@ function newGame(demo) {
   ui.setCall(play(0).type, 'call', false);
   ui.setPauseAvailable(!demo);
   setMuted(!!demo); setMusicTrack(demo ? null : 'match'); ambience(!demo);
-  if (!demo) { ui.pop('TIP-OFF!', 'peek · call · score'); sfx.start(); }
+  if (!demo && !G.online && !KEYART && !Q.has('board') && !Q.has('test')) {
+    const offense = play(0).type === 'off' ? 'us' : 'them';
+    G.phase = 'intro';
+    ui.setIntro(true);
+    world.runIntro(offense, (shot) => ui.setIntroShot(shot, shot === 1 ? ONLINE_TEAM_NUMBERS.them : ONLINE_TEAM_NUMBERS.us), () => {
+      G.phase = 'call'; G.pt = 0;
+      ui.setIntro(false); ui.pop('TIP-OFF!', 'peek · call · score'); sfx.start();
+    });
+  } else if (!demo) { ui.pop('TIP-OFF!', 'peek · call · score'); sfx.start(); }
 }
 function play(r) { if (G.plays[r]) return G.plays[r]; const type = r % 2 ? 'def' : 'off'; return (G.plays[r] = { type, lane: draw(dist(type)) }); }
 const upcoming = () => (G.phase === 'call' ? G.r : G.r + 1);
 
 function pick(lane) {
-  if (G.mode !== 'play' || pauseController.paused) return;
+  if (G.mode !== 'play' || pauseController.paused || G.phase === 'intro') return;
   if (G.online) {
     if (G.phase === 'call' && canPickOnlineCard(G.online)) {
       G.pick = lane; sfx.pick(); onlineClient?.pick(lane + 1, G.online.round);
@@ -1121,6 +1131,7 @@ function saveName() {
   ui.el.entry.hidden = true; ui.el.again.hidden = false; idleT = 0; sfx.reveal();
 }
 function toAttract() {
+  world.finishIntro(false); ui.setIntro(false); G.phase = 'call';
   pauseController.resume(); ui.setPauseAvailable(false);
   ui.setSpecialPresentation(false);
   ui.setOnlineControls(false); ui.setConnectionNotice('');
@@ -1157,8 +1168,9 @@ function tick(dt) { pauseController.run(dt, tickActive); }
 function tickActive(dt) {
   const prog = G.mode === 'play' ? Math.min(1, G.t / CFG.secs) : 0.2;
   const online = G.online, own = online?.players[online.seat], opponent = online?.players[1 - online.seat];
-  const ev = coach.update(dt, prog, online ? opponent : null);
-  const peeking = online ? G.hold && !!online.peek.valid && !!opponent.turned : G.mode === 'play' && G.hold && G.lockT <= 0;
+  const intro = G.phase === 'intro';
+  const ev = intro ? null : coach.update(dt, prog, online ? opponent : null);
+  const peeking = online ? G.hold && !!online.peek.valid && !!opponent.turned : !intro && G.mode === 'play' && G.hold && G.lockT <= 0;
   me.update(dt, peeking, !!(online && (own.turned || online.huddleIntent || online.fakeTurnIntent)));
   if (G.mode === 'play') {
     if (online) {
@@ -1176,6 +1188,8 @@ function tickActive(dt) {
         traceOnline('[online:main] carrier corrected during call', { round: online.round, offense: online.roles.offense });
       }
       syncOnlineHud();
+    } else if (intro) {
+      G.hold = false; G.watchT = 0; G.peekCounted = false; G.tellAt = -1; peekK = 0;
     } else {
       const rate = G.demo ? DEMO_RATE : 1;
       const clocks = advanceGameClocks({ matchTime: G.t, roundTime: G.pt, phase: G.phase, specialPaused: G.specialPause }, dt, rate, world.ts);
@@ -1243,7 +1257,7 @@ function paint() {
       ui.setScout(dist(p.type), (p.type === 'def' ? 'SCOUTING · where they attack' : 'SCOUTING · the lane they leave open') + (G.scout.real ? ' · real pro data, ' + G.scout.n + ' plays' : ' · sample data'));
       ui.setPeek(coach.sus ? 'sus' : coach.away ? 'away' : 'watch', G.hold && G.lockT <= 0, G.lockT > 0, G.phase === 'call');
       const show = peekK > 0.25; ui.el.clip.classList.toggle('on', show);
-      const pr = ui.el.pip.getBoundingClientRect(); world.pipRect = { x: pr.left, y: pr.top, w: pr.width, h: pr.height };
+      const pr = ui.el.pip.getBoundingClientRect(); world.pipRect = G.phase === 'intro' ? null : { x: pr.left, y: pr.top, w: pr.width, h: pr.height };
       if (show) { const r = upcoming(); ui.drawClipboard([{ ...play(r), k: G.intel[r] || 0 }, { ...play(r + 1), k: G.intel[r + 1] || 0 }]); }
     }
   } else world.pipRect = null;
@@ -1265,6 +1279,10 @@ function anyKeyStart() {
   if (G.mode === 'attract' || (G.mode === 'play' && G.demo) || (G.mode === 'over' && saved)) { newGame(false); return true; }
   return false;
 }
+function skipIntro() {
+  if (G.mode !== 'play' || G.phase !== 'intro' || pauseController.paused) return false;
+  return world.finishIntro(true);
+}
 function toggleMusic() { pauseController.touch(); setMusicMuted(!musicMuted); ui.setMusicMuted(musicMuted); }
 function toggleSound() { pauseController.touch(); setSoundMuted(!soundMuted); ui.setSoundMuted(soundMuted); }
 function togglePause() { return pauseController.toggle(G.mode === 'play' && !G.demo && !G.online); }
@@ -1279,11 +1297,12 @@ function setHold(on) {
     syncOnlineHud();
     return;
   }
-  if (G.mode === 'play' && !G.demo && (!pauseController.paused || !on)) G.hold = on;
+  if (G.mode === 'play' && !G.demo && (G.phase !== 'intro' || !on) && (!pauseController.paused || !on)) G.hold = on;
 }
 function courtPress(e) {
   unlock(); idleT = 0;
   if (pauseController.paused) return;
+  if (G.phase === 'intro') { skipIntro(); return; }
   if (G.mode === 'play' && G.demo) { anyKeyStart(); return; }
   if (G.mode !== 'play') { anyKeyStart(); return; }
   if (G.phase === 'play' && G.timingStage === 'block') { block(); return; }
@@ -1299,7 +1318,7 @@ addEventListener('keydown', (e) => {
   if (onlineMenuOpen) { handleOnlineKeydown(e); return; }
   if (e.code === 'KeyO' && ONLINE_URL && !KEYART && !Q.has('board') && (G.mode === 'load' || G.mode === 'attract')) { e.preventDefault(); openOnlinePanel(); return; }
   if (e.code === 'KeyF' && G.online && G.mode === 'play') { e.preventDefault(); fakeOnlineTurn(); return; }
-  if (e.code === 'KeyF' && G.mode !== 'over') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); return; }
+  if (e.code === 'KeyF' && G.mode !== 'over' && G.phase !== 'intro') { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {}); return; }
   if (G.mode === 'over' && G.online) return;
   if (G.mode === 'over' && !saved) {
     if (/^[a-zA-Z0-9]$/.test(e.key)) { G.name[G.ni] = e.key.toUpperCase(); G.ni = Math.min(2, G.ni + 1); sfx.tick(); }
@@ -1314,6 +1333,10 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyM') { toggleMusic(); return; }
   if (e.code === 'KeyN') { toggleSound(); return; }
   if (pauseController.paused) { blockSpaceWhilePaused(e, true); return; }
+  if (G.phase === 'intro') {
+    if (['Space', 'Enter', 'Digit1', 'Digit2', 'Digit3', 'Numpad1', 'Numpad2', 'Numpad3'].includes(e.code)) { e.preventDefault(); skipIntro(); }
+    return;
+  }
   if (G.mode === 'play' && G.demo) { e.preventDefault(); anyKeyStart(); return; }
   if (e.code === 'KeyH' && G.online) { e.preventDefault(); setOnlineHuddle(true); return; }
   if (e.code === 'Space' || e.key === 'Enter') {
@@ -1367,6 +1390,7 @@ ui.el.resume.addEventListener('click', () => pauseController.resume());
 ui.el.pauseMusic.addEventListener('click', toggleMusic);
 ui.el.pauseSound.addEventListener('click', toggleSound);
 ui.el.pauseQuit.addEventListener('click', toAttract);
+ui.el.introSkip.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); skipIntro(); });
 ui.el.name.forEach((b, i) => b.addEventListener('click', () => { if (saved) return; G.ni = i; const c = G.name[i].charCodeAt(0) - 65; G.name[i] = String.fromCharCode(65 + ((c < 0 || c > 25 ? 0 : c) + 1) % 26); drawName(); }));
 document.addEventListener('visibilitychange', () => {
   handleVisibilityChange(pauseController, document.visibilityState === 'hidden', G.mode === 'play' && !G.demo && !G.online);

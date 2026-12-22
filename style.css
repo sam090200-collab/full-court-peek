@@ -47,6 +47,8 @@ kbd{display:inline-block;min-width:1.7em;padding:.05em .45em;border-radius:.35em
 @keyframes pulse{50%{transform:translateX(-50%) scale(1.12)}}
 body.special-play #cards,body.special-play #peek,body.special-play #timing,body.special-play #onlineButtons{opacity:.14;filter:saturate(.35);pointer-events:none;transition:opacity .2s,filter .2s}
 body.special-play #call{opacity:.28;transition:opacity .2s}
+body.intro #cards,body.intro #peek,body.intro #onlineButtons,body.intro #call,body.intro #pip,body.intro #scout{opacity:0;pointer-events:none;transition:opacity .35s ease}
+body.intro #score{opacity:1}
 #peek{position:absolute;right:2.4vw;bottom:calc(3vh + var(--music-clearance));width:clamp(110px,22vh,210px);height:clamp(110px,22vh,210px);border-radius:50%;pointer-events:auto;background:var(--bad);color:#fff;box-shadow:0 1vh 0 rgba(0,0,0,.45);display:grid;place-content:center;gap:.3vh;transition:background .15s,transform .08s}
 #peek b{font-size:clamp(20px,4.4vh,42px);font-weight:900;letter-spacing:.06em}#peek span{font-size:clamp(11px,1.8vh,16px);opacity:.9}
 #peek.safe{background:var(--ok);color:#03200f}#peek.sus{background:var(--warn);color:#231a00;animation:shake .12s infinite}
@@ -59,6 +61,13 @@ body.special-play #call{opacity:.28;transition:opacity .2s}
 #pop.flame.show{top:50%;animation:flame-pop 1.5s both}
 #pop.flame small{-webkit-text-fill-color:#fff5d5;text-shadow:0 .12em .2em rgba(110,24,0,.8)}
 @keyframes flame-pop{0%{opacity:0;transform:translate(-50%,-50%) scale(.4)}14%{opacity:1;transform:translate(-50%,-50%) scale(1.12)}24%{transform:translate(-50%,-50%) scale(1)}82%{opacity:1;transform:translate(-50%,-50%) scale(1)}100%{opacity:0;transform:translate(-50%,-54%) scale(1)}}
+#introCaption{position:absolute;left:50%;bottom:20vh;min-width:min(54vw,620px);padding:1vh 3vw 1.2vh;transform:translate(-50%,1.2vh);border-bottom:.6vh solid #fff;border-radius:1.2vh;background:rgba(11,16,32,.88);text-align:center;opacity:0;pointer-events:none;transition:opacity .4s ease,transform .4s ease}
+#introCaption.us{border-color:var(--us)}#introCaption.them{border-color:var(--them)}
+#introCaption.show{transform:translate(-50%,0);opacity:1}
+#introTitle{display:block;font-size:clamp(28px,6vh,60px);font-weight:900;letter-spacing:.1em}
+#introNumbers{display:block;font-size:clamp(14px,2.4vh,23px);font-weight:800;letter-spacing:.12em;opacity:.82}
+#introSkip{position:fixed;z-index:12;right:2.4vw;bottom:2vh;padding:.55vh 1vw;border:1px solid rgba(255,255,255,.4);border-radius:1vh;background:rgba(11,16,32,.82);font-size:clamp(11px,1.8vh,16px);font-weight:850;letter-spacing:.12em;pointer-events:auto}
+#introSkip:focus-visible{outline:2px solid #fff;outline-offset:3px}
 .special-flash{position:fixed;inset:0;z-index:39;pointer-events:none;opacity:0;background:radial-gradient(ellipse at center,rgba(255,244,204,.96),rgba(255,129,24,.82) 48%,rgba(255,89,15,.34));mix-blend-mode:screen}
 .special-flash.active{animation:flame-flash .12s ease-out both}
 @keyframes flame-flash{0%{opacity:0}18%{opacity:1}100%{opacity:0}}
@@ -101,6 +110,7 @@ body.board #sound{display:none}
 body.board #loadProgress{display:none}
 body.board .lb{font-size:clamp(18px,4.4vh,44px);min-width:min(900px,92vw)}
 @media (max-aspect-ratio:1/1){.how{grid-template-columns:1fr}#call{top:12vh;left:50%;transform:translateX(-50%);min-width:92vw}#cards{bottom:calc(5vh + clamp(110px,22vh,210px) + var(--music-clearance))}#peek{right:50%;bottom:calc(3vh + var(--music-clearance));transform:translateX(50%)}#peek.held{transform:translateX(50%) scale(.93)}}
+@media (max-aspect-ratio:1/1){#introCaption{bottom:20vh;min-width:min(86vw,620px)}}
 @media (max-aspect-ratio:1/1){#timing{bottom:calc(5vh + clamp(110px,22vh,210px) + var(--music-clearance) + clamp(86px,16vh,150px));width:min(88vw,620px)}}
 
 /* ---------- 封面：以球場 3D 場景作為角色主視覺 ---------- */

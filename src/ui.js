@@ -14,6 +14,7 @@ export const el = {
   attract: $('attract'), start: $('start'), loading: $('loading'), progress: $('loadProgress'), bootLabel: $('bootLabel'), lbMini: $('lbMini'),
   onlineEntry: $('onlineEntry'), onlineOverlay: $('onlineOverlay'), onlineStatus: $('onlineStatus'), onlineMatchNote: $('onlineMatchNote'), onlineNicknamePane: $('onlineNicknamePane'), onlineName: [...document.querySelectorAll('.online-letter')], onlineNickContinue: $('onlineNickContinue'), onlineOptions: $('onlineOptions'), onlineChangeNickname: $('onlineChangeNickname'), onlineNicknameLabel: $('onlineNicknameLabel'), quickMatch: $('quickMatch'), cancelQueue: $('cancelQueue'), createRoom: $('createRoom'), shareRoomCode: $('shareRoomCode'), roomCodeValue: $('roomCodeValue'), copyRoomCode: $('copyRoomCode'), joinRoomCode: $('joinRoomCode'), joinRoom: $('joinRoom'), refreshProRooms: $('refreshProRooms'), proRooms: $('proRooms'), hostPlayerName: $('hostPlayerName'), hostAdminCode: $('hostAdminCode'), hostProRoom: $('hostProRoom'), onlineBack: $('onlineBack'),
   onlineHow: $('onlineHow'), onlineButtons: $('onlineButtons'), huddle: $('huddle'), fake: $('fake'), energy: $('energy'), energyFill: $('energyFill'), energyPct: $('energyPct'), connectionNotice: $('connectionNotice'),
+  introCaption: $('introCaption'), introTitle: $('introTitle'), introNumbers: $('introNumbers'), introSkip: $('introSkip'),
   over: $('over'), ovT: $('ovT'), ovS: $('ovS'), ovR: $('ovR'), ovK: $('ovK'), nmUs: $('nmUs'), nmThem: $('nmThem'), demoTag: $('demoTag'), entry: $('entry'), name: [...$('name').children], lbFull: $('lbFull'), again: $('again'), onlineRematch: $('onlineRematch'), onlineBackTitle: $('onlineBackTitle'),
 };
 let specialFlash = null, specialFlashTimer = 0;
@@ -109,6 +110,19 @@ export function setSoundMuted(m) {
 }
 export function setPauseAvailable(available) {
   el.pause.hidden = !available;
+}
+export function setIntro(active) {
+  document.body.classList.toggle('intro', !!active);
+  el.introSkip.hidden = !active;
+  if (!active) el.introCaption.classList.remove('show', 'us', 'them');
+}
+export function setIntroShot(shot, numbers) {
+  if (shot >= 2) { el.introCaption.classList.remove('show'); return; }
+  el.introTitle.textContent = shot === 0 ? 'HOME' : 'RIVALS';
+  el.introNumbers.textContent = numbers.map((number) => `#${number}`).join(' · ');
+  el.introCaption.classList.toggle('us', shot === 0);
+  el.introCaption.classList.toggle('them', shot === 1);
+  el.introCaption.classList.add('show');
 }
 export function setPaused(paused) {
   el.pauseOverlay.hidden = !paused;

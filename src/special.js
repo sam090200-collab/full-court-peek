@@ -72,7 +72,7 @@ export function createParticlePool(lowQuality = false) {
 }
 
 export function advanceGameClocks({ matchTime = 0, roundTime = 0, phase = 'call', specialPaused = false }, dt, rate = 1, timeScale = 1) {
-  if (specialPaused) return { matchTime, roundTime };
+  if (specialPaused || phase === 'intro') return { matchTime, roundTime };
   const elapsed = dt * rate;
   return { matchTime: matchTime + elapsed, roundTime: roundTime + (phase === 'play' ? elapsed * timeScale : elapsed) };
 }
