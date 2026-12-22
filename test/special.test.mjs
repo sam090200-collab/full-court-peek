@@ -18,14 +18,55 @@ const {
 const mainSource = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
 const worldSource = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
 
-test('pickSpecial chooses only made three-pointers or perfect made twos', () => {
+test('pickSpecial chooses lane-specific PERFECT specials only for made shots', () => {
   assert.equal(pickSpecial({ three: true, timing: 'bad', made: true }), 'flame3');
   assert.equal(pickSpecial({ three: true, timing: 'perfect', made: false }), null);
   assert.equal(pickSpecial({ three: false, timing: 'perfect', made: true }), 'dunk360');
+  assert.equal(pickSpecial({ timing: 'perfect', made: true, lane: 0 }), 'flame3');
+  assert.equal(pickSpecial({ timing: 'perfect', made: true, lane: 2 }), 'flame3');
+  assert.equal(pickSpecial({ timing: 'perfect', made: true, lane: 1 }), 'dunk360');
   assert.equal(pickSpecial({ three: false, timing: 'normal', made: true }), null);
   assert.equal(pickSpecial({ three: false, timing: 'perfect', made: false }), null);
   assert.equal(pickSpecial({ timing: 'perfect', made: true }), 'dunk360');
   assert.equal(pickSpecial(), null);
+});
+
+test('aimAt hides markers and endAim restores markers and every actor visibility', () => {
+  const marker = (visible = true) => ({ visible });
+  const actor = (overrides = {}) => ({
+    root: { visible: true }, homeMark: marker(), teamMark: marker(), openMark: marker(), openRing: marker(), ...overrides,
+  });
+  const players = [actor(), actor({ root: { visible: false }, homeMark: marker(false) }), actor()];
+  const world = Object.create(World.prototype);
+  Object.assign(world, { actors: players, us: [players[0], players[1]], them: [players[2]], camMode: 'wide' });
+
+  world.aimAt('shoot', 0, 'us');
+  assert.equal(world.camMode, 'aim');
+  assert.ok(players.every((player) => [player.homeMark, player.teamMark, player.openMark, player.openRing].every((item) => !item.visible)));
+  players.forEach((player) => { player.root.visible = false; });
+  world.endAim();
+
+  assert.equal(world.aim, null);
+  assert.equal(world.camMode, 'shot');
+  assert.ok(players.every((player) => player.root.visible), 'every actor becomes visible when aim ends');
+  assert.deepEqual(players.map((player) => player.homeMark.visible), [true, false, true], 'marker visibility is restored to its prior state');
+  assert.ok(players.every((player) => player.teamMark.visible && player.openMark.visible && player.openRing.visible));
+});
+
+test('clearSpecialEffects ends an active aim and restores its markers and actors', () => {
+  const player = {
+    root: { visible: true }, homeMark: { visible: true }, teamMark: { visible: true },
+    openMark: { visible: true }, openRing: { visible: true },
+  };
+  const world = Object.create(World.prototype);
+  Object.assign(world, { actors: [player], us: [player], them: [], camMode: 'wide' });
+  world.aimAt('block', 1);
+  player.root.visible = false;
+  world.clearSpecialEffects();
+
+  assert.equal(world.aim, null);
+  assert.equal(player.root.visible, true);
+  assert.ok([player.homeMark, player.teamMark, player.openMark, player.openRing].every((item) => item.visible));
 });
 
 test('flame and celebration particles share one soft circular texture', () => {

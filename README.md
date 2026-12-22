@@ -6,7 +6,7 @@ You are the coach. While the rival coach looks away, **hold SPACE to peek at his
 Let go before he turns around: two technical fouls and you are ejected.
 
 - One game is 150 seconds.
-- **Power cards** (press 4, two of each per game): on offense a *3-pointer* (+3 if you hit the open lane, nothing if not); on defense a *double team* (guess right and it's a steal plus a +2 fast break, guess wrong and they get an open three).
+- **PERFECT shots:** a flaming three from the left or right lane, or a 360 dunk from the middle.
 - On offense, attack the lane the rival left open. On defense, guard the lane they will attack.
 - Scores are kept in a local leaderboard (no network needed). Open `?board` on a second screen to show it.
 

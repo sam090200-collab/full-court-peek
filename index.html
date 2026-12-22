@@ -41,7 +41,7 @@
   <div id="connectionNotice" role="status" aria-live="polite" hidden></div>
   <div id="pip"><b id="pipT">WATCHING YOU</b><i>RIVAL COACH</i></div>
   <div id="timing" hidden aria-label="Shot timing">
-    <b>1 / 2 / 3 OR CLICK</b>
+    <b id="timingTitle">SHOOT!</b>
     <div id="timingBar"><i id="timingNeedle"></i></div>
     <span>NO GOOD</span><span>GOOD</span><span>PERFECT</span><span>GOOD</span><span>NO GOOD</span>
   </div>
@@ -71,7 +71,7 @@
     <p class="tag">You're the coach. Steal the rival's plays — just don't get caught.</p>
     <ol class="how">
     <li><b>PEEK</b> Hold <kbd>SPACE</kbd> while the rival coach looks away to read his clipboard.</li>
-    <li><b>CALL</b> Press <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> to send your team left, middle or right. <kbd>4</kbd> plays a power card: a 3-pointer on offense, a double team on defense (2 each).</li>
+    <li><b>CALL</b> Press <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> to send your team left, middle or right. PERFECT shots become a 360 slam or a flaming three.</li>
     <li><b>DON'T GET CAUGHT</b> Let go before he turns around. Two technical fouls and you're out.</li>
     <li><b>PASS + SHOOT</b> PASS to the open man · tap on time for PERFECT · BLOCK on time on defense. <span id="onlineHow" hidden>ONLINE: hold <kbd>H</kbd> to HUDDLE · press <kbd>F</kbd> for a FAKE TURN.</span></li>
     </ol>
@@ -92,7 +92,7 @@
   </div>
   <p id="bootLabel" class="boot-label">Chalking the lines…</p>
   <p class="boot-tip"><i>Coach's note</i> Peek only while his back is turned.</p>
-  <p class="boot-skip">Press <kbd>SPACE</kbd> any time — we tip off the moment it's ready.</p>
+  <button id="bootEnter" class="boot-enter" type="button">PRESS ANY KEY</button>
   <p class="boot-foot">A HAVENBY MINI GAME · 心宅</p>
 </section>
 

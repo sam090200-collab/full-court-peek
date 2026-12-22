@@ -10,7 +10,7 @@ export const el = {
   call: $('call'), callT: $('callT'), callS: $('callS'), bar: $('bar').firstElementChild,
   cards: $('cards'), card: [...document.querySelectorAll('.card[data-lane]')], pw: $('pw'), pwT: $('pwT'), pwN: $('pwN'), pwS: $('pwS'), pct: [...document.querySelectorAll('.card .pct')], scout: $('scout'), peek: $('peek'), pop: $('pop'),
   clip: $('clip'), clipC: $('clipC'), vig: $('vig'), pip: $('pip'), pipT: $('pipT'),
-  timing: $('timing'), timingNeedle: $('timingNeedle'), timingLabels: [...document.querySelectorAll('#timing span')],
+  timing: $('timing'), timingNeedle: $('timingNeedle'), timingTitle: $('timingTitle'), timingLabels: [...document.querySelectorAll('#timing span')],
   attract: $('attract'), start: $('start'), loading: $('loading'), progress: $('loadProgress'), bootLabel: $('bootLabel'), lbMini: $('lbMini'),
   onlineEntry: $('onlineEntry'), onlineOverlay: $('onlineOverlay'), onlineStatus: $('onlineStatus'), onlineMatchNote: $('onlineMatchNote'), onlineNicknamePane: $('onlineNicknamePane'), onlineName: [...document.querySelectorAll('.online-letter')], onlineNickContinue: $('onlineNickContinue'), onlineOptions: $('onlineOptions'), onlineChangeNickname: $('onlineChangeNickname'), onlineNicknameLabel: $('onlineNicknameLabel'), quickMatch: $('quickMatch'), cancelQueue: $('cancelQueue'), createRoom: $('createRoom'), shareRoomCode: $('shareRoomCode'), roomCodeValue: $('roomCodeValue'), copyRoomCode: $('copyRoomCode'), joinRoomCode: $('joinRoomCode'), joinRoom: $('joinRoom'), refreshProRooms: $('refreshProRooms'), proRooms: $('proRooms'), hostPlayerName: $('hostPlayerName'), hostAdminCode: $('hostAdminCode'), hostProRoom: $('hostProRoom'), onlineBack: $('onlineBack'),
   onlineHow: $('onlineHow'), onlineButtons: $('onlineButtons'), huddle: $('huddle'), fake: $('fake'), energy: $('energy'), energyFill: $('energyFill'), energyPct: $('energyPct'), connectionNotice: $('connectionNotice'),
@@ -149,7 +149,7 @@ export function setCall(type, phase, power, round = 0) {
     card.classList.remove('open', 'sel', 'intel', 'no');
   });
   setOffenseMode(null);
-  el.callT.textContent = (type === 'off' ? 'YOUR BALL' : 'DEFENSE') + (power ? (type === 'off' ? ' · 3-POINTER' : ' · DOUBLE TEAM') : '');
+  el.callT.textContent = (type === 'off' ? 'YOUR BALL' : 'DEFENSE') + (power && type === 'off' ? ' · ON FIRE +1' : '');
   el.callS.textContent = round
     ? `ROUND ${round} · ${type === 'off' ? 'ATTACK A LANE' : 'GUARD A LANE'} · ENTER LOCK · H HUDDLE · F FAKE TURN`
     : type === 'off' ? 'Attack the lane they left OPEN' : 'Guard the lane they will ATTACK';
@@ -169,10 +169,22 @@ export function setOffenseMode(stage, openLane = -1) {
     c.disabled = unavailable;
   });
 }
+/** 按下去之後，能量條停在那一格亮一下再收掉 */
+export function freezeTiming(progress, result) {
+  const old = document.getElementById('timingGhost'); if (old) old.remove();
+  const ghost = el.timing.cloneNode(true); ghost.id = 'timingGhost'; ghost.hidden = false; ghost.className = 'frozen ' + result;
+  ghost.querySelectorAll('[id]').forEach((n) => { n.className = n.id; n.removeAttribute('id'); });
+  ghost.querySelector('.timingNeedle').style.left = Math.max(0, Math.min(1, progress)) * 100 + '%';
+  el.timing.parentNode.append(ghost); setTimeout(() => ghost.remove(), 520);
+}
 export function setShotTiming(progress, visible, defense = false) {
   el.timing.hidden = !visible;
   const labels = defense ? ['FOUL', 'CONTEST', 'STUFF', 'CONTEST', 'FOUL'] : ['NO GOOD', 'GOOD', 'PERFECT', 'GOOD', 'NO GOOD'];
+  const title = defense ? 'BLOCK! STOP IN THE GREEN' : 'SHOOT! STOP IN THE GREEN';
+  if (el.timingTitle.textContent !== title) el.timingTitle.textContent = title;
   el.timingLabels.forEach((label, i) => { if (label.textContent !== labels[i]) label.textContent = labels[i]; });
+  document.body.classList.toggle('aiming', !!visible);
+  if (visible) { el.timing.dataset.kind = defense ? 'block' : 'shoot'; el.timing.classList.toggle('hot', progress >= 0.425 && progress <= 0.575); }
   if (visible) el.timingNeedle.style.left = Math.max(0, Math.min(1, progress)) * 100 + '%';
 }
 export function setBar(k) { el.bar.style.transform = `scaleX(${Math.max(0, Math.min(1, k))})`; }

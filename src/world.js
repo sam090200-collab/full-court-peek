@@ -7,6 +7,7 @@ import { RoomEnvironment } from '../vendor/environments/RoomEnvironment.js';
 import { BLOOM_LAYER, gradeEnabledFromSearch, PostProcessing } from './postprocessing.js';
 import { createTrainingVest } from './vest.js';
 import { automaticPassLane, openWindow, PASS_DEADLINE, passIsOpen } from './offense.js';
+const AIM = { side: 2.5, back: 2.3, y: 1.5, look: 1.05, fov: 40, blockSide: 4.0, clear: 3.2, blockBack: 4.1, blockLook: 1.45 };
 import { createCoverPoseState, updateCoverPoseState, KEYART_CAMERA, KEYART_PLAYER_POSITIONS } from './keyart.js';
 import { ONLINE_TEAM_NUMBERS } from './online-teams.js';
 import { createParticlePool, createSeededRandom, pickSpecial, specialSeed } from './special.js';
@@ -920,6 +921,7 @@ export class World {
       if (a.openRing) a.openRing.visible = false;
     }
     if (!active) {
+      this.ball.mesh.visible = this.ball.blob.visible = true;
       if (this.ball.owner === this.us[1]) this.ball.hold(this.us[1], true);
       this.coverPoses.forEach((rig) => { if (rig.icon) rig.icon.visible = false; });
       return;
@@ -930,7 +932,7 @@ export class World {
       if (i === 1) a.setPassPose(null, 'side', 0);
     });
     this.them.forEach((a) => { a.mv = null; a.faceTo(null); });
-    this.ball.attachToHand(this.us[1], this.coverBallOffset);
+    this.ball.hold(this.us[1], false); this.ball.mesh.visible = this.ball.blob.visible = false;
     this.dPos.copy(this.keyartCamera.pos); this.dAt.copy(this.keyartCamera.at); this.dFov = this.keyartCamera.fov;
     this.cam.position.copy(this.keyartCamera.pos); this.cam.lookAt(this.keyartCamera.at); this.cam.fov = this.keyartCamera.fov; this.cam.updateProjectionMatrix();
   }
@@ -1355,6 +1357,7 @@ export class World {
     return true;
   }
   clearSpecialEffects() {
+    this.endAim();
     this.finishDunk360(false); this.finishFlameThree(true); this.slowEffect = null; this.slow = 0; this.ts = 1;
     this.fxLife = 0; if (this.fx) this.fx.material.opacity = 0;
   }
@@ -1457,6 +1460,16 @@ export class World {
     if (this.shotFocus?.actor === actor) { this.shotFocus.target = 1; return; }
     this.clearShotFocus();
     this.shotFocus = { actor, scale: actor.root.scale.clone(), amount: 0, target: 1 };
+  }
+  /** 出手／防守計時：鏡頭直接切到近景。kind：'shoot' 看出手的人；'block' 看防守者和出手的人 */
+  aimAt(kind, lane, team = 'us') {
+    const O = team === 'us' ? this.us : this.them, D = team === 'us' ? this.them : this.us, side = lane === 2 ? -1 : 1;
+    this.aim = { kind, shooter: O[lane] || O[1], guard: D[lane] || D[1], side, cut: true };
+    this.camMode = 'aim'; this.setSpecialMarkersVisible(false);
+  }
+  endAim() {
+    if (!this.aim) return;
+    this.aim = null; this.actors.forEach((o) => { o.root.visible = true; }); this.setSpecialMarkersVisible(true); if (this.camMode === 'aim') this.camMode = 'shot';
   }
   clearShotFocus(actor = null) {
     if (!this.shotFocus || actor && this.shotFocus.actor !== actor) return;
@@ -1978,6 +1991,19 @@ export class World {
     } else if (m === 'celebrate' && this.star) {
       const s = this.star.pos; this.celA += rdt * 0.35;
       want.set(s.x + Math.sin(this.celA) * 3.9, 1.5, Math.max(s.z + Math.cos(this.celA) * 3.9, HOOP.z + 2.5)); wat.set(s.x, 1.3, s.z); fov = 38; rate = 6;
+    } else if (m === 'aim' && this.aim) {
+      const s = this.aim, p = s.shooter.pos, q = s.guard.pos, dx = HOOP.x - p.x, dz = HOOP.z - p.z, d = Math.hypot(dx, dz) || 1, fx = dx / d, fz = dz / d;
+      if (s.kind === 'shoot') {
+        want.set(p.x + fz * s.side * -AIM.side - fx * AIM.back, AIM.y, p.z + fx * s.side * AIM.side - fz * AIM.back);
+        wat.set(p.x + fx * 0.5, p.y + AIM.look, p.z + fz * 0.5); fov = AIM.fov;
+      } else {
+        const mx = (p.x + q.x) / 2, mz = (p.z + q.z) / 2;
+        want.set(mx + s.side * AIM.blockSide, AIM.y, mz + AIM.blockBack); wat.set(mx, AIM.blockLook, mz); fov = AIM.fov;
+      }
+      rate = 9;
+      if (s.cut) { s.cut = false; this.dPos.copy(want); this.dAt.copy(wat); this.dFov = fov + 7; }
+      // 站在鏡頭前面擋住畫面的其他球員先藏起來，endAim 會放回來
+      for (const o of this.actors) if (o !== s.shooter && o !== s.guard) o.root.visible = Math.hypot(o.pos.x - want.x, o.pos.z - want.z) > AIM.clear;
     } else if (m === 'special' && this.specialCamera) {
       const special = this.specialCamera;
       if (special.targetKind === 'shooter' || special.targetKind === 'dunkCharge') {

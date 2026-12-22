@@ -67,6 +67,7 @@ function updateSoundGain() {
   if (master) master.gain.value = muted || soundMuted ? 0 : 0.5;
   if ((muted || soundMuted) && ac && musicDuck) { musicDuck.gain.cancelScheduledValues(ac.currentTime); musicDuck.gain.setTargetAtTime(1, ac.currentTime, 0.025); }
 }
+export function audioRunning() { return ac?.state === 'running'; }
 export function setMuted(m) { muted = !!m; updateSoundGain(); }
 export function getMusicTrack() { return selectedMusic; }
 export function setMusicTrack(track) {
@@ -130,6 +131,22 @@ export const sfx = {
   whistle() { for (const w of [0, 0.34]) { tone('sine', 2850, 2700, 0.26, 0.28, w); tone('sine', 3050, 2950, 0.26, 0.2, w); noise(3000, 6, 0.26, 0.12, w); } },
   buzzer() { tone('sawtooth', 196, 196, 1.0, 0.3); tone('square', 199, 199, 1.0, 0.16); },
   start() { tone('triangle', 440, 440, 0.12, 0.3); tone('triangle', 660, 660, 0.12, 0.3, 0.14); tone('triangle', 880, 880, 0.25, 0.3, 0.28); },
+  gaugeTick(k) { tone('triangle', 260 + k * 620, 300 + k * 680, 0.07, 0.3); tone('square', 520 + k * 1240, 520 + k * 1240, 0.025, 0.05); },
+  gaugePerfect() { tone('sine', 1320, 1320, 0.16, 0.34); tone('triangle', 1980, 1980, 0.12, 0.16, 0.02); },
+  gaugeStop(result) {
+    if (result === 'perfect') [784, 988, 1318, 1568].forEach((f, i) => tone('triangle', f, f, 0.26, 0.28, i * 0.045));
+    else if (result === 'normal') { tone('triangle', 523, 659, 0.12, 0.28); noise(1500, 1, 0.06, 0.14); }
+    else tone('sawtooth', 190, 85, 0.3, 0.26);
+  },
+  /** 開場音效：球彈三下越彈越快 → 刷網 → 和弦＋觀眾歡呼 */
+  opening() {
+    [0, 0.26, 0.45].forEach((w, i) => { tone('sine', 165 + i * 15, 58, 0.14, 0.62, w); noise(850, 1, 0.05, 0.14, w); });
+    noise(700, 0.6, 0.34, 0.16, 0.58, 'bandpass', 3400);
+    noise(5200, 0.7, 0.34, 0.3, 0.9, 'highpass', 1800);
+    [[392, 0.92], [523, 1.02], [659, 1.12], [784, 1.24]].forEach(([f, w]) => { tone('triangle', f, f, 0.34, 0.26, w); tone('square', f / 2, f / 2, 0.2, 0.06, w); });
+    [523, 659, 784, 1047].forEach((f) => tone('triangle', f, f, 1.1, 0.17, 1.38));
+    noise(1100, 0.5, 1.7, 0.28, 1.34); noise(2300, 0.8, 1.4, 0.16, 1.42);
+  },
   chime() { tone('sine', 880, 880, 0.12, 0.2); tone('sine', 1320, 1320, 0.2, 0.2, 0.09); },
   power(on) { if (on) { tone('sawtooth', 220, 880, 0.22, 0.16); tone('triangle', 660, 1320, 0.25, 0.2, 0.05); } else tone('triangle', 600, 300, 0.12, 0.16); },
   reveal() { tone('sine', 1320, 1760, 0.12, 0.18); },

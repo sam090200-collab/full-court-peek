@@ -16,7 +16,7 @@ test('a correct normal defense waits for the timing result, then awards only a g
   assert.deepEqual(noPress, { timing: true, outcome: 'contest', us: 0, them: 0 });
   assert.deepEqual(defensePlayResult(true, false, shotResult(0.5)), { timing: true, outcome: 'stuffed', us: 1, them: 0 });
   assert.deepEqual(defensePlayResult(true, false, shotResult(0.1)), { timing: true, outcome: 'foul', us: 0, them: 1 });
-  assert.equal(SHOT_WINDOW, 0.8);
+  assert.equal(SHOT_WINDOW, 1.0);
 
   assert.match(main, /G\.timingStage = 'block'; G\.shotStart = G\.pt/);
   assert.match(main, /world\.resolveDefenseTiming\(outcome\.outcome\)/);
@@ -48,10 +48,11 @@ test('a wrong call keeps the rival score and exposes no timing; DOUBLE TEAM keep
   assert.match(main, /G\.them \+= pts/);
 });
 
-test('defensive timing accepts lane taps but leaves SPACE assigned to peek, and the card says BLOCK', () => {
+test('defensive timing accepts lane taps and SPACE stops the gauge while remaining assigned to peek outside it', () => {
   assert.match(main, /G\.timingStage === 'block'\) block\(\)/);
   assert.match(main, /if \(G\.phase === 'play' && G\.timingStage === 'block'\) \{ block\(\); return; \}/);
-  assert.match(main, /if \(e\.code === 'Space' \|\| e\.key === 'Enter'\)[\s\S]*setHold\(true\)/);
+  assert.match(main, /e\.code === 'Space' && G\.mode === 'play' && G\.phase === 'play' && !G\.demo[\s\S]*G\.timingStage === 'block'\) \{ block\(\); return; \}/);
+  assert.match(main, /if \(e\.code === 'Space'\) \{ if \(!anyKeyStart\(\)\) setHold\(true\); \}/);
   assert.match(ui, /block \? 'BLOCK' : LANES\[i\]/);
   assert.match(html, /PASS to the open man · tap on time for PERFECT · BLOCK on time on defense/);
 });

@@ -1,5 +1,5 @@
 export const PASS_DEADLINE = 1.8;
-export const SHOT_WINDOW = 0.8;
+export const SHOT_WINDOW = 1.0;
 export const OPEN_DURATION = 0.55;
 
 const clamp01 = (value) => Math.max(0, Math.min(1, value));

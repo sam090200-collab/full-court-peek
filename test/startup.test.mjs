@@ -10,6 +10,7 @@ const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
 test('start control stays available during loading and queues one start until warmup finishes', () => {
   assert.match(html, /<button id="start" class="big">/);
   assert.doesNotMatch(html.match(/<button id="start"[^>]*>/)[0], /disabled/);
+  assert.match(html, /<button id="bootEnter" class="boot-enter" type="button">PRESS ANY KEY<\/button>/);
   assert.match(main, /Warming up/);
 
   const starts = [];
@@ -36,7 +37,9 @@ test('online readiness waits for loaded models and prepared scene, then TIP-OFF 
   assert.ok(readySend > readyAfterLoad, 'online ready is sent after asset readiness');
   assert.doesNotMatch(beginMatch, /newOnlineGame\(\)/, 'matching does not bypass the server countdown');
   assert.match(gameStart, /newOnlineGame\(\)/, 'TIP-OFF starts only on the server game_start event');
-  assert.match(main, /new DeferredStart\(\(\) => \{ document\.body\.classList\.add\('booted'\); if \(!G\.online\) newGame\(false\); \}\)/, 'queued single-player starts cannot interrupt an online match');
+  assert.match(main, /const startGate = new DeferredStart\(enterTitle\)/, 'the gate reveals the loaded attract screen rather than starting a game');
+  assert.match(main, /function enterTitle\(\)[\s\S]*?if \(G\.online \|\| G\.mode !== 'load'\) return;[\s\S]*?G\.mode = 'attract'; idleT = 0; sfx\.opening\(\)/,
+    'a queued start reveals the title and plays the opening sound without interrupting an online match');
   assert.match(main, /LOADING TIMEOUT · A PLAYER DID NOT FINISH LOADING/);
 });
 
@@ -54,9 +57,16 @@ test('boot and attract HTML place the start controls on the sheet and leaderboar
 test('boot progress, visibility, errors, and special display modes are wired', () => {
   assert.match(main, /const bootStartedAt = performance\.timeOrigin \|\| Date\.now\(\)/);
   assert.match(main, /const remaining = 1000 - \(Date\.now\(\) - bootStartedAt\)/, 'the boot screen stays up for at least one second from page start');
-  assert.match(main, /startGate\.markReady\(\);[\s\S]*?document\.body\.classList\.add\('booted'\)/, 'successful attract startup reveals the game');
-  assert.match(main, /const startGate = new DeferredStart\(\(\) => \{ document\.body\.classList\.add\('booted'\);/,
-    'a queued start reveals the match immediately when readiness flushes');
+  assert.match(main, /startGate\.markReady\(\);[\s\S]*?document\.body\.classList\.add\('boot-ready'\)/, 'successful startup presents the press-any-key gate');
+  assert.match(main, /if \(Q\.has\('test'\) \|\| Q\.has\('auto'\) \|\| KEYART \|\| G\.online\) startGate\.request\(\)/,
+    'test and special display modes skip the interactive gate');
+  assert.match(main, /if \(audioRunning\(\)\) startGate\.request\(\); \}, 150\)/, 'supported kiosk autoplay can enter the title automatically');
+  assert.match(main, /setTimeout\(\(\) => startGate\.request\(\), 20000\)/, 'the gate continues automatically after twenty seconds');
+  assert.match(main, /document\.getElementById\('boot'\)\.addEventListener\('pointerdown'/, 'a click on the boot screen can enter the title');
+  const keydown = main.slice(main.indexOf("addEventListener('keydown'"), main.indexOf("addEventListener('keyup'"));
+  assert.match(keydown, /if \(G\.mode === 'load' && anyKeyStart\(\)\) return;/, 'any first key can enter through the boot gate');
+  assert.ok(keydown.indexOf("if (e.code === 'KeyO'") < keydown.indexOf("if (G.mode === 'load' && anyKeyStart())"), 'the online shortcut remains available');
+  assert.match(html, /<button id="bootEnter" class="boot-enter" type="button">PRESS ANY KEY<\/button>/);
   assert.match(main, /document\.body\.classList\.add\('boot-error'\); ui\.el\.bootLabel\.textContent/);
   assert.match(html, /document\.body\.classList\.add\('boot-error'\);document\.getElementById\('bootLabel'\)\.textContent=message/);
   assert.match(css, /body\.keyart #boot,body\.board #boot\{display:none\}/);

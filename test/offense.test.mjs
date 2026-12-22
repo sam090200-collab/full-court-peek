@@ -73,7 +73,8 @@ test('open-lane card flashes green and resolving a play clears the peek-only hin
 });
 
 test('shot timing distinguishes red, yellow, green and the no-input timeout', () => {
-  assert.equal(SHOT_WINDOW, 0.8);
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  assert.equal(SHOT_WINDOW, 1.0);
   assert.equal(shotResult(0.1), 'bad');
   assert.equal(shotResult(0.3), 'normal');
   assert.equal(shotResult(0.5), 'perfect');
@@ -81,6 +82,8 @@ test('shot timing distinguishes red, yellow, green and the no-input timeout', ()
   assert.equal(shotResult(0.9), 'bad');
   assert.equal(shotResult(1.1), 'bad');
   assert.equal(shotResult(1, true), 'normal');
+  assert.match(main, /if \(G\.timingStage === 'shoot'\) \{ shoot\(\); return; \}/, 'SPACE stops the shot gauge');
+  assert.match(main, /if \(G\.timingStage === 'block'\) \{ block\(\); return; \}/, 'SPACE also stops the block gauge');
 });
 
 test('perfect adds one point to regular and three-pointer shots; red is always zero', () => {

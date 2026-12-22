@@ -1,9 +1,10 @@
 export const MAX_SPECIAL_PARTICLES = 400;
 
-export function pickSpecial({ three = false, timing = null, made = false } = {}) {
+export function pickSpecial({ three = false, timing = null, made = false, lane = 1 } = {}) {
   if (!made) return null;
   if (three) return 'flame3';
-  return timing === 'perfect' ? 'dunk360' : null;
+  if (timing !== 'perfect') return null;
+  return lane === 1 ? 'dunk360' : 'flame3';
 }
 
 export function createSeededRandom(seed) {

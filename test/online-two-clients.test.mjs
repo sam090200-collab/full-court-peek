@@ -118,21 +118,21 @@ test('the client shows the server score as soon as round_result arrives and neve
   assert.match(handler, /setTimeout\(\(\) => showOnlineRoundResult\(message, play\), 4500\)/);
 });
 
-test('a correct non-double-team defense makes the offense wait for the authoritative shot result', async () => {
+test('a correct defense makes the offense wait for the authoritative shot result', async () => {
   const { readFileSync } = await import('node:fs');
   const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
   const offenseShot = main.slice(main.indexOf('function shoot('), main.indexOf('function block('));
   assert.match(offenseShot, /const timedDefense = activePlay\.guarded && !activePlay\.defensePower/);
   assert.match(offenseShot, /waitForOutcome:\s*activePlay\.guarded/);
   assert.match(offenseShot, /if \(!activePlay\.offensePower \|\| activePlay\.guarded\)/,
-    'a guarded 3-POINTER still starts its suspended shot animation');
+    'a guarded shot still starts its suspended shot animation');
   assert.match(main, /if \(play\.offensePower && !play\.guarded\) return/,
-    'a remote guarded 3-POINTER must not skip the pre-result jump');
+    'a remote powered shot must not skip the pre-result jump');
   assert.match(offenseShot, /celebrationSeed:\s*activePlay\.playSeed/);
   assert.match(offenseShot, /onComplete:\s*\(\) => finishOnlineShot\(activePlay\)/);
   assert.match(main, /world\.setShotOutcome\(message\.outcome,\s*play\.special\)/,
     'round_result applies the authoritative outcome and special before the final shot animation');
-  assert.ok(SHOT_WINDOW <= 0.9, 'the defense timing bar cannot exceed 0.9 seconds');
+  assert.equal(SHOT_WINDOW, 1.0, 'the defense timing bar uses the one-second window');
   assert.match(main, /guarded\s*\?\s*message\.openLane === null && message\.openWindow === null/);
   assert.match(main, /if \(guarded\) shoot\(true\)/, 'the guarded offense auto-shoots without showing a timing bar');
   const block = main.slice(main.indexOf('function block('), main.indexOf('function nextRound('));
@@ -154,6 +154,50 @@ test('a correct non-double-team defense makes the offense wait for the authorita
     'the local coach peeks toward the opponent coach and huddles only for its own team');
   assert.match(coach, /export const POS = new THREE\.Vector3\(7\.9, 0, -7\.0\)/,
     'seat 1 peeks at the opponent Coach model on the right, not the local UserCoach');
+});
+
+test('key 4 no longer calls togglePower', async () => {
+  const { readFileSync } = await import('node:fs');
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
+  const keydown = main.slice(main.indexOf("addEventListener('keydown'"), main.indexOf("addEventListener('keyup'"));
+  assert.doesNotMatch(keydown, /Digit4|Numpad4|togglePower/);
+  assert.doesNotMatch(main, /ui\.el\.pw\.addEventListener\('pointerdown'/);
+  assert.match(html, /id="pw"/);
+  assert.match(css, /#cards \.card\.power\{display:none\}/, 'the former card is hidden in the interface');
+});
+
+test('autoOnlinePower sends at most once per round and only on own offense in the call phase', async () => {
+  const { readFileSync } = await import('node:fs');
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  const helper = main.slice(main.indexOf('function autoOnlinePower()'), main.indexOf('\nfunction togglePower()'));
+  assert.ok(helper.startsWith('function autoOnlinePower()'), 'the tested function is the main-module implementation');
+  const requests = [];
+  const G = { autoPowerRound: 0 };
+  const online = {
+    seat: 0, phase: 'call', round: 1, roles: { offense: 0 }, ownPowerActive: false,
+    players: [{ locked: false, turned: false, huddle: false }, {}],
+    huddleIntent: false, fakeTurnIntent: false,
+  };
+  G.online = online;
+  const run = new Function('G', 'onlineClient', 'onlineEnergy', 'onlineRemainingPower', `${helper}\nreturn autoOnlinePower;`)(
+    G, { usePower: () => requests.push(online.round) }, () => 100, () => 1,
+  );
+
+  run(); run();
+  assert.deepEqual(requests, [1], 'a full-energy own offense requests power once in the round');
+  online.roles.offense = 1;
+  online.round = 2;
+  run();
+  assert.deepEqual(requests, [1], 'a defensive role does not spend the energy');
+  online.roles.offense = 0;
+  online.phase = 'play';
+  run();
+  assert.deepEqual(requests, [1], 'power is not requested outside the call phase');
+  online.phase = 'call';
+  run();
+  assert.deepEqual(requests, [1, 2], 'a new eligible offense round can spend once again');
 });
 
 test('during the call the ball is forced to the server offense carrier and each round opens with its own banner', async () => {

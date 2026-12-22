@@ -192,6 +192,7 @@ body.online-game #cards.def .card.sel:not(.power){background:#fff;color:#06203d;
 #scout{position:absolute;left:50%;bottom:calc(3vh + clamp(118px,25vh,236px));transform:translateX(-50%);padding:.4vh 1.4vw;border-radius:10vh;background:rgba(11,16,32,.8);font-size:clamp(10px,1.7vh,16px);letter-spacing:.06em;white-space:nowrap}
 
 /* ---------- 王牌卡 ---------- */
+#cards .card.power{display:none}
 .card.power{background:linear-gradient(160deg,#ffe27a,#ffb02e);color:#3a2300;box-shadow:0 .8vh 0 rgba(0,0,0,.45),0 0 2.4vh rgba(255,200,60,.75);animation:pwGlow 1.6s ease-in-out infinite}
 .card.power svg{fill:#fff3c4;stroke:#3a2300;stroke-width:2.6;width:42%}
 .card.power small{display:block;font-size:clamp(9px,1.5vh,14px);font-weight:700;opacity:.8}
@@ -354,3 +355,27 @@ body.board #attract .lb{top:auto;right:auto;transform:none;box-shadow:none;color
 body.board #attract .lb::before{display:none}
 body.board #attract .lb h3{border-bottom:0;font-family:inherit;font-style:normal}
 #attract .sheet>.sr-only{position:absolute;z-index:auto}
+
+/* ===== big shot / block gauge ===== */
+#timing,#timingGhost{position:absolute;left:50%;bottom:4.5vh;top:auto;transform:translateX(-50%);width:min(80vw,1080px);padding:1.6vh 2.2vw 1.5vh;border-radius:2.2vh;background:rgba(11,16,32,.84);box-shadow:0 1vh 3vh rgba(0,0,0,.5);text-align:center;pointer-events:none;z-index:9}
+#timing[hidden]{display:none}
+#timing b,#timingGhost b{display:block;margin-bottom:1vh;font-size:clamp(18px,4.2vh,44px);font-weight:900;letter-spacing:.08em;line-height:1}
+#timingBar,#timingGhost .timingBar{position:relative;height:6.4vh;min-height:30px;border:.5vh solid #fff;border-radius:10vh;background:linear-gradient(90deg,var(--bad) 0 20%,var(--warn) 20% 42.5%,var(--ok) 42.5% 57.5%,var(--warn) 57.5% 80%,var(--bad) 80%)}
+#timingNeedle,#timingGhost .timingNeedle{position:absolute;top:-1.7vh;bottom:-1.7vh;width:1.3vh;min-width:7px;border:.3vh solid #0b1020;border-radius:1vh;background:#fff;box-shadow:0 0 1.6vh #fff;transform:translateX(-50%)}
+#timing span,#timingGhost span{display:inline-block;width:20%;margin-top:1.3vh;font-size:clamp(11px,2.1vh,21px);font-weight:900;letter-spacing:.06em}
+#timing.hot{box-shadow:0 0 0 .6vh var(--ok),0 0 5vh var(--ok)}
+#timing.hot b{color:var(--ok)}
+#timing[data-kind=block] b{color:#ffb088}
+#timing.hot[data-kind=block] b{color:var(--ok)}
+#timingGhost{animation:gaugeOut .52s ease-in forwards}
+#timingGhost.perfect{box-shadow:0 0 0 .8vh var(--ok),0 0 7vh var(--ok)}
+#timingGhost.normal{box-shadow:0 0 0 .8vh var(--warn)}
+#timingGhost.bad{box-shadow:0 0 0 .8vh var(--bad)}
+@keyframes gaugeOut{0%{transform:translateX(-50%) scale(1.05)}60%{opacity:1}100%{opacity:0;transform:translateX(-50%) scale(1)}}
+body.aiming #cards,body.aiming #scout,body.aiming #peek,body.aiming #onlineButtons,body.aiming #pip{opacity:0;pointer-events:none}
+@media (max-aspect-ratio:1/1){#timing,#timingGhost{bottom:12vh;width:92vw}}
+/* ===== press-any-key gate after loading ===== */
+.boot-enter{display:none;padding:1.5vh 3vw;border:1.6px solid var(--hb-paper);border-radius:.7vh;background:var(--hb-magenta);color:#fff;font:inherit;font-size:clamp(16px,3vh,28px);font-weight:800;letter-spacing:.14em;cursor:pointer;animation:bootEnter 1.1s ease-in-out infinite alternate}
+@keyframes bootEnter{to{transform:scale(1.05)}}
+body.boot-ready .boot-enter{display:block}
+body.boot-ready .boot-track,body.boot-ready .boot-label,body.boot-ready .boot-skip{display:none}

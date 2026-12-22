@@ -90,10 +90,39 @@ test('keyart coach is framed behind the right player with his upper body visible
 test('keyart holds the ball at number 7\'s side and restores game formations on play', () => {
   assert.match(worldSource, /a\.setPassPose\(null, 'side', 0\)/);
   assert.match(worldSource, /pose\.kind === 'side'[\s\S]*?addScaledVector\(side, -0\.36\)[\s\S]*?add\(this\._passDown\)/);
-  assert.match(worldSource, /this\.ball\.attachToHand\(this\.us\[1\], this\.coverBallOffset\)/);
+  assert.match(worldSource, /this\.ball\.hold\(this\.us\[1\], false\); this\.ball\.mesh\.visible = this\.ball\.blob\.visible = false/);
+  assert.match(worldSource, /this\.ball\.mesh\.visible = this\.ball\.blob\.visible = true/);
   assert.match(worldSource, /p\.copy\(a\.hand\.getWorldPosition\(this\._v\)\); a\.hand\.getWorldQuaternion\(this\._q\)/);
   assert.match(worldSource, /this\.ball\.hold\(this\.us\[1\], true\)/, 'ordinary tipoff keeps the gameplay dribble');
   assert.match(mainSource, /world\.setKeyart\(false\)[\s\S]*?world\.formation\(/);
+  const actor = (team) => ({
+    team, pos: new THREE.Vector3(), root: { visible: true }, shadow: { visible: true },
+    groundRing: { visible: true }, homeMark: { visible: true }, teamMark: { visible: true },
+    openMark: { visible: true }, openRing: { visible: true }, mv: null, yaw: 0, tyaw: 0, armsT: 0,
+    clearPassPose() {}, faceTo() {}, play() {}, setPassPose() {},
+  });
+  const us = Array.from({ length: 3 }, () => actor(0)), them = Array.from({ length: 3 }, () => actor(1));
+  const world = Object.create(World.prototype), ball = {
+    mesh: { visible: true }, blob: { visible: true }, owner: us[1],
+    hold(owner) { this.owner = owner; },
+  };
+  Object.assign(world, {
+    keyartActive: false, keyartFixed: false, coverPoseState: {}, clearSpecialEffects() {}, finishIntro() {},
+    events: [], playing: false, offensePlay: null, star: null, peekK: 0, setPeek() {}, setOpenLane() {},
+    actors: [...us, ...them], us, them, ball, coverPoses: [], keyartCamera: { pos: new THREE.Vector3(1, 2, 3), at: new THREE.Vector3(), fov: 40 },
+    camMode: 'wide', pipRect: null, dPos: new THREE.Vector3(), dAt: new THREE.Vector3(), cam: {
+      position: new THREE.Vector3(), lookAt() {}, updateProjectionMatrix() {}, fov: 0,
+    },
+  });
+  world.setKeyart(true, true);
+  assert.equal(ball.mesh.visible, false, 'the basketball is hidden in keyart');
+  assert.equal(ball.blob.visible, false, 'the basketball shadow is hidden in keyart');
+  assert.ok(world.actors.every((player) => !player.shadow.visible), 'player shadows are hidden in keyart');
+  world.setKeyart(false);
+  world.formation('us', 0);
+  assert.equal(ball.mesh.visible, true, 'the basketball returns for play');
+  assert.equal(ball.blob.visible, true, 'the basketball shadow returns for play');
+  assert.ok(world.actors.every((player) => player.shadow.visible), 'player shadows return for play');
   assert.match(coachSource, /focusX - this\.actor\.pos\.x, focusZ - this\.actor\.pos\.z/);
   assert.match(coachSource, /if \(this\.keyartFixed\) this\.state = 'away'/);
   assert.match(coachSource, /const phase = this\.keyartT % 5\.2, turned = phase >= 1\.15 && phase < 3\.55/);
