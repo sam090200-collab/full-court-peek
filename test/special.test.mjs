@@ -172,7 +172,7 @@ test('special timelines finish once and invoke every registered shot callback', 
 
 test('dunk360 advances charge → flight → impact, calls completion, and lands under the basket', () => {
   const stages = [], completions = [], visible = [], sceneObjects = [], slowCalls = [];
-  let chargeCamera, flightCamera, impactCamera, windLines;
+  let chargeCamera, flightCamera, impactCamera;
   const hand = { position: new THREE.Vector3(), getWorldPosition(out) { return out.copy(this.position); } };
   const actor = {
     pos: new THREE.Vector3(-4.6, 0, -7.5), yaw: 0.25, tyaw: 0.4, armsT: 0.2, height: 1.8, hand,
@@ -199,7 +199,7 @@ test('dunk360 advances charge → flight → impact, calls completion, and lands
   world.beginDunk360(actor, 0, 'us', 91, (event) => {
     stages.push(event);
     if (event === 'charge') chargeCamera = { ...world.specialCamera };
-    if (event === 'flight') { flightCamera = { ...world.specialCamera }; windLines = world.dunkState.wind.children.length; }
+    if (event === 'flight') { flightCamera = { ...world.specialCamera }; }
     if (event === 'impact') impactCamera = { ...world.specialCamera };
   }, () => completions.push('done'));
   assert.deepEqual(stages, ['charge']);
@@ -225,7 +225,6 @@ test('dunk360 advances charge → flight → impact, calls completion, and lands
   assert.deepEqual(actor.pos.toArray(), takeoff.toArray());
   const spinStart = world.dunkState.spinStart;
   flightCamera = { ...world.specialCamera };
-  windLines = world.dunkState.wind.children;
   world.updateDunk360(0);
   assert.deepEqual(actor.pos.toArray(), takeoff.toArray(), 'the first flight frame starts at takeoff rather than snapping back to start');
   world.updateDunk360(0.258);
@@ -252,18 +251,8 @@ test('dunk360 advances charge → flight → impact, calls completion, and lands
   assert.equal(chargeCamera.targetKind, 'dunkTrack'); assert.equal(flightCamera.targetKind, 'dunkTrack'); assert.equal(impactCamera.targetKind, 'dunkTrack');
   assert.equal(chargeCamera.fov, 44); assert.equal(flightCamera.fov, 44); assert.equal(impactCamera.fov, 44);
   assert.equal(chargeCamera.rate, 9); assert.equal(flightCamera.rate, 9); assert.equal(impactCamera.rate, 9);
-  assert.equal(chargeCamera.side, 1); assert.equal(flightCamera.side, 1); assert.equal(impactCamera.side, 1); assert.equal(windLines.length, 4);
+  assert.equal(chargeCamera.side, 1); assert.equal(flightCamera.side, 1); assert.equal(impactCamera.side, 1);
   assert.match(worldSource, /const DUNK = \{ drive: 1\.0, flight: 0\.86, hang: 0\.4, fall: 0\.38, takeoff: 2\.7, air0: 0\.16, air1: 0\.5 \}/);
-  for (const strand of windLines) {
-    assert.equal(strand.type, 'Mesh');
-    assert.equal(strand.geometry.type, 'TubeGeometry');
-    assert.equal(strand.geometry.parameters.tubularSegments, 48);
-    assert.equal(strand.geometry.parameters.radius, 0.028);
-    assert.equal(strand.material.color.getHex(), 0xffffff);
-    assert.equal(strand.material.blending, THREE.AdditiveBlending);
-    assert.equal(strand.material.opacity, 0.3);
-    assert.equal(strand.material.depthWrite, false);
-  }
   assert.equal(world.dunkState, null);
   assert.equal(actor.pos.x, HOOP.x);
   assert.equal(actor.pos.y, 0);
@@ -275,7 +264,7 @@ test('dunk360 advances charge → flight → impact, calls completion, and lands
   assert.equal(actor.yaw, actor.root.rotation.y); assert.equal(actor.tyaw, actor.yaw); assert.equal(actor.armsT, original.armsT);
   assert.equal(actor.mv, null); assert.equal(actor.look, null); assert.equal(actor.passPose, null);
   assert.ok(visible.every((mark) => mark.visible), 'all player indicators return after the special');
-  assert.equal(sceneObjects.length, 0, 'generated wind lines are removed after the dunk');
+  assert.equal(sceneObjects.length, 0, 'the ball trail is removed after the dunk');
   assert.match(worldSource, /targetKind: 'dunkTrack'/);
   assert.match(worldSource, /opacity: 0\.3, depthWrite: false/);
 });
@@ -546,4 +535,21 @@ test('?test mode special seeds reproduce the same particle and burst random stre
   const first = createSeededRandom(seed), second = createSeededRandom(specialSeed(12, 2, 'seat-1'));
   assert.deepEqual(Array.from({ length: 64 }, first), Array.from({ length: 64 }, second));
   assert.match(mainSource, /Q\.has\('test'\)/);
+});
+
+test('the dunk ball trail follows the ball, tapers to nothing, fades after impact, and replaces the wind spiral', () => {
+  assert.doesNotMatch(worldSource, /state\.wind|dunkState\.wind/, 'no spiral around the player');
+  const world = Object.create(World.prototype); world.scene = null; world.cam = { position: new THREE.Vector3(0, 2, 8) }; world.ball = { pos: new THREE.Vector3() };
+  const trail = world.makeBallTrail();
+  for (let i = 0; i < 60; i++) { world.ball.pos.set(Math.sin(i / 10), 1 + i / 40, Math.cos(i / 10)); world.updateBallTrail(trail, 1 / 60, true); }
+  const { position, color } = trail.mesh.geometry.attributes, last = position.count - 2;
+  assert.equal(trail.mesh.visible, true);
+  assert.ok(trail.points.length <= 33, 'only the last half second is kept');
+  const width = (i) => new THREE.Vector3().fromBufferAttribute(position, i).distanceTo(new THREE.Vector3().fromBufferAttribute(position, i + 1));
+  assert.ok(width(0) < 1e-6 && width(last) > 0.2, 'thin tail, wide head');
+  const head = new THREE.Vector3().fromBufferAttribute(position, last).lerp(new THREE.Vector3().fromBufferAttribute(position, last + 1), 0.5);
+  assert.ok(head.distanceTo(world.ball.pos) < 1e-5, 'the head sits on the ball');
+  assert.ok(color.getX(0) < 1e-6 && color.getX(last) > 1);
+  for (let i = 0; i < 40; i++) world.updateBallTrail(trail, 1 / 60, false);
+  assert.equal(trail.mesh.visible, false, 'gone shortly after the ball goes in');
 });

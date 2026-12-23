@@ -10,7 +10,7 @@ const bundle = await esbuild.build({
   bundle: true, format: 'esm', platform: 'browser', write: false,
   alias: { three: fileURLToPath(new URL('../vendor/three.module.js', import.meta.url)) },
 });
-const { World, crowdMaterial, crowdInstances } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+const { World, crowdMaterial, crowdInstances, crowdStands } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const worldSource = readFileSync(new URL('../src/world.js', import.meta.url), 'utf8');
 const mainSource = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
 const styleSource = readFileSync(new URL('../style.css', import.meta.url), 'utf8');
@@ -88,15 +88,19 @@ test('3D crowd parts use shared instanced meshes over a static seeded stands tex
   assert.match(worldSource, /x\.font = '900 64px system-ui,sans-serif'/);
   assert.match(worldSource, /new THREE\.PlaneGeometry\(1\.8, 0\.9\)/);
   assert.match(worldSource, /y: 1\.02, z: 0\.055/);
-  assert.match(worldSource, /FAN_TOP = \['#ff5a1f', '#2f7bff', '#f5c400', '#e63946', '#21c55d', '#a855f7', '#ff2e63', '#2f7bff', '#ff5a1f'\]/);
-  assert.match(worldSource, /FAN_SKIN = \['#f7d7bf', '#d9a06a', '#8a5132'/);
+  assert.match(worldSource, /FAN_HOME = '#40618f', FAN_RIVAL = '#96553f'/);
+  for (const hex of worldSource.match(/FAN_NEUTRAL = \[([^\]]+)\]/)[1].match(/#[0-9a-f]{6}/g)) {
+    const hsl = new THREE.Color(hex).getHSL({});
+    assert.ok(hsl.s < 0.3, `${hex} stays low in saturation so the crowd never competes with the players`);
+  }
+  assert.match(worldSource, /FAN_SKIN = \['#ecd2bf', '#cc9f7c', '#8f6248', '#6a4a3b'\]/);
   assert.match(worldSource, /FAN_HAIR = \['#211d24', '#211d24', '#211d24', '#3b2b25', '#3b2b25', '#68432f'/);
-  assert.match(worldSource, /x\.arc\(21, 26, 4\.4, 0, TAU\); x\.arc\(43, 26, 4\.4, 0, TAU\)/);
+  assert.match(worldSource, /x\.ellipse\(22, 29, 2\.9, 3\.9, 0, 0, TAU\); x\.ellipse\(42, 29, 2\.9, 3\.9, 0, 0, TAU\)/);
   assert.match(worldSource, /step = 38 \* sc/);
   assert.match(worldSource, /if \(R\(\) < 0\.025\) continue/);
   assert.match(worldSource, /scale\.setScalar\(fanScale\)/);
   assert.match(worldSource, /new THREE\.PlaneGeometry\(1\.8, 0\.9\)/);
-  assert.match(worldSource, /i % 2 \? '#2f7bff' : '#ff5a1f'/);
+  assert.match(worldSource, /i % 2 \? '#3d639c' : '#b5583b'/);
   assert.match(mainSource, /usColor: 0x2f7bff/);
   assert.match(styleSource, /:root\{--us:#2f7bff;/);
   assert.match(mainSource, /themColor: 0xff5a1f/);
@@ -214,7 +218,7 @@ test('crowd hooks replace real r150 MeshStandard shader chunks and retain atlas 
   hairMaterial.onBeforeCompile(hairShader);
   assert.match(hairShader.vertexShader, /attribute float crowdDarkHair;[\s\S]*varying float vCrowdDarkHair;/);
   assert.match(hairShader.vertexShader, /vCrowdDarkHair = crowdDarkHair;/);
-  assert.match(hairShader.fragmentShader, /outgoingLight \*= mix\(1\.0, 0\.55, vCrowdDarkHair\);/);
+  assert.match(hairShader.fragmentShader, /outgoingLight \*= mix\(1\.0, 0\.8, vCrowdDarkHair\);/);
 });
 
 test('crowd instances rotate to face the court on all stand walls', () => {
@@ -227,4 +231,29 @@ test('crowd instances rotate to face the court on all stand walls', () => {
     const scaleY = Math.hypot(elements[4], elements[5], elements[6]);
     assert.ok(Math.abs(scaleX - scaleY) < 1e-6, `body scale stays uniform on wall rotation ${wall.ry}`);
   }
+});
+
+test('every crowd part stays within the 16 vertex attributes that all graphics cards guarantee', () => {
+  for (const kind of ['body', 'head', 'hair', 'arms', 'face', 'sign']) {
+    const material = crowdMaterial(new THREE.Texture(), crowdState().crowdUniforms, kind);
+    const shader = { uniforms: {}, vertexShader: '#include <begin_vertex>', fragmentShader: '#include <output_fragment>' };
+    material.onBeforeCompile(shader);
+    const own = shader.vertexShader.match(/attribute (float|vec3) /g).length;
+    // three.js itself declares position, normal, uv, instanceMatrix (4 slots) and instanceColor
+    assert.ok(8 + own + (material.vertexColors ? 1 : 0) <= 16, `${kind} uses ${own} crowd attributes`);
+  }
+});
+
+test('jumping fans keep arms attached: the jump is added after every limb rotation', () => {
+  for (const kind of ['arms', 'hair', 'head', 'sign']) {
+    const shader = { uniforms: {}, vertexShader: '#include <begin_vertex>', fragmentShader: '#include <output_fragment>' };
+    crowdMaterial(new THREE.Texture(), crowdState().crowdUniforms, kind).onBeforeCompile(shader);
+    assert.ok(shader.vertexShader.indexOf('crowdIdleBob + crowdJump;') > shader.vertexShader.lastIndexOf('mat2('), kind);
+  }
+});
+
+test('stands add rails for six rows and one seat per fan on every wall', () => {
+  const assets = crowdAssets(), [rails, seats] = crowdStands(assets, testWalls);
+  assert.equal(rails.count, testWalls.length * 6 * 5 * 2, 'six rows, five blocks between aisles, wall plus top edge');
+  assert.equal(seats.count, testWalls.length * assets.fans.length);
 });

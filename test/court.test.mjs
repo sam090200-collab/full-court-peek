@@ -67,7 +67,7 @@ function makeCourt() {
 }
 
 const { world, canvases } = makeCourt();
-const mainFloor = world.scene.children.find((object) => object.isMesh && object.geometry.parameters.width === 16 && object.geometry.parameters.height === 16);
+const mainFloor = world.scene.children.find((object) => object.isMesh && object.geometry.parameters?.width === 16 && object.geometry.parameters.height === 16);
 const textureContext = mainFloor.material.map.image.context;
 const sponsorContext = world.courtSponsorCanvas.getContext('2d');
 
@@ -85,7 +85,7 @@ test('court surrounds and spectator-side floor use dark navy while the playing w
   assert.equal(sample.fillStyle, '#16213D', 'painted sideline exterior sample is navy');
   assert.ok(luminance('#16213D') < 0.2, 'navy has relative luminance below 0.2');
 
-  const outside = world.scene.children.find((object) => object.isMesh && object.geometry.parameters.width === 60 && object.geometry.parameters.height === 50);
+  const outside = world.scene.children.find((object) => object.isMesh && object.geometry.parameters?.width === 60 && object.geometry.parameters.height === 50);
   assert.equal(outside.material.color.getHex(), 0x16213d, 'bench and spectator-front ground share the navy floor');
   assert.ok(luminance('#16213d') < 0.2, 'large outside floor is also below the brightness limit');
 
@@ -96,14 +96,14 @@ test('court surrounds and spectator-side floor use dark navy while the playing w
   assert.ok(textureContext.calls.findIndex((call) => call.type === 'stroke') > textureContext.calls.findIndex((call) => call.type === 'fillRect' && call.fillStyle === '#16213D'), 'original court lines are drawn over the outside repaint');
   assert.ok(textureContext.calls.some((call) => call.type === 'fillRect' && call.fillStyle === '#ffffff' && Math.abs(call.args[3] - 9.6) < 1e-6), 'the outside border remains about 15 cm wide');
 
-  const farBaseline = world.scene.children.find((object) => object.isMesh && object.geometry.parameters.width === 14.15 && object.geometry.parameters.height === 0.15);
+  const farBaseline = world.scene.children.find((object) => object.isMesh && object.geometry.parameters?.width === 14.15 && object.geometry.parameters.height === 0.15);
   assert.ok(farBaseline, 'the far baseline has a white 15 cm strip outside the court texture');
-  assert.equal(mainFloor.geometry.parameters.width, 16, 'court floor dimensions are unchanged');
-  const bench = world.scene.children.find((object) => object.isMesh && object.geometry.parameters.width === 0.6 && object.geometry.parameters.height === 0.45 && object.geometry.parameters.depth === 5);
+  assert.equal(mainFloor.geometry.parameters?.width, 16, 'court floor dimensions are unchanged');
+  const bench = world.scene.children.find((object) => object.isMesh && object.geometry.parameters?.width === 0.6 && object.geometry.parameters.height === 0.45 && object.geometry.parameters.depth === 5);
   assert.ok(bench, 'the opponent bench keeps its existing dimensions');
   assert.equal(bench.material.color.getHex(), 0x0e1626, 'the bench body uses dark navy rather than white');
   assert.ok(luminance('#0E1626') < 0.3, 'the bench body is below the brightness limit');
-  const cushion = world.scene.children.find((object) => object.isMesh && object.geometry.parameters.width === 0.6 && object.geometry.parameters.height === 0.035 && object.geometry.parameters.depth === 5);
+  const cushion = world.scene.children.find((object) => object.isMesh && object.geometry.parameters?.width === 0.6 && object.geometry.parameters.height === 0.035 && object.geometry.parameters.depth === 5);
   assert.ok(cushion, 'the opponent bench has a separate top cushion');
   assert.equal(cushion.material.color.getHex(), 0xff5a1f, 'the cushion top uses opponent orange');
   assert.equal(cushion.position.x, bench.position.x);
