@@ -1,6 +1,7 @@
 // 對手教練：面向球場時會看到你；轉身跟球員講話、跟裁判吵架時才能偷看他的戰術板。
 // 轉回來之前會先「起疑」一下，有時只是假動作。
 // 讓人一眼看懂的訊號：地上的視線範圍（紅＝在看、綠＝背對）、右手拿的戰術板會發綠光、頭上的眼睛／驚嘆號。
+import { ctx2d } from './canvas-guard.js';
 import * as THREE from 'three';
 import { Actor, aimBone } from './world.js';
 import { BLOOM_LAYER } from './postprocessing.js';
@@ -17,7 +18,7 @@ const POSE_AWAY = { up: new THREE.Vector3(-0.45, -0.82, -0.32), fore: new THREE.
 const BOARD_H = 0.8;
 
 function sprite(draw, size = 128) {
-  const c = document.createElement('canvas'); c.width = c.height = size; draw(c.getContext('2d'), size);
+  const c = document.createElement('canvas'); c.width = c.height = size; draw(ctx2d(c), size);
   const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding;
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false })); s.renderOrder = 10; return s;
 }
@@ -33,7 +34,7 @@ export class Coach {
 
     // 戰術板（拿在右手）：正面是紙，背面是木板
     // 板子正面：從遠處看不清楚，所以只畫一個大問號（真正的戰術要按住偷看才會放大顯示）
-    const c = document.createElement('canvas'); c.width = 128; c.height = 160; const x = c.getContext('2d');
+    const c = document.createElement('canvas'); c.width = 128; c.height = 160; const x = ctx2d(c);
     x.fillStyle = '#f6efdc'; x.fillRect(0, 0, 128, 160); x.strokeStyle = 'rgba(48,64,94,.35)'; x.lineWidth = 3; x.strokeRect(14, 18, 100, 124);
     x.beginPath(); x.arc(64, 30, 26, 0, Math.PI); x.stroke();
     x.fillStyle = '#d6332a'; x.font = '900 104px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('?', 64, 92);

@@ -1,6 +1,7 @@
 // Full-Court Peek：規則與流程。
 // 一局 = 很多回合，攻守輪流。每回合先「喊戰術」（選左／中／右），再看球員把這一波演完。
 // 偷看對手教練的戰術板可以知道正確答案；被抓到就是技術犯規。
+import { snapshotCanvases } from './canvas-guard.js';
 import * as THREE from 'three';
 import { World, loadProto } from './world.js';
 import { Coach, UserCoach } from './coach.js';
@@ -1289,7 +1290,8 @@ function paint() {
       if (show) { const r = upcoming(); ui.drawClipboard([{ ...play(r), k: G.intel[r] || 0 }, { ...play(r + 1), k: G.intel[r + 1] || 0 }]); }
     }
   } else world.pipRect = null;
-  if (world.aim) world.pipRect = null;
+  const cine = !!world.aim || world.camMode === 'special';
+  document.body.classList.toggle('cine', cine); if (cine) world.pipRect = null;
   world.render();
 }
 function frame(now) {
@@ -1476,6 +1478,7 @@ async function boot() {
     sendOnlineReady();
   } else {
     ui.el.loading.hidden = true; ui.el.progress.hidden = true;
+    snapshotCanvases();
     // 先在 LOAD 畫面後面把所有人畫一次（貼圖上傳顯示卡），掀開時人物就已經在了
     world.setKeyart(false); world.update(0.016, 0.016); world.render();
     await new Promise((ok) => requestAnimationFrame(ok));

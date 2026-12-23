@@ -1,3 +1,4 @@
+import { ctx2d } from './canvas-guard.js';
 import * as THREE from 'three';
 
 const TORSO = new Set(['Hips', 'Spine', 'Spine1', 'Spine2']);
@@ -315,7 +316,7 @@ function makeVestGeometry(mesh, data, { gap }) {
 
 function vestTexture(number) {
   const canvas = document.createElement('canvas'); canvas.width = 1024; canvas.height = 512;
-  const ctx = canvas.getContext('2d');
+  const ctx = ctx2d(canvas);
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
   const drawNumber = (u, size, targetWidth, front) => {
     const text = String(number), x = canvas.width * u, y = canvas.height * 0.52;

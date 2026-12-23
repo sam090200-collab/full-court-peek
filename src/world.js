@@ -1,4 +1,5 @@
 // 球場、球員、球，以及每一波攻守的演出。這裡不管規則和分數，只負責「演」。
+import { ctx2d, restoreCanvases } from './canvas-guard.js';
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
 import * as SkeletonUtils from '../vendor/utils/SkeletonUtils.js';
@@ -7,6 +8,7 @@ import { RoomEnvironment } from '../vendor/environments/RoomEnvironment.js';
 import { BLOOM_LAYER, gradeEnabledFromSearch, PostProcessing } from './postprocessing.js';
 import { createTrainingVest } from './vest.js';
 import { automaticPassLane, openWindow, PASS_DEADLINE, passIsOpen } from './offense.js';
+const DUNK = { drive: 0.46, flight: 0.86, hang: 0.4, fall: 0.38, takeoff: 2.7, air0: 0.16, air1: 0.5 };
 const AIM = { side: 2.5, back: 2.3, y: 1.5, look: 1.05, fov: 40, blockSide: 4.0, clear: 3.2, blockBack: 4.1, blockLook: 1.45 };
 import { createCoverPoseState, updateCoverPoseState, KEYART_CAMERA, KEYART_PLAYER_POSITIONS } from './keyart.js';
 import { ONLINE_TEAM_NUMBERS } from './online-teams.js';
@@ -23,7 +25,7 @@ const FLAME_ARC_RADIUS = 6.75, FLAME_ARC_LIMIT = Math.PI / 2 - 0.21;
 const FLAME_GROUND_SPACING = 0.35, FLAME_GROUND_SPEED = 18;
 export function createFlameParticleTexture(canvas = document.createElement('canvas')) {
   canvas.width = canvas.height = 64;
-  const context = canvas.getContext('2d'), gradient = context.createRadialGradient(32, 32, 0, 32, 32, 32);
+  const context = ctx2d(canvas), gradient = context.createRadialGradient(32, 32, 0, 32, 32, 32);
   gradient.addColorStop(0, '#ffffff');
   gradient.addColorStop(0.35, 'rgba(255,255,255,0.72)');
   gradient.addColorStop(0.72, 'rgba(255,255,255,0.18)');
@@ -211,7 +213,7 @@ export function coverRig(actor, number) {
 }
 function coverIcon(actor, kind) {
   const c = document.createElement('canvas'); c.width = c.height = 128;
-  const x = c.getContext('2d'); x.lineJoin = 'round'; x.lineCap = 'round';
+  const x = ctx2d(c); x.lineJoin = 'round'; x.lineCap = 'round';
   if (kind === 'sweat') {
     x.fillStyle = '#54c8ff'; x.strokeStyle = '#172033'; x.lineWidth = 9;
     x.beginPath(); x.moveTo(64, 10); x.bezierCurveTo(51, 35, 25, 61, 25, 82); x.bezierCurveTo(25, 105, 42, 119, 64, 119); x.bezierCurveTo(86, 119, 103, 105, 103, 82); x.bezierCurveTo(103, 61, 77, 35, 64, 10); x.closePath(); x.fill(); x.stroke();
@@ -422,7 +424,7 @@ export class Actor {
 
 export class Ball {
   constructor(scene) {
-    const c = document.createElement('canvas'); c.width = 128; c.height = 64; const x = c.getContext('2d');
+    const c = document.createElement('canvas'); c.width = 128; c.height = 64; const x = ctx2d(c);
     x.fillStyle = '#e8792b'; x.fillRect(0, 0, 128, 64); x.strokeStyle = '#3a1c08'; x.lineWidth = 3;
     x.beginPath(); x.moveTo(0, 32); x.lineTo(128, 32); x.moveTo(32, 0); x.lineTo(32, 64); x.moveTo(96, 0); x.lineTo(96, 64); x.stroke();
     x.beginPath(); x.ellipse(64, 32, 18, 32, 0, 0, TAU); x.stroke();
@@ -502,7 +504,7 @@ function wash(x, R, w, h, colors, n, rmin, rmax, alpha) {
 function paperGrain(x, R, w, h, n, a) { for (let i = 0; i < n; i++) { x.fillStyle = R() < 0.5 ? `rgba(60,40,20,${a})` : `rgba(255,255,255,${a * 1.4})`; x.fillRect(R() * w, R() * h, 1 + R() * 2, 1 + R() * 2); } }
 
 function courtTexture() {
-  const S = 1024, c = document.createElement('canvas'); c.width = c.height = S; const x = c.getContext('2d'), R = rng(11);
+  const S = 1024, c = document.createElement('canvas'); c.width = c.height = S; const x = ctx2d(c), R = rng(11);
   const X = (wx) => (wx + 8) / 16 * S, Z = (wz) => (wz + 14) / 16 * S, U = S / 16;
   // 界外：霧天藍的紙
   x.fillStyle = MIST; x.fillRect(0, 0, S, S); wash(x, R, S, S, ['#d5e0e0', '#aebfc2', '#e8eeec'], 40, 60, 200, 0.5);
@@ -550,7 +552,7 @@ const SIGN_VARIANTS = [0, 1, 2, 4, 5];
 /** 九款獨立的手繪加油牌，同樣放進一張透明圖集。 */
 function signAtlas() {
   const c = document.createElement('canvas'); c.width = SIGN_CELL_W * 3; c.height = SIGN_CELL_H * 3;
-  const x = c.getContext('2d'), R = rng(89);
+  const x = ctx2d(c), R = rng(89);
   for (let i = 0; i < SIGN_TEXT.length; i++) {
     const ox = i % 3 * SIGN_CELL_W, oy = Math.floor(i / 3) * SIGN_CELL_H, w = 220;
     x.save(); x.translate(ox + SIGN_CELL_W / 2, oy + SIGN_CELL_H / 2); x.rotate((R() - 0.5) * 0.08);
@@ -569,7 +571,7 @@ function signAtlas() {
 
 function faceTexture() {
   const c = document.createElement('canvas'); c.width = 64; c.height = 64;
-  const x = c.getContext('2d');
+  const x = ctx2d(c);
   x.fillStyle = '#211d24'; x.beginPath(); x.arc(21, 26, 4.4, 0, TAU); x.arc(43, 26, 4.4, 0, TAU); x.fill();
   x.fillStyle = 'rgba(236,90,110,.7)'; x.beginPath(); x.arc(13, 39, 5, 0, TAU); x.arc(51, 39, 5, 0, TAU); x.fill();
   const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; return t;
@@ -578,7 +580,7 @@ function faceTexture() {
 /** 靜態看台階梯底圖與確定性的粉絲／牌子配置；所有觀眾均由立體 InstancedMesh 繪製。 */
 function crowdTexture() {
   const W = 2048, H = 512, c = document.createElement('canvas'); c.width = W; c.height = H;
-  const x = c.getContext('2d'), R = rng(7), F = rng(37), fans = [], signs = [];
+  const x = ctx2d(c), R = rng(7), F = rng(37), fans = [], signs = [];
   const g = x.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#3a4660'); g.addColorStop(0.5, '#5b6a84'); g.addColorStop(1, '#7d8ba0'); x.fillStyle = g; x.fillRect(0, 0, W, H);
   wash(x, R, W, H, ['#8796ad', '#46536d', '#9aa7b8'], 60, 60, 220, 0.35);
   for (let row = 0; row < 6; row++) {
@@ -724,10 +726,12 @@ export class World {
   constructor(canvas, quality = 'high') {
     const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     r.outputEncoding = THREE.sRGBEncoding; r.toneMapping = THREE.NoToneMapping; r.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    // 顯示卡重置（睡眠、驅動重啟）後：環境光重算、陰影重畫。貼圖畫布從備份畫回去（canvas-guard.js）
+    canvas.addEventListener?.('webglcontextrestored', () => this.restoreGpuResources());
     r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
     const sc = this.scene = new THREE.Scene(); sc.background = new THREE.Color(0x2f3a52); sc.fog = new THREE.Fog(0x2f3a52, 30, 60);
     // 環境光：用一個虛擬的室內當反射來源，角色的明暗會比較柔和、有立體感
-    const pm = new THREE.PMREMGenerator(r); sc.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; pm.dispose();
+    this.buildEnvironment();
     sc.add(new THREE.HemisphereLight(0xffffff, 0x54483c, 0.7));
     const d = new THREE.DirectionalLight(0xfff6ee, 1.25); d.position.set(-8, 12, 0); d.target.position.set(0, 0, -7); sc.add(d, d.target);
     d.castShadow = true; d.shadow.mapSize.set(2048, 2048); d.shadow.bias = -0.0004; d.shadow.normalBias = 0.03;
@@ -813,13 +817,13 @@ export class World {
   }
   /** 看板上的字（會一直橫向捲動） */
   setBoards(texts, fg, bg) {
-    const c = this.boardCanvas, x = c.getContext('2d'); x.fillStyle = bg; x.fillRect(0, 0, c.width, c.height);
+    const c = this.boardCanvas, x = ctx2d(c); x.fillStyle = bg; x.fillRect(0, 0, c.width, c.height);
     x.fillStyle = fg; x.font = '900 58px system-ui,sans-serif'; x.textBaseline = 'middle';
     const line = texts.join('   ●   ') + '   ●   '; let w = x.measureText(line).width, px = 0;
     while (px < c.width) { x.fillText(line, px, c.height / 2 + 3); px += w; }
     this.boardTex.needsUpdate = true;
     if (this.courtSponsorCanvas) {
-      const sc = this.courtSponsorCanvas, sx = sc.getContext('2d'), sponsorLine = texts.join('   ');
+      const sc = this.courtSponsorCanvas, sx = ctx2d(sc), sponsorLine = texts.join('   ');
       sx.clearRect(0, 0, sc.width, sc.height); sx.fillStyle = 'rgba(255,255,255,0.85)'; sx.font = 'italic 900 76px system-ui,sans-serif';
       sx.textAlign = 'center'; sx.textBaseline = 'middle';
       const row = (wx, wz, angle, flipY = false) => { sx.save(); sx.translate((wx + 15) / 30 * sc.width, (wz + 21) / 30 * sc.height); sx.rotate(angle); if (flipY) sx.scale(1, -1); sx.fillText(sponsorLine, 0, 0, 1404); sx.restore(); };
@@ -847,7 +851,7 @@ export class World {
     for (let i = 0; i < 3; i++) { this.us.push(mk(0, usColor, i)); this.them.push(mk(1, themColor, i)); }
     // 頭上的標記固定跟著藍主隊／橘客隊，只在本機席位的隊伍上標 YOU。
     const marker = (color, text, big) => {
-      const cv = document.createElement('canvas'); cv.width = 128; cv.height = 128; const x = cv.getContext('2d'), hex = '#' + new THREE.Color(color).getHexString();
+      const cv = document.createElement('canvas'); cv.width = 128; cv.height = 128; const x = ctx2d(cv), hex = '#' + new THREE.Color(color).getHexString();
       const draw = (label) => {
         x.clearRect(0, 0, cv.width, cv.height); x.fillStyle = hex; x.strokeStyle = INK; x.lineWidth = 6; x.lineJoin = 'round';
         x.beginPath(); x.moveTo(20, big ? 52 : 40); x.lineTo(108, big ? 52 : 40); x.lineTo(64, 120); x.closePath(); x.fill(); x.stroke();
@@ -860,7 +864,7 @@ export class World {
       sp.renderOrder = 9; return sp;
     };
     const openCv = document.createElement('canvas'); openCv.width = 256; openCv.height = 96;
-    const openCtx = openCv.getContext('2d');
+    const openCtx = ctx2d(openCv);
     openCtx.fillStyle = '#39d98a'; openCtx.strokeStyle = INK; openCtx.lineWidth = 7;
     openCtx.beginPath(); openCtx.roundRect(8, 8, 240, 80, 20); openCtx.fill(); openCtx.stroke();
     openCtx.fillStyle = '#03200f'; openCtx.font = '900 54px system-ui,sans-serif'; openCtx.textAlign = 'center'; openCtx.textBaseline = 'middle'; openCtx.fillText('OPEN!', 128, 49);
@@ -1194,7 +1198,7 @@ export class World {
     const start = shooter.pos.clone(); start.y = 0;
     const target = new THREE.Vector3(HOOP.x, Math.max(0.6, HOOP.y - shooter.height - 0.3), HOOP.z + 0.62);
     const back = new THREE.Vector3(start.x - target.x, 0, start.z - target.z), backLength = back.length();
-    const takeoff = target.clone().add(backLength > 1e-6 ? back.multiplyScalar(Math.min(2.5, backLength) / backLength) : back);
+    const takeoff = target.clone().add(backLength > 1e-6 ? back.multiplyScalar(Math.min(DUNK.takeoff, backLength) / backLength) : back);
     takeoff.y = 0;
     const random = createSeededRandom(seed ?? specialSeed(this.offensePlay?.round ?? 0, lane, team));
     this.dunkState = {
@@ -1211,7 +1215,12 @@ export class World {
       },
       onSpecialEvent, onComplete, onScore,
     };
-    shooter.mv = null; shooter.look = null; shooter.clearPassPose?.(); shooter.faceTo?.(HOOP); shooter.play?.('dribble', { force: true, fade: 0.06 });
+    shooter.mv = null; shooter.look = null; shooter.clearPassPose?.(); shooter.faceTo?.(null);
+    if (start.distanceTo(takeoff) > 0.4) shooter.play?.('jog', { force: true, fade: 0.12, ts: 1.7 });
+    if (this.aim) this.endAim();
+    // 防守者被過掉：往鏡頭另一側讓開，不擋人也不擋落地
+    const guard = (team === 'us' ? this.them : this.us)?.[lane];
+    guard?.moveTo?.(target.x - (lane === 2 ? -1 : 1) * 1.7, target.z + 1.5, 0.75, { face: HOOP });
     shooter.armsT = 0; this.ball.hold(shooter, true); this.setDunkCameraStage('charge'); this.setSlow(1);
     const wind = new THREE.Group();
     for (let strand = 0; strand < 4; strand++) {
@@ -1222,7 +1231,7 @@ export class World {
       }
       const curve = new THREE.CatmullRomCurve3(points);
       const geometry = new THREE.TubeGeometry(curve, 48, 0.028, 5, false);
-      const material = new THREE.MeshBasicMaterial({ color: 0xffffff, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.55, depthWrite: false });
+      const material = new THREE.MeshBasicMaterial({ color: 0xffffff, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.3, depthWrite: false });
       wind.add(new THREE.Mesh(geometry, material));
     }
     wind.visible = false; this.dunkState.wind = wind; this.scene?.add(wind);
@@ -1234,27 +1243,29 @@ export class World {
     if (!state) return;
     const { shooter, lane } = state;
     if (stage === 'charge') {
-      this.specialCamera = { stage, targetKind: 'dunkCharge', target: shooter, distance: 3.2, height: 1.05, lookHeight: 0.95, fov: 40, orbitAngle: lane === 0 ? -2.25 : lane === 2 ? 2.25 : Math.PI };
-    } else if (stage === 'flight') {
-      this.specialCamera = { stage, targetKind: 'dunkFlight', target: shooter, fov: 42, rate: 10, side: lane === 2 ? -1 : 1, orbitProgress: 0 };
-    } else {
-      this.specialCamera = { stage, targetKind: 'dunkImpact', target: shooter, fov: 42, rate: 9, side: lane === 2 ? -1 : 1 };
-    }
+      // 整個灌籃只用一台跟拍的鏡頭，跟出手近景同一側，不切換、不越線
+      this.specialCamera = { stage, targetKind: 'dunkTrack', target: shooter, fov: 44, rate: 9, side: lane === 2 ? -1 : 1, orbitProgress: 0, cut: true };
+    } else if (this.specialCamera) this.specialCamera.stage = stage;
     this.camMode = 'special';
   }
-  updateDunk360Hand(state) {
-    const { shooter, handTarget } = state, root = shooter.root;
-    handTarget.set(
-      root.position.x + (HOOP.x - root.position.x) * 0.12,
-      root.position.y + shooter.height + 0.3,
-      root.position.z + (HOOP.z - root.position.z) * 0.12,
-    );
+  /** 右手帶球：armK 0→1 從胸前往外劃一圈舉到頭頂，跟著身體一起轉 */
+  updateDunk360Hand(state, armK = 1) {
+    const { shooter, handTarget } = state, root = shooter.root, h = shooter.height, yaw = root.rotation.y, k = ease(armK);
+    const right = THREE.MathUtils.lerp(0.2, 0.06, k) + Math.sin(k * Math.PI) * 0.42, up = THREE.MathUtils.lerp(h * 0.42, h + 0.3, k), front = THREE.MathUtils.lerp(0.34, 0.16, k);
+    handTarget.set(root.position.x + Math.sin(yaw) * front - Math.cos(yaw) * right, root.position.y + up, root.position.z + Math.cos(yaw) * front + Math.sin(yaw) * right);
     shooter.setPassPose?.(handTarget, 'reach');
     root.updateMatrixWorld?.(true);
     shooter.applyPassPose?.();
     root.updateMatrixWorld?.(true);
-    if (shooter.handPos) shooter.handPos(this.ball.pos);
-    else this.ball.pos.copy(handTarget);
+    if (shooter.handPos) {
+      shooter.handPos(this.ball.pos);
+      this.ball.pos.x += Math.sin(yaw) * 0.12; this.ball.pos.z += Math.cos(yaw) * 0.12; this.ball.pos.y += 0.1 * k;
+    } else this.ball.pos.copy(handTarget);
+  }
+  /** 身體動作由進度控制（不讓片段自己播完落地） */
+  setDunkClip(state, f) {
+    const a = state.shooter.actions?.runjump; if (!a) return;
+    a.setEffectiveTimeScale(0); a.time = THREE.MathUtils.clamp(f, 0, 0.99) * a.getClip().duration;
   }
   updateDunkGroundMarkers(state) {
     const { shooter } = state;
@@ -1267,8 +1278,8 @@ export class World {
     state.stage = 'flight'; state.elapsed = 0;
     state.shooter.root.position.copy(state.takeoff);
     state.spinStart = state.shooter.root.rotation.y;
-    state.shooter.play?.('jump', { force: true, once: true, fade: 0.05, ts: 1.25 }); state.shooter.armsT = 0;
-    this.ball.hold(state.shooter, false); this.updateDunk360Hand(state); this.updateDunkGroundMarkers(state);
+    state.shooter.play?.('runjump', { force: true, once: true, fade: 0.14, ts: 1 }); this.setDunkClip(state, DUNK.air0); state.shooter.armsT = 0;
+    this.ball.hold(state.shooter, false); this.updateDunk360Hand(state, 0); this.updateDunkGroundMarkers(state);
     if (state.wind) state.wind.visible = true;
     this.setDunkCameraStage('flight'); this.setSlow(1); state.onSpecialEvent?.('flight');
     return true;
@@ -1305,31 +1316,38 @@ export class World {
     const { shooter, start, takeoff, target, saved } = state, root = shooter.root;
     state.elapsed += rdt;
     if (state.stage === 'charge') {
-      const k = THREE.MathUtils.clamp(state.elapsed / 0.34, 0, 1);
-      root.position.lerpVectors(start, takeoff, k); root.position.y = 0;
+      const k = THREE.MathUtils.clamp(state.elapsed / DUNK.drive, 0, 1);
+      root.position.lerpVectors(start, takeoff, 0.45 * k + 0.55 * k * k); root.position.y = 0;
+      if (this.specialCamera) this.specialCamera.orbitProgress = 0.35 * k;
       shooter.yaw = Math.atan2(HOOP.x - root.position.x, HOOP.z - root.position.z); shooter.tyaw = shooter.yaw; root.rotation.y = shooter.yaw;
-      if (state.elapsed >= 0.34) this.launchDunk360();
+      if (state.elapsed >= DUNK.drive) this.launchDunk360();
     } else if (state.stage === 'flight') {
-      const k = THREE.MathUtils.clamp(state.elapsed / 0.7, 0, 1), glide = 1 - (1 - k) ** 2, e = ease(k);
-      if (k >= 0.3 && !state.apexSlow) { state.apexSlow = true; this.setSlow(0.3, 0.6, 0.1); }
+      const k = THREE.MathUtils.clamp(state.elapsed / DUNK.flight, 0, 1), glide = 1 - (1 - k) ** 1.5, e = ease(k);
+      if (k >= 0.3 && !state.apexSlow) { state.apexSlow = true; this.setSlow(0.42, 0.5, 0.25); }
       state.flightProgress = e;
       root.position.set(THREE.MathUtils.lerp(takeoff.x, target.x, glide), target.y * glide + Math.sin(k * Math.PI) * 0.62, THREE.MathUtils.lerp(takeoff.z, target.z, glide));
       root.rotation.y = state.spinStart + TAU * e; shooter.yaw = root.rotation.y;
-      this.specialCamera.orbitProgress = k;
+      this.specialCamera.orbitProgress = 0.35 + 0.65 * k; this.setDunkClip(state, THREE.MathUtils.lerp(DUNK.air0, DUNK.air1, Math.min(1, k * 1.6)));
       if (state.wind) { state.wind.position.set(root.position.x, root.position.y + 0.35, root.position.z); state.wind.rotation.y = root.rotation.y; }
-      this.updateDunk360Hand(state); this.updateDunkGroundMarkers(state);
+      this.updateDunk360Hand(state, THREE.MathUtils.clamp((k - 0.05) / 0.6, 0, 1)); this.updateDunkGroundMarkers(state);
       if (k >= 1) this.impactDunk360();
     } else if (state.stage === 'impact') {
-      const hang = 0.3, fall = 0.22, total = hang + fall, t = Math.min(1, state.elapsed / total), settle = THREE.MathUtils.clamp((state.elapsed - hang) / fall, 0, 1);
+      const hang = DUNK.hang, fall = DUNK.fall, total = hang + fall, t = Math.min(1, state.elapsed / total), settle = THREE.MathUtils.clamp((state.elapsed - hang) / fall, 0, 1);
       const bounce = Math.sin(state.elapsed * 42) * Math.exp(-state.elapsed * 9) * 0.18;
       if (this.rim && saved.rimPosition) this.rim.position.y = saved.rimPosition.y - 0.2 * Math.exp(-state.elapsed * 17) + bounce;
       if (this.backboard && saved.backboardPosition) this.backboard.position.x = saved.backboardPosition.x + Math.sin(state.elapsed * 36) * 0.035 * Math.exp(-state.elapsed * 7);
       if (this.net && saved.netScale) { this.net.scale.set(saved.netScale.x * (1 + bounce), saved.netScale.y * (1 + Math.max(0, bounce) * 2.4), saved.netScale.z * (1 + bounce)); this.net.rotation.z = Math.sin(state.elapsed * 32) * 0.22 * Math.exp(-state.elapsed * 5); }
-      const fallEase = ease(settle);
-      root.position.set(target.x, target.y * (1 - fallEase), target.z + 0.25 * fallEase);
-      root.rotation.y = state.spinStart + TAU; shooter.yaw = root.rotation.y;
+      const fallEase = settle * settle, swing = Math.sin(Math.min(1, state.elapsed / hang) * Math.PI) * 0.28 * (1 - settle);
+      root.position.set(target.x, target.y * (1 - fallEase), target.z + 0.35 * settle);
+      root.rotation.y = state.spinStart + TAU; root.rotation.x = -swing; shooter.yaw = root.rotation.y; shooter.tyaw = shooter.yaw;
+      // 掛在籃框上晃一下，再放手落地；手慢慢放下來，落地動作接在後面
+      this.setDunkClip(state, THREE.MathUtils.lerp(DUNK.air1, 0.95, settle));
+      const ballAt = state.ballNow ||= new THREE.Vector3(); ballAt.copy(this.ball.pos);
+      this.updateDunk360Hand(state, 1 - settle); this.ball.pos.copy(ballAt);
       this.ball.pos.lerpVectors(state.impactBallStart, state.ballDropTarget, ease(THREE.MathUtils.clamp(state.elapsed / 0.22, 0, 1)));
-      this.specialCamera.orbitProgress = Math.min(1, t);
+      const drop = Math.max(0, state.elapsed - 0.2);   // 穿過網子之後繼續往下掉
+      this.ball.pos.y = Math.max(BALL_R, this.ball.pos.y - 4.9 * drop * drop);
+      this.specialCamera.orbitProgress = 1;
       if (state.dust) state.dust.material.opacity = Math.max(0, 0.7 * (1 - t));
       this.updateDunkGroundMarkers(state);
       if (state.elapsed >= total) this.finishDunk360(true);
@@ -1339,18 +1357,21 @@ export class World {
     const state = this.dunkState;
     if (!state) { this.setSpecialMarkersVisible(true); return false; }
     const { shooter, saved } = state, root = shooter.root;
-    root.position.copy(saved.position); root.rotation.copy(saved.rotation); root.scale.copy(saved.scale); root.visible = saved.visible;
+    // 灌完就站在籃下（不瞬移回出手的地方）；中途取消才還原位置
+    if (notify) { root.position.y = 0; root.rotation.x = 0; root.rotation.y = state.spinStart ?? saved.yaw; }
+    else { root.position.copy(saved.position); root.rotation.copy(saved.rotation); }
+    root.scale.copy(saved.scale); root.visible = saved.visible;
     if (shooter.groundRing) shooter.groundRing.position.y = 0.016;
     if (shooter.shadow) shooter.shadow.position.y = 0.012;
-    shooter.yaw = saved.yaw; shooter.tyaw = saved.tyaw; shooter.armsT = saved.armsT; shooter.idle = saved.idle;
-    shooter.mv = null; shooter.look = null; shooter.passPose = saved.passPose;
-    if (saved.curName) shooter.play?.(saved.curName, { force: true, fade: 0.05 });
+    shooter.yaw = notify ? root.rotation.y : saved.yaw; shooter.tyaw = notify ? shooter.yaw : saved.tyaw; shooter.armsT = saved.armsT; shooter.idle = saved.idle;
+    shooter.mv = null; shooter.look = null; shooter.passPose = notify ? null : saved.passPose;
+    if (!notify && saved.curName) shooter.play?.(saved.curName, { force: true, fade: 0.05 });
     if (this.rim && saved.rimPosition) { this.rim.position.copy(saved.rimPosition); this.rim.rotation.copy(saved.rimRotation); }
     if (this.backboard && saved.backboardPosition) { this.backboard.position.copy(saved.backboardPosition); this.backboard.rotation.copy(saved.backboardRotation); }
     if (this.net && saved.netPosition) { this.net.position.copy(saved.netPosition); this.net.rotation.copy(saved.netRotation); this.net.scale.copy(saved.netScale); }
     if (state.wind) { this.scene?.remove(state.wind); state.wind.traverse((object) => { object.geometry?.dispose(); object.material?.dispose(); }); }
     if (state.dust) { this.scene?.remove(state.dust); state.dust.geometry.dispose(); state.dust.material.dispose(); }
-    this.ball.free?.(0, -1.2, 0); this.netKick = 0; this.dunkState = null; this.specialCamera = null;
+    this.ball.free?.(0.4, notify ? 2.2 : -1.2, 0.6); this.netKick = 0; this.dunkState = null; this.specialCamera = null;
     if (this.camMode === 'special') this.camMode = 'follow';
     this.setSpecialMarkersVisible(true); this.setSlow(1);
     if (notify) state.onComplete?.();
@@ -1628,7 +1649,9 @@ export class World {
     this.at(start + 0.06, () => {
       state.shotStartedAt = true;
       if (!special) this.focusShot(shooter);
-      shooter.clearPassPose(); shooter.faceTo(HOOP); shooter.play(wing ? 'jump' : 'runjump', { once: true, fade: 0.08, ts: 1.2 }); shooter.armsT = 1;
+      shooter.clearPassPose(); shooter.faceTo(HOOP);
+      if (special === 'dunk360' && actualMade()) { beginDunkCharge(); return; }
+      shooter.play(wing ? 'jump' : 'runjump', { once: true, fade: 0.08, ts: 1.2 }); shooter.armsT = 1;
       if (three) shooter.moveTo(ax * 0.95, -7.5, 0.34, { face: HOOP });
       else shooter.moveTo(ax * 0.32, -10.0, 0.34, { face: HOOP });
       if (special === 'dunk360') beginDunkCharge();
@@ -1937,6 +1960,13 @@ export class World {
     this.dPos.set(s.x + Math.sin(this.celA) * 3.9, 1.5, Math.max(s.z + Math.cos(this.celA) * 3.9, HOOP.z + 2.5)); this.dAt.set(s.x, 1.3, s.z); this.dFov = 38;
   }
   setPeek(k) { this.peekK = k; }
+  buildEnvironment() {
+    const pm = new THREE.PMREMGenerator(this.renderer); this.scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture; pm.dispose();
+  }
+  restoreGpuResources() {
+    restoreCanvases(); this.buildEnvironment(); this.renderer.shadowMap.needsUpdate = true;
+    this.scene.traverse((o) => { for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) { for (const v of Object.values(m)) if (v?.isTexture && v.image) v.needsUpdate = true; m.needsUpdate = true; } });
+  }
   /** dt：場上的時間（慢動作時會變小）；rdt：真實時間（鏡頭用） */
   update(dt, rdt = dt, coachState = 'away') {
     this.advanceDefenseWait(rdt);
@@ -2006,20 +2036,16 @@ export class World {
       for (const o of this.actors) if (o !== s.shooter && o !== s.guard) o.root.visible = Math.hypot(o.pos.x - want.x, o.pos.z - want.z) > AIM.clear;
     } else if (m === 'special' && this.specialCamera) {
       const special = this.specialCamera;
-      if (special.targetKind === 'shooter' || special.targetKind === 'dunkCharge') {
+      if (special.targetKind === 'shooter') {
         const target = special.target.pos, orbit = special.orbitAngle + Math.sin(this.camT * 0.28) * 0.025;
         want.set(target.x + Math.sin(orbit) * special.distance, target.y + special.height, target.z + Math.cos(orbit) * special.distance);
         wat.set(target.x, target.y + special.lookHeight, target.z);
-      } else if (special.targetKind === 'dunkFlight') {
-        const target = special.target.pos, side = special.side, progress = special.orbitProgress ?? 0;
-        const midX = (target.x + HOOP.x) / 2, midZ = (target.z + HOOP.z) / 2;
-        const orbit = THREE.MathUtils.lerp(-0.95, 0.7, progress) * side;
-        want.set(midX + Math.sin(orbit) * 5.2, 2.6, midZ + Math.abs(Math.cos(orbit)) * 5.2);
-        wat.set(midX, THREE.MathUtils.lerp(target.y + 1.0, HOOP.y, 0.4), midZ);
-      } else if (special.targetKind === 'dunkImpact') {
-        const side = special.side;
-        want.set(HOOP.x + side * 2.3, 2.45, HOOP.z + 3.8);
-        wat.set(HOOP.x, HOOP.y - 0.8, HOOP.z + 0.45);
+      } else if (special.targetKind === 'dunkTrack') {
+        const target = special.target.pos, p = ease(special.orbitProgress ?? 0), orbit = THREE.MathUtils.lerp(0.83, 0.62, p) * special.side, distance = THREE.MathUtils.lerp(3.6, 5.3, p);
+        const cx = THREE.MathUtils.lerp(target.x, (target.x + HOOP.x) / 2, p), cz = THREE.MathUtils.lerp(target.z, (target.z + HOOP.z) / 2, p);
+        want.set(cx + Math.sin(orbit) * distance, THREE.MathUtils.lerp(1.5, 2.1, p), cz + Math.cos(orbit) * distance);
+        wat.set(cx, THREE.MathUtils.lerp(1.15, 2.25, p) + target.y * 0.6 * (1 - p), cz);
+        if (special.cut) { special.cut = false; if (this.dPos.distanceTo(want) > 4) { this.dPos.copy(want); this.dAt.copy(wat); this.dFov = special.fov; } }
       } else if (special.targetKind === 'hoop') {
         const orbit = special.orbitAngle + Math.sin(this.camT * 0.28) * 0.025;
         want.set(HOOP.x + Math.sin(orbit) * special.distance, HOOP.y + special.height, HOOP.z + Math.abs(Math.cos(orbit)) * special.distance);

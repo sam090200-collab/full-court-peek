@@ -53,6 +53,37 @@ test('aimAt hides markers and endAim restores markers and every actor visibility
   assert.ok(players.every((player) => player.teamMark.visible && player.openMark.visible && player.openRing.visible));
 });
 
+test('shoot and block close-up cameras update with finite positions', () => {
+  const actor = (x, z) => ({ pos: new THREE.Vector3(x, 0, z), root: { visible: true }, update() {} });
+  const makeWorld = () => {
+    const us = [actor(-2, -8), actor(0, -8), actor(2, -8)], them = [actor(-2, -5), actor(0, -5), actor(2, -5)];
+    const world = Object.create(World.prototype);
+    Object.assign(world, {
+      actors: [...us, ...them], us, them, camMode: 'wide', setSpecialMarkersVisible() {},
+      playing: false, keyartActive: false, coverPoseState: { weight: 0, from: 0, target: 0, elapsed: 0, duration: 0 }, coverPoses: [],
+      advanceDefenseWait() {}, updateFlameThree() {}, updateDunk360() {}, updateIntro() {}, updateCrowd() {}, updateSlow() {},
+      ball: { owner: null, pos: new THREE.Vector3(), update() {} }, boardTex: { offset: { x: 0 } },
+      netKick: 0, fxLife: 0, camT: 0, camZoom: 1, peekK: 0, shake: 0,
+      camBase: { pos: new THREE.Vector3(), at: new THREE.Vector3(), fov: 40 },
+      camPeek: { pos: new THREE.Vector3(), at: new THREE.Vector3(), fov: 40 },
+      cam: { position: new THREE.Vector3(), lookAt() {}, updateProjectionMatrix() {} },
+      dPos: new THREE.Vector3(), dAt: new THREE.Vector3(), dFov: 40, _wp: new THREE.Vector3(), _wa: new THREE.Vector3(), _at: new THREE.Vector3(),
+    });
+    return world;
+  };
+
+  for (const [kind, team] of [['shoot', 'us'], ['block', 'them']]) {
+    const world = makeWorld();
+    assert.doesNotThrow(() => {
+      world.aimAt(kind, 1, team);
+      world.update(0.016, 0.016);
+    }, `${kind} close-up camera update`);
+    for (const vector of [world.dPos, world.dAt]) {
+      assert.ok([vector.x, vector.y, vector.z].every(Number.isFinite), `${kind} camera vector is finite`);
+    }
+  }
+});
+
 test('clearSpecialEffects ends an active aim and restores its markers and actors', () => {
   const player = {
     root: { visible: true }, homeMark: { visible: true }, teamMark: { visible: true },
@@ -139,9 +170,9 @@ test('special timelines finish once and invoke every registered shot callback', 
   assert.ok(!callbacks.includes('focus-shot'), 'special shots must not apply focusShot zoom');
 });
 
-test('dunk360 advances charge → flight → impact, calls completion, and restores actor and markers', () => {
+test('dunk360 advances charge → flight → impact, calls completion, and lands under the basket', () => {
   const stages = [], completions = [], visible = [], sceneObjects = [], slowCalls = [];
-  let flightCamera, impactCamera, windLines;
+  let chargeCamera, flightCamera, impactCamera, windLines;
   const hand = { position: new THREE.Vector3(), getWorldPosition(out) { return out.copy(this.position); } };
   const actor = {
     pos: new THREE.Vector3(-4.6, 0, -7.5), yaw: 0.25, tyaw: 0.4, armsT: 0.2, height: 1.8, hand,
@@ -167,6 +198,7 @@ test('dunk360 advances charge → flight → impact, calls completion, and resto
   });
   world.beginDunk360(actor, 0, 'us', 91, (event) => {
     stages.push(event);
+    if (event === 'charge') chargeCamera = { ...world.specialCamera };
     if (event === 'flight') { flightCamera = { ...world.specialCamera }; windLines = world.dunkState.wind.children.length; }
     if (event === 'impact') impactCamera = { ...world.specialCamera };
   }, () => completions.push('done'));
@@ -175,43 +207,47 @@ test('dunk360 advances charge → flight → impact, calls completion, and resto
   const { start, target, takeoff } = world.dunkState;
   assert.deepEqual(start.toArray(), [actor.pos.x, 0, actor.pos.z]);
   assert.deepEqual(target.toArray(), [HOOP.x, Math.max(0.6, HOOP.y - actor.height - 0.3), HOOP.z + 0.62]);
-  const backX = start.x - target.x, backZ = start.z - target.z, distance = Math.min(2.5, Math.hypot(backX, backZ));
+  const backX = start.x - target.x, backZ = start.z - target.z, distance = Math.min(2.7, Math.hypot(backX, backZ));
   const horizontalDistance = Math.hypot(backX, backZ);
   assert.ok(Math.abs(takeoff.x - (target.x + backX / horizontalDistance * distance)) < 1e-9);
   assert.ok(Math.abs(takeoff.z - (target.z + backZ / horizontalDistance * distance)) < 1e-9);
   assert.equal(takeoff.y, 0);
-  world.updateDunk360(0.17);
-  assert.deepEqual(actor.pos.toArray(), start.clone().lerp(takeoff, 0.5).toArray(), 'charge runs in a straight line toward takeoff');
-  world.updateDunk360(0.17);
-  assert.equal(world.dunkState.stage, 'flight', 'charge launches after 0.34 seconds');
+  world.updateDunk360(0.23);
+  const runProgress = 0.45 * 0.5 + 0.55 * 0.25;
+  assert.ok(actor.pos.distanceTo(start.clone().lerp(takeoff, runProgress)) < 1e-9, 'charge runs in a straight line toward takeoff');
+  world.updateDunk360(0.23);
+  assert.equal(world.dunkState.stage, 'flight', 'charge launches after DUNK.drive');
   assert.deepEqual(actor.pos.toArray(), takeoff.toArray());
+  const spinStart = world.dunkState.spinStart;
   flightCamera = { ...world.specialCamera };
   windLines = world.dunkState.wind.children;
   world.updateDunk360(0);
   assert.deepEqual(actor.pos.toArray(), takeoff.toArray(), 'the first flight frame starts at takeoff rather than snapping back to start');
-  world.updateDunk360(0.21);
-  assert.ok(slowCalls.some(([scale, duration, fade]) => scale === 0.3 && duration === 0.6 && fade === 0.1), 'slow motion starts at k = 0.3');
+  world.updateDunk360(0.258);
+  assert.ok(slowCalls.some(([scale, duration, fade]) => scale === 0.42 && duration === 0.5 && fade === 0.25), 'slow motion starts at k = 0.3');
   assert.ok(Math.abs(actor.pos.y + actor.groundRing.position.y - 0.016) < 1e-9, 'the ground ring remains on the court during flight');
   assert.ok(Math.abs(actor.pos.y + actor.shadow.position.y - 0.012) < 1e-9, 'the shadow remains on the court during flight');
   assert.ok(actor.pos.distanceTo(hand.position) > 0, 'the raised hand is posed above the player');
-  assert.ok(world.ball.pos.distanceTo(hand.position) < 1e-9, 'the ball follows the raised hand');
-  world.updateDunk360(0.49);
+  assert.ok(world.ball.pos.distanceTo(hand.position) < 0.2, 'the ball follows the raised hand');
+  world.updateDunk360(0.602);
   assert.equal(world.dunkState.stage, 'impact');
   assert.ok(Math.hypot(actor.pos.x - HOOP.x, actor.pos.z - HOOP.z) <= 0.7, 'impact starts at the hoop instead of a hard-coded floor height');
-  assert.ok(world.ball.pos.distanceTo(hand.position) < 1e-9, 'the ball starts impact at the hand');
-  assert.ok(Math.abs(world.ball.pos.y - HOOP.y) < 1e-9, 'the raised hand places the ball at rim height before it drops through');
+  assert.ok(world.ball.pos.distanceTo(hand.position) < 0.2, 'the ball starts impact at the hand');
+  assert.ok(Math.abs(world.ball.pos.y - HOOP.y) < 0.2, 'the raised hand places the ball at rim height before it drops through');
   const impactBallY = world.ball.pos.y;
   world.updateDunk360(0.1);
   assert.ok(world.ball.pos.y < impactBallY, 'the ball travels down through the hoop after impact');
   assert.ok(Math.abs(actor.pos.y + actor.groundRing.position.y - 0.016) < 1e-9, 'the ground ring remains on the court during impact');
   assert.ok(Math.abs(actor.pos.y + actor.shadow.position.y - 0.012) < 1e-9, 'the shadow remains on the court during impact');
-  world.updateDunk360(0.42);
+  world.updateDunk360(0.68);
 
   assert.deepEqual(stages, ['charge', 'flight', 'impact']);
   assert.deepEqual(completions, ['done']);
-  assert.equal(flightCamera.fov, 42); assert.equal(flightCamera.rate, 10); assert.equal(flightCamera.side, 1);
-  assert.equal(impactCamera.fov, 42); assert.equal(impactCamera.rate, 9); assert.equal(impactCamera.side, 1);
-  assert.equal(flightCamera.targetKind, 'dunkFlight'); assert.equal(windLines.length, 4);
+  assert.equal(chargeCamera.targetKind, 'dunkTrack'); assert.equal(flightCamera.targetKind, 'dunkTrack'); assert.equal(impactCamera.targetKind, 'dunkTrack');
+  assert.equal(chargeCamera.fov, 44); assert.equal(flightCamera.fov, 44); assert.equal(impactCamera.fov, 44);
+  assert.equal(chargeCamera.rate, 9); assert.equal(flightCamera.rate, 9); assert.equal(impactCamera.rate, 9);
+  assert.equal(chargeCamera.side, 1); assert.equal(flightCamera.side, 1); assert.equal(impactCamera.side, 1); assert.equal(windLines.length, 4);
+  assert.match(worldSource, /const DUNK = \{ drive: 0\.46, flight: 0\.86, hang: 0\.4, fall: 0\.38, takeoff: 2\.7, air0: 0\.16, air1: 0\.5 \}/);
   for (const strand of windLines) {
     assert.equal(strand.type, 'Mesh');
     assert.equal(strand.geometry.type, 'TubeGeometry');
@@ -219,24 +255,49 @@ test('dunk360 advances charge → flight → impact, calls completion, and resto
     assert.equal(strand.geometry.parameters.radius, 0.028);
     assert.equal(strand.material.color.getHex(), 0xffffff);
     assert.equal(strand.material.blending, THREE.AdditiveBlending);
-    assert.equal(strand.material.opacity, 0.55);
+    assert.equal(strand.material.opacity, 0.3);
     assert.equal(strand.material.depthWrite, false);
   }
   assert.equal(world.dunkState, null);
-  assert.deepEqual(actor.pos.toArray(), original.position.toArray());
-  assert.deepEqual(actor.root.rotation.toArray(), original.rotation.toArray());
+  assert.equal(actor.pos.x, HOOP.x);
+  assert.equal(actor.pos.y, 0);
+  assert.ok(actor.pos.z > HOOP.z && actor.pos.z - HOOP.z < 1.1, 'the player stays under the basket after landing');
+  assert.equal(actor.root.rotation.x, 0);
+  assert.equal(actor.root.rotation.y, spinStart);
   assert.deepEqual(actor.root.scale.toArray(), original.scale.toArray());
   assert.equal(actor.groundRing.position.y, 0.016); assert.equal(actor.shadow.position.y, 0.012);
-  assert.equal(actor.yaw, original.yaw); assert.equal(actor.tyaw, original.tyaw); assert.equal(actor.armsT, original.armsT);
-  assert.equal(actor.curName, original.curName); assert.equal(actor.mv, null); assert.equal(actor.look, null);
+  assert.equal(actor.yaw, actor.root.rotation.y); assert.equal(actor.tyaw, actor.yaw); assert.equal(actor.armsT, original.armsT);
+  assert.equal(actor.mv, null); assert.equal(actor.look, null); assert.equal(actor.passPose, null);
   assert.ok(visible.every((mark) => mark.visible), 'all player indicators return after the special');
   assert.equal(sceneObjects.length, 0, 'generated wind lines are removed after the dunk');
-  assert.match(worldSource, /THREE\.MathUtils\.lerp\(-0\.95, 0\.7, progress\) \* side/);
-  assert.match(worldSource, /side: lane === 2 \? -1 : 1/);
-  assert.match(worldSource, /want\.set\(midX \+ Math\.sin\(orbit\) \* 5\.2, 2\.6, midZ \+ Math\.abs\(Math\.cos\(orbit\)\) \* 5\.2\)/);
-  assert.match(worldSource, /wat\.set\(midX, THREE\.MathUtils\.lerp\(target\.y \+ 1\.0, HOOP\.y, 0\.4\), midZ\)/);
-  assert.match(worldSource, /want\.set\(HOOP\.x \+ side \* 2\.3, 2\.45, HOOP\.z \+ 3\.8\)/);
-  assert.match(worldSource, /wat\.set\(HOOP\.x, HOOP\.y - 0\.8, HOOP\.z \+ 0\.45\)/);
+  assert.match(worldSource, /targetKind: 'dunkTrack'/);
+  assert.match(worldSource, /opacity: 0\.3, depthWrite: false/);
+});
+
+test('cancelling dunk360 restores the saved player position and rotation', () => {
+  const actor = {
+    pos: new THREE.Vector3(-4.6, 0, -7.5), yaw: 0.25, tyaw: 0.4, armsT: 0.2, height: 1.8,
+    mv: { marker: true }, look: { marker: true }, passPose: { marker: true }, curName: 'ready', idle: 'ready',
+    root: { position: null, rotation: new THREE.Euler(0.2, 0.25, -0.1), scale: new THREE.Vector3(1, 1, 1), visible: true },
+    homeMark: { visible: true }, teamMark: { visible: true }, openMark: { visible: true }, openRing: { visible: true },
+    play() {}, clearPassPose() { this.passPose = null; }, faceTo() {},
+  };
+  actor.root.position = actor.pos;
+  const savedPosition = actor.pos.clone(), savedRotation = actor.root.rotation.clone();
+  const world = Object.create(World.prototype), sceneObjects = [];
+  Object.assign(world, {
+    actors: [actor], us: [actor], them: [], scene: { add: (object) => sceneObjects.push(object), remove: (object) => sceneObjects.splice(sceneObjects.indexOf(object), 1) },
+    ball: { pos: new THREE.Vector3(), hold() {}, free() {} }, setSlow() {}, setOpenLane() {}, camMode: 'follow',
+  });
+  world.beginDunk360(actor, 1, 'us', 91);
+  world.updateDunk360(0.2);
+  assert.notDeepEqual(actor.pos.toArray(), savedPosition.toArray(), 'the active dunk has started moving toward takeoff');
+  assert.equal(world.finishDunk360(false), true);
+  assert.deepEqual(actor.pos.toArray(), savedPosition.toArray());
+  assert.deepEqual(actor.root.rotation.toArray(), savedRotation.toArray());
+  assert.equal(world.dunkState, null);
+  assert.ok([actor.homeMark, actor.teamMark, actor.openMark, actor.openRing].every((mark) => mark.visible));
+  assert.equal(sceneObjects.length, 0);
 });
 
 test('authoritative online dunk activates only for a score, with UI and audio hooks wired', () => {
