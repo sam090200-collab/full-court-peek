@@ -311,6 +311,19 @@ test('defenders keep minimum spacing from the ball carrier, including overlap an
   assert.match(source, /separateFromBallCarrier\(this\.ball\.owner, this\.ball\.owner\.team === 0 \? this\.them : this\.us\)/);
 });
 
+test('defender move targets are separated from the moving carrier final spot', () => {
+  const carrier = { team: 0, pos: new THREE.Vector3(0, 0, 0), mv: { x1: 10, z1: -10 } };
+  const farTarget = { team: 1, pos: new THREE.Vector3(3, 0, 3), mv: { x1: 0.1, z1: 0 } };
+  const nearTarget = { team: 1, pos: new THREE.Vector3(4, 0, 4), mv: { x1: 10.1, z1: -10 } };
+  const originalTarget = { ...farTarget.mv };
+
+  separateFromBallCarrier(carrier, [farTarget, nearTarget]);
+
+  assert.deepEqual(farTarget.mv, originalTarget, 'a target near the current position stays unchanged when the carrier is moving away');
+  assert.ok(Math.abs(Math.hypot(nearTarget.mv.x1 - carrier.mv.x1, nearTarget.mv.z1 - carrier.mv.z1) - MIN_CARRIER_GAP) < 1e-9);
+  assert.ok(nearTarget.mv.x1 > carrier.mv.x1, 'the close target is pushed away from the final spot');
+});
+
 test('a failed pass recovery animation does not emit a second gameplay pass event', () => {
   const makePlayer = () => ({
     pos: new THREE.Vector3(), idle: 'ready', clearPassPose() {}, play() {}, faceTo() {}, setPassPose() {},

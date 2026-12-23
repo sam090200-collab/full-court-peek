@@ -647,6 +647,7 @@ function showDunk360Card(points = 2) {
 }
 function handleDunk360Event(event, points = 2) {
   if (event === 'charge') ui.setSpecialPresentation(true);
+  else if (event === 'ankle') { sfx.squeak(); sfx.cheer(0.3); ui.pop('ANKLE BREAKER!', '', 'var(--warn)'); }
   else if (event === 'flight') sfx.dunkWhoosh();
   else if (event === 'impact') { sfx.dunkImpact(); sfx.dunkRim(); sfx.cheer(0.65); swell(1); ui.flashSpecial(); showDunk360Card(points); }
 }
@@ -670,6 +671,8 @@ function makeFinishHandler(mine, pw, pts, defense, online = false, round = null)
     }
     if (online) traceOnline('[online:main] world event', { round: G.onlinePlay?.round ?? G.onlineResultRound, event: ev, detail: how, passTime, validPass });
     if (ev === 'dunk360-charge') { G.specialShot = { name: 'dunk360', timing: 'perfect', points: mine ? shotPoints(pw, G.shotResult || 'perfect') : pts }; if (!online) G.specialPause = true; ui.setSpecialPresentation(true); sfx.dunkWhoosh(); }
+    else if (ev === 'juke') sfx.squeak();
+    else if (ev === 'dunk360-ankle') { sfx.squeak(); sfx.cheer(0.3); ui.pop('ANKLE BREAKER!', '', 'var(--warn)'); }
     else if (ev === 'dunk360-flight') sfx.dunkWhoosh();
     else if (ev === 'dunk360-impact') { sfx.dunkImpact(); sfx.dunkRim(); sfx.cheer(0.65); swell(1); ui.flashSpecial(); showDunk360Card(mine ? shotPoints(pw, G.shotResult || 'perfect') : pts); }
     else if (ev === 'stop-charge') { if (!online) G.specialPause = true; ui.setOffenseMode(null); ui.setSpecialPresentation(true); sfx.dunkWhoosh(); }

@@ -210,10 +210,11 @@ test('cover tips, start button, leaderboard, and loading status use the paper sh
 
 test('cover and keyart show the title logo while preserving a screen-reader heading', () => {
   assert.match(html, /<h1 class="sr-only">FULL-COURT PEEK<\/h1>/);
-  assert.match(html, /<img class="title-logo" src="assets\/title-logo\.svg" alt="" aria-hidden="true">/);
+  assert.match(html, /<img class="title-logo" src="assets\/title-logo-paper\.svg" alt="" aria-hidden="true">/);
+  assert.match(html, /<img class="boot-logo" src="assets\/title-logo-dark\.svg" alt="Full-Court Peek">/);
   assert.match(css, /\.sr-only\{[^}]*clip:rect\(0,0,0,0\)/);
   assert.match(css, /#attract \.sheet>\.sr-only\{position:absolute/);
-  assert.match(css, /#attract \.title-logo\{[^}]*width:86%[^}]*filter:drop-shadow\(/);
+  assert.match(css, /#attract \.title-logo\{[^}]*width:88%[^}]*filter:none/);
   assert.match(css, /body\.keyart #attract \.sheet\{[^}]*background:none/);
 });
 

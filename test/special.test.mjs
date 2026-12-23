@@ -212,10 +212,15 @@ test('dunk360 advances charge → flight → impact, calls completion, and lands
   assert.ok(Math.abs(takeoff.x - (target.x + backX / horizontalDistance * distance)) < 1e-9);
   assert.ok(Math.abs(takeoff.z - (target.z + backZ / horizontalDistance * distance)) < 1e-9);
   assert.equal(takeoff.y, 0);
-  world.updateDunk360(0.23);
-  const runProgress = 0.45 * 0.5 + 0.55 * 0.25;
-  assert.ok(actor.pos.distanceTo(start.clone().lerp(takeoff, runProgress)) < 1e-9, 'charge runs in a straight line toward takeoff');
-  world.updateDunk360(0.23);
+  world.updateDunk360(0.28);
+  assert.ok(Math.abs(actor.pos.x - (start.x - 0.75)) < 1e-9, 'the first fake moves away from the straight run-up');
+  assert.deepEqual(stages, ['charge']);
+  world.updateDunk360(0.34);
+  assert.ok(Math.abs(actor.pos.x - ((start.x + takeoff.x) / 2 + 0.85)) < 1e-9, 'the crossover cuts to the other side');
+  assert.deepEqual(stages, ['charge', 'ankle']);
+  world.updateDunk360(0.37);
+  assert.equal(world.dunkState.stage, 'charge', 'the run-up continues until one second');
+  world.updateDunk360(1 - world.dunkState.elapsed);
   assert.equal(world.dunkState.stage, 'flight', 'charge launches after DUNK.drive');
   assert.deepEqual(actor.pos.toArray(), takeoff.toArray());
   const spinStart = world.dunkState.spinStart;
@@ -241,13 +246,14 @@ test('dunk360 advances charge → flight → impact, calls completion, and lands
   assert.ok(Math.abs(actor.pos.y + actor.shadow.position.y - 0.012) < 1e-9, 'the shadow remains on the court during impact');
   world.updateDunk360(0.68);
 
-  assert.deepEqual(stages, ['charge', 'flight', 'impact']);
+  assert.deepEqual(stages, ['charge', 'ankle', 'flight', 'impact']);
+  assert.equal(stages.filter((event) => event === 'ankle').length, 1);
   assert.deepEqual(completions, ['done']);
   assert.equal(chargeCamera.targetKind, 'dunkTrack'); assert.equal(flightCamera.targetKind, 'dunkTrack'); assert.equal(impactCamera.targetKind, 'dunkTrack');
   assert.equal(chargeCamera.fov, 44); assert.equal(flightCamera.fov, 44); assert.equal(impactCamera.fov, 44);
   assert.equal(chargeCamera.rate, 9); assert.equal(flightCamera.rate, 9); assert.equal(impactCamera.rate, 9);
   assert.equal(chargeCamera.side, 1); assert.equal(flightCamera.side, 1); assert.equal(impactCamera.side, 1); assert.equal(windLines.length, 4);
-  assert.match(worldSource, /const DUNK = \{ drive: 0\.46, flight: 0\.86, hang: 0\.4, fall: 0\.38, takeoff: 2\.7, air0: 0\.16, air1: 0\.5 \}/);
+  assert.match(worldSource, /const DUNK = \{ drive: 1\.0, flight: 0\.86, hang: 0\.4, fall: 0\.38, takeoff: 2\.7, air0: 0\.16, air1: 0\.5 \}/);
   for (const strand of windLines) {
     assert.equal(strand.type, 'Mesh');
     assert.equal(strand.geometry.type, 'TubeGeometry');
@@ -298,6 +304,59 @@ test('cancelling dunk360 restores the saved player position and rotation', () =>
   assert.equal(world.dunkState, null);
   assert.ok([actor.homeMark, actor.teamMark, actor.openMark, actor.openRing].every((mark) => mark.visible));
   assert.equal(sceneObjects.length, 0);
+});
+
+test('a beaten guard falls and is reset on both completed and cancelled dunks', () => {
+  for (const [notify, lane] of [[true, 0], [false, 2]]) {
+    const root = new THREE.Group(), guardRoot = new THREE.Group(), events = [];
+    root.position.set(-4.6, 0, -7.5); guardRoot.position.set(-3, 0, -8);
+    const shooter = { root, pos: root.position, height: 1.8, yaw: 0, tyaw: 0, armsT: 0, play() {} };
+    const guard = { root: guardRoot, pos: guardRoot.position, groundRing: { visible: true }, shadow: { visible: true }, play() {} };
+    const world = Object.create(World.prototype);
+    Object.assign(world, {
+      actors: [], us: [shooter], them: [], scene: new THREE.Scene(),
+      ball: { pos: new THREE.Vector3(), hold() {}, free() {} }, setSlow() {},
+    });
+    world.them[lane] = guard;
+    world.beginDunk360(shooter, lane, 'us', 91, (event) => events.push(event));
+    world.updateDunk360(0.2);
+    assert.deepEqual(events, ['charge']);
+    world.updateDunk360(0.2);
+    world.updateDunk360(0.4);
+    assert.ok(guard.root.rotation.x < -1, 'the guard falls backward');
+    assert.equal(guard.groundRing.visible, false);
+    assert.equal(guard.shadow.visible, false);
+    assert.equal(events.filter((event) => event === 'ankle').length, 1);
+    assert.equal(world.finishDunk360(notify), true);
+    assert.equal(guard.root.rotation.x, 0);
+    assert.equal(guard.root.rotation.z, 0);
+    assert.equal(guard.pos.y, 0);
+    assert.equal(guard.groundRing.visible, true);
+    assert.equal(guard.shadow.visible, true);
+  }
+});
+
+test('stumbles finish cleanly and clearMoves resets them early', () => {
+  const world = Object.create(World.prototype), actor = { root: new THREE.Group(), armsT: 0 };
+  world.ball = { owner: actor, dribble: true };
+  world.stumble(actor, -1);
+  world.updateMoves(0.1);
+  assert.notEqual(actor.root.rotation.z, 0);
+  assert.equal(actor.armsT, 0.6);
+  world.updateMoves(0.61);
+  assert.equal(actor.root.rotation.z, 0);
+  assert.equal(actor.armsT, 0);
+  assert.equal(world.stumbles.has(actor), false);
+
+  world.stumble(actor);
+  world.updateMoves(0.1);
+  assert.notEqual(actor.root.rotation.z, 0);
+  world.crossover = { actor, t: 0.1 };
+  world.clearMoves();
+  assert.equal(actor.root.rotation.z, 0);
+  assert.equal(actor.armsT, 0);
+  assert.equal(world.stumbles.has(actor), false);
+  assert.equal(world.crossover, null);
 });
 
 test('authoritative online dunk activates only for a score, with UI and audio hooks wired', () => {

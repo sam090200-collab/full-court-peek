@@ -383,3 +383,9 @@ body.boot-ready .boot-track,body.boot-ready .boot-label,body.boot-ready .boot-sk
 body:not(.board) #attract .lb div{grid-template-columns:1.3em minmax(0,1fr) auto 2.2em;gap:.6em;padding-left:.3em;padding-right:.3em}
 body:not(.board) #attract .lb div span{white-space:nowrap}
 body.cine #pop{top:74%}
+/* ===== calmer palette: paper, ink, amber; magenta only on the start button ===== */
+.boot-logo{width:min(36vw,480px);filter:none}
+.boot-enter{background:transparent;border:1.6px solid rgba(250,248,243,.75);color:var(--hb-paper);font-weight:700;letter-spacing:.2em}
+.boot-enter:hover{background:var(--hb-paper);color:var(--hb-ink)}
+#attract .title-logo{width:88%;filter:none}
+#attract .how li::before{color:var(--hb-ink);opacity:.55}
