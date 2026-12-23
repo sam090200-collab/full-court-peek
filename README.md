@@ -55,4 +55,5 @@ The source is plain ES modules in `src/`. `index.html` loads a single built file
 ## Credits
 - Characters: Havenby (心宅) by 文巢創意. Used here with permission of the owner; not licensed for reuse.
 - Motion data derived from Adobe Mixamo animations.
+- Basketball moves and celebrations: the data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217. BVH conversion by Bruce Hahne. Converted with `tools/convert-mocap.mjs`.
 - Sound effects are synthesized in code.

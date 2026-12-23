@@ -1271,7 +1271,7 @@ function tickActive(dt) {
     peekK += (0 - peekK) * Math.min(1, dt * 7);
     if (!onlineMenuOpen) idleT += dt;
     if (!online && G.mode === 'over' && idleT > (saved ? 14 : 30)) { if (!saved) saveName(); toAttract(); }
-    else if (G.mode === 'attract' && idleT > CFG.attract && !Q.has('nodemo') && !KEYART) newGame(true);
+    else if (G.mode === 'attract' && idleT > CFG.attract && Q.has('demo') && !KEYART) newGame(true);
   }
   gaugeSound();
   world.setPeek(peekK); world.update(dt * world.ts * (G.demo ? DEMO_RATE : 1), dt, coach.state);

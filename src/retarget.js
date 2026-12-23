@@ -84,7 +84,7 @@ export function retarget(root) {
     const cl = head.clips[name], n = cl.n, times = new Float32Array(n);
     const qv = BN.map((b, i) => (link[i] ? new Float32Array(n * 4) : null)), pv = new Float32Array(n * 3);
     for (let f = 0; f < n; f++) {
-      times[f] = Math.min(cl.dur, f / head.fps);
+      times[f] = Math.min(cl.dur, f / (cl.fps || head.fps));
       const base = cl.off + f * STRIDE;
       for (let i = 0; i < NB; i++) {
         const L = link[i]; if (!L) continue;
@@ -105,7 +105,7 @@ export function retarget(root) {
     const tracks = [new THREE.VectorKeyframeTrack(hips.name + '.position', times, pv)];
     BN.forEach((b, i) => { if (link[i]) tracks.push(new THREE.QuaternionKeyframeTrack(link[i].o.name + '.quaternion', times, qv[i])); });
     const clip = new THREE.AnimationClip(name, cl.dur, tracks);
-    clip.userData = { loop: !!cl.loop };
+    clip.userData = { loop: !!cl.loop, travel: cl.travel || 0, touch: cl.touch || null, path: cl.path || null };
     clips[name] = clip;
   }
   const box = skinnedBounds(root, inv);

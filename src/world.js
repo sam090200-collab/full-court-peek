@@ -10,7 +10,7 @@ import { BLOOM_LAYER, gradeEnabledFromSearch, PostProcessing } from './postproce
 import { createTrainingVest } from './vest.js';
 import { automaticPassLane, openWindow, PASS_DEADLINE, passIsOpen } from './offense.js';
 const ORIGIN = new THREE.Vector3(), BALL_TRAIL = { segments: 44, life: 0.52, fade: 0.36, width: 0.17 };
-const DUNK = { drive: 1.0, flight: 0.86, hang: 0.4, fall: 0.38, takeoff: 2.7, air0: 0.16, air1: 0.5 };
+const DUNK = { drive: 1.2, flight: 0.86, hang: 0.4, fall: 0.38, takeoff: 2.7, air0: 0.16, air1: 0.5 };
 const STOP = { reach: 0.2, end: 0.8, jump: 0.85, stealJump: 0.3, stealEnd: 1.15 };
 const AIM = { side: 2.5, back: 2.3, y: 1.5, look: 1.05, fov: 40, blockSide: 4.0, clear: 3.2, blockBack: 4.1, blockLook: 1.45 };
 import { createCoverPoseState, updateCoverPoseState, KEYART_CAMERA, KEYART_PLAYER_POSITIONS } from './keyart.js';
@@ -232,6 +232,22 @@ export function aimBone(bone, child, dir, w = 1) {
 // 舉手（投籃、封阻）時兩隻手臂的方向（角色自己的座標：+Z 前、+X 左）
 const ARMS_UP = [['LeftArm', 'LeftForeArm', 'LeftHand', new THREE.Vector3(0.22, 0.8, 0.55), new THREE.Vector3(-0.06, 0.92, 0.38)], ['RightArm', 'RightForeArm', 'RightHand', new THREE.Vector3(-0.22, 0.8, 0.55), new THREE.Vector3(0.06, 0.92, 0.38)]];
 
+// 走路、跑步、滑步、帶球：實際播哪一個，每格依速度和方向決定
+const MOVE_CLIPS = new Set(['jog', 'run', 'runball', 'walkball', 'sideballL', 'sideballR', 'slideL', 'slideR']);
+/** 依移動速度（公尺／秒）、相對身體的方向（弧度，0 往前、正的往左）和是否正在運球，選移動動作 */
+export function moveClip(speed, angle, handling) {
+  const side = Math.abs(angle);
+  if (handling) return side > 0.95 && side < 2.2 && speed < 2.2 ? (angle > 0 ? 'sideballL' : 'sideballR') : speed > 1.5 ? 'runball' : 'walkball';
+  return side > 0.95 && side < 2.2 ? (angle > 0 ? 'slideL' : 'slideR') : side >= 2.2 ? 'jog' : speed > 2 ? 'run' : 'jog';
+}
+const CELEBRATIONS = ['happy', 'hop', 'pump', 'grooveA', 'chicken', 'spinhop', 'kicks', 'grooveB'], LETDOWNS = ['defeated', 'facepalm', 'throwarms'];
+/** 每個人分到不同的慶祝（或懊惱）動作；同一顆種子結果一樣，連線兩邊才會一致 */
+export function pickReactions(names, count, random = Math.random) {
+  const pool = [...names], out = [];
+  for (let i = 0; i < count; i++) { if (!pool.length) pool.push(...names); out.push(pool.splice(Math.floor(random() * pool.length), 1)[0]); }
+  return out;
+}
+
 export class Actor {
   constructor(proto, { height = 1.75, ring = null, number = null, idle = 'ready' } = {}) {
     this.proto = proto;
@@ -281,7 +297,7 @@ export class Actor {
     this._passQuaternion = new THREE.Quaternion(); this._passWorldQuaternion = new THREE.Quaternion(); this._passParentQuaternion = new THREE.Quaternion();
     this.mixer = new THREE.AnimationMixer(model);
     this.actions = {}; this.cur = null; this.curName = '';
-    this.hand = model.getObjectByName(proto.R.bones.RightHand.name);
+    this.hand = model.getObjectByName(proto.R.bones.RightHand.name); this.leftHand = model.getObjectByName(proto.R.bones.LeftHand.name); this.hipHeight = proto.R.hipsH * s;
     this.pos = this.root.position; this.yaw = 0; this.tyaw = 0; this.mv = null; this.look = null;
     this.idle = idle; this.loco = 'jog';
     this.play(idle, { fade: 0 });
@@ -307,13 +323,45 @@ export class Actor {
       for (let i = 0; i < p.count; i += 2) { v.fromBufferAttribute(p, i); o.boneTransform(i, v); v.applyMatrix4(o.matrixWorld); if (v.y < low) low = v.y; }
     });
     if (Number.isFinite(low)) this.fit.position.y += THREE.MathUtils.clamp(this.root.position.y - low + 0.014, 0, 0.12);
+    // 記下站好時腳趾骨頭離地多高，之後每格拿來比
+    this.root.updateMatrixWorld(true); this.fitY = this.fit.position.y;
+    this.toes = ['LeftToeBase', 'RightToeBase'].map((b) => this.proto.R.bones[b] && this.model.getObjectByName(this.proto.R.bones[b].name)).filter(Boolean);
+    this.toeY = this.toes.length ? Math.min(...this.toes.map((b) => b.getWorldPosition(v).y)) - this.root.position.y : 0;
+  }
+  /** 滑步、蹲低的時候腳比站姿低，就把整個人墊高一點，鞋子不會陷進地板 */
+  keepFeetUp() {
+    if (!this.toes?.length) return;
+    this.fit.position.y = this.fitY; if (!MOVE_CLIPS.has(this.curName) && this.curName !== 'guard' && this.curName !== 'dribble') return; this.root.updateMatrixWorld(true);
+    const low = Math.min(...this.toes.map((b) => b.getWorldPosition(_a).y)) - this.root.position.y;
+    this.fit.position.y = this.fitY + THREE.MathUtils.clamp(this.toeY - low, 0, 0.12);
   }
   /** 在 dur 秒內移動到 (x,z)。face：移動時一直面向的點（不給就面向前進方向） */
-  moveTo(x, z, dur, { face = null, loco = null, then = null } = {}) {
+  moveTo(x, z, dur, { face = null, loco = null, then = null, keep = false } = {}) {
     // 還在跑的時候改方向：接著目前的速度走，不會頓一下
     const carry = this.mv ? Math.min(1, 1.2 * Math.hypot(x - this.pos.x, z - this.pos.z) / (Math.max(0.01, dur) * Math.hypot(this.vx, this.vz) || 1)) : 0;
     this.mv = { x0: this.pos.x, z0: this.pos.z, vx: (this.vx || 0) * carry, vz: (this.vz || 0) * carry, x1: x, z1: z, t: 0, dur: Math.max(0.01, dur), face, then };
-    if (Math.hypot(x - this.pos.x, z - this.pos.z) > 0.15) this.play(loco || this.loco, { ts: 1.15 });
+    const distance = Math.hypot(x - this.pos.x, z - this.pos.z), pace = distance / Math.max(0.01, dur), clips = this.proto?.R?.clips;
+    // 要跑一段路的時候，身體先轉向跑的方向，快到了才轉回來看籃框，不會側著身子飄過去
+    this.mv.run = !!(clips?.run && face && !loco && pace > 1.7 && distance > 0.9);
+    // keep：只移動位置，不換動作（跳投、上籃時一邊跳一邊往前）
+    if (distance > 0.15 && !keep) this.play(loco || (clips?.run ? moveClip(pace, 0, this.handling) : this.loco), { ts: 1.15 });
+  }
+  /** 正在運球 */
+  get handling() { const b = this.ball; return !!b && b.owner === this && b.dribble && b.mode === 'held'; }
+  /** 目前動作照原始資料播放時，每秒前進幾公尺（依這個角色的腿長） */
+  clipPace(name) { const c = this.proto?.R?.clips[name]; return c?.userData?.travel ? c.userData.travel * this.hipHeight / c.duration : name === 'jog' ? 2.1 : name === 'slideL' || name === 'slideR' ? 1.7 : 0; }
+  /** 跑步動作跟著實際速度和方向走：換動作、調快慢，腳才不會滑 */
+  updateStride(dt) {
+    if (!MOVE_CLIPS.has(this.curName)) return;
+    const speed = Math.hypot(this.vx, this.vz); let angle = 0;
+    this.strideHold = Math.max(0, (this.strideHold || 0) - dt);
+    if (this.proto?.R?.clips?.run && speed > 0.3) {
+      if (this.mv?.face && !(this.mv.run && this.mv.t < this.mv.dur * 0.7)) { angle = Math.atan2(this.vx, this.vz) - this.yaw; angle = ((angle + Math.PI) % TAU + TAU) % TAU - Math.PI; }
+      const next = moveClip(speed, angle, this.handling);
+      if (next !== this.curName && !this.strideHold) { this.play(next, { fade: 0.18 }); this.strideHold = 0.2; }
+    }
+    const pace = this.clipPace(this.curName);
+    if (pace) this.cur?.setEffectiveTimeScale?.(THREE.MathUtils.clamp(speed / pace, 0.55, this.curName === 'jog' ? 2.3 : 1.7) * (this.curName === 'jog' && Math.abs(angle) >= 2.2 ? -1 : 1));
   }
   faceTo(p) { this.look = p; }
   passBallPos(out) {
@@ -386,21 +434,20 @@ export class Actor {
       this.pos.x = glide(m.x0, m.x1, m.vx || 0, m.dur, k); this.pos.z = glide(m.z0, m.z1, m.vz || 0, m.dur, k);
       if (dt > 0) {
         this.vx = (this.pos.x - px) / dt; this.vz = (this.pos.z - pz) / dt;
-        // 腳步跟著實際速度快慢，不會滑步
-        const stride = { jog: 2.1, slideL: 1.7, slideR: 1.7 }[this.curName];
-        if (stride) this.cur?.setEffectiveTimeScale?.(THREE.MathUtils.clamp(Math.hypot(this.vx, this.vz) / stride, 0.55, 2.3));
+        this.updateStride(dt);
       }
       const target = this.passPose && this.passPose.target, face = target && target.pos ? target.pos : target;
       if (face) this.tyaw = Math.atan2(face.x - this.pos.x, face.z - this.pos.z);
+      else if (m.run && k < 0.7) this.tyaw = Math.atan2(m.x1 - m.x0, m.z1 - m.z0);
       else if (m.face) this.tyaw = Math.atan2(m.face.x - this.pos.x, m.face.z - this.pos.z);
       else if (Math.hypot(m.x1 - m.x0, m.z1 - m.z0) > 0.15) this.tyaw = Math.atan2(m.x1 - m.x0, m.z1 - m.z0);
-      if (m.t >= m.dur) { this.mv = null; if (m.then) m.then(); else if (this.curName === this.loco) this.play(this.idle); }
+      if (m.t >= m.dur) { this.mv = null; if (m.then) m.then(); else if (MOVE_CLIPS.has(this.curName)) this.play(this.idle); }
     } else if (this.look) this.tyaw = Math.atan2(this.look.x - this.pos.x, this.look.z - this.pos.z);
     if (!this.mv) { this.vx = 0; this.vz = 0; }
     let d = this.tyaw - this.yaw; d = ((d + Math.PI) % TAU + TAU) % TAU - Math.PI;
     if (this.turn.value !== this.yaw) { this.turn.value = this.yaw; this.turn.velocity = 0; }
     this.yaw = damp(this.turn, this.yaw + d, 13, dt); this.root.rotation.y = this.yaw;
-    this.mixer.update(dt);
+    this.mixer.update(dt); this.keepFeetUp();
     this.armsK += (this.armsT - this.armsK) * Math.min(1, dt * 12);
     if (this.armsK > 0.02) {
       this.root.updateMatrixWorld(true);
@@ -453,6 +500,29 @@ export class Ball {
   hold(actor, dribble) { this.catchFrom = this.pos?.clone?.() || null; this.catchT = 0; this.mode = 'held'; this.owner = actor; this.dribble = dribble; this.handAttachment = null; }
   attachToHand(actor, offset = new THREE.Vector3()) { this.hold(actor, false); this.handAttachment = { actor, offset: offset.clone() }; }
   gather(actor, dur) { this.mode = 'gather'; this.owner = actor; this.dribble = false; this.handAttachment = null; this.f = { p0: this.pos.clone(), t: 0, dur }; }
+  /**
+   * 真人運球：動作資料記了每次手碰到球的時間和左右手，兩次之間球落地彈一次。
+   * 沒有這個資料的動作回傳 false，用原本的固定節奏。
+   */
+  dribbleByTouch(a) {
+    const touch = a.cur?.getClip?.().userData?.touch; if (!touch?.length || !a.leftHand) return false;
+    const clip = a.cur.getClip(), dur = clip.duration, loop = clip.userData.loop, t = a.cur.time, n = touch.length, hold = 0.075;
+    let i = -1; for (let k = 0; k < n; k++) if (touch[k][0] <= t) i = k;
+    const prev = i >= 0 ? touch[i] : loop ? touch[n - 1] : touch[0], next = i + 1 < n ? touch[i + 1] : loop ? touch[0] : touch[n - 1];
+    const t0 = i >= 0 ? prev[0] : loop ? prev[0] - dur : t, t1 = i + 1 < n ? next[0] : loop ? next[0] + dur : t0;
+    const palm = (side, out) => { (side ? a.leftHand : a.hand).getWorldPosition(out); out.x += Math.sin(a.yaw) * 0.1; out.z += Math.cos(a.yaw) * 0.1; out.y = Math.max(BALL_R, out.y - BALL_R * 0.55); return out; };
+    const gap = t1 - t0, u = t - t0, p = this.pos, from = this._from ||= new THREE.Vector3();
+    if (gap <= hold * 2 || u <= hold || u >= gap - hold) {
+      const late = gap > hold * 2 && u >= gap - hold;
+      palm(late ? next[1] : prev[1], p); from.copy(p).sub(a.pos); this._down = false;
+      return true;
+    }
+    if (from.lengthSq() < 1e-6 || from.lengthSq() > 2.5) palm(prev[1], from).sub(a.pos);
+    const k = (u - hold) / (gap - hold * 2), end = palm(next[1], this._v), fall = Math.abs(1 - 2 * k);
+    if (k >= 0.5 && !this._down) { this._down = true; this.onBounce?.(); }
+    p.set(THREE.MathUtils.lerp(a.pos.x + from.x, end.x, k), BALL_R + ((k < 0.5 ? a.pos.y + from.y : end.y) - BALL_R) * (1 - (1 - fall) ** 1.35), THREE.MathUtils.lerp(a.pos.z + from.z, end.z, k));
+    return true;
+  }
   /** 飛到 to（Vector3 或回傳 Vector3 的函式），dur 秒，arc 是弧線高度 */
   fly(to, dur, arc, then, onProgress = null) { this.mode = 'fly'; this.f = { p0: this.pos.clone(), to, t: 0, dur, arc, then, onProgress }; this.owner = null; this.handAttachment = null; }
   free(vx, vy, vz) { this.mode = 'free'; this.owner = null; this.handAttachment = null; this.vel.set(vx, vy, vz); }
@@ -468,6 +538,7 @@ export class Ball {
         p.copy(a.hand.getWorldPosition(this._v)); a.hand.getWorldQuaternion(this._q);
         p.add(this._offset.copy(this.handAttachment.offset).applyQuaternion(this._q));
       } else if (!this.dribble && a.passPose && (a.passPose.kind === 'pass' || a.passPose.kind === 'receive')) p.copy(a.passBallPos(this._v));
+      else if (this.dribble && this.dribbleByTouch(a)) { /* 位置已經算好 */ }
       else if (this.dribble) {
         const prev = Math.cos(this.ph); this.ph += dt * 7.2; const c = Math.cos(this.ph);
         if (prev * c < 0 && this.onBounce) this.onBounce();
@@ -848,6 +919,9 @@ export function crowdInstances(assets, uniforms, walls, quality = 'high') {
   return crowd;
 }
 
+/** 防守站姿：壓低重心、張開手；沒有這段資料就用一般站姿 */
+const stance = (a) => a.proto?.R?.clips?.guard ? 'guard' : 'ready';
+
 export class World {
   constructor(canvas, quality = 'high') {
     const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
@@ -1018,7 +1092,7 @@ export class World {
       const side = team ? 'them' : 'us', number = ONLINE_TEAM_NUMBERS[side][i];
       const proto = (team ? themProtos : usProtos)[i];
       const a = new Actor(proto, { height: playerHeight(proto.modelName, modelHeightMultipliers), ring: color, number });
-      a.team = team; a.number = number; this.scene.add(a.root); this.actors.push(a); return a;
+      a.team = team; a.number = number; a.ball = this.ball; this.scene.add(a.root); this.actors.push(a); return a;
     };
     for (let i = 0; i < 3; i++) { this.us.push(mk(0, usColor, i)); this.them.push(mk(1, themColor, i)); }
     for (const a of this.actors) { a.play?.('ready', { force: true, fade: 0 }); a.update?.(0.01); a.plantFeet?.(); }
@@ -1398,10 +1472,27 @@ export class World {
       this.dunkState.guardFrom = guard.pos.clone(); this.dunkState.guardBite = new THREE.Vector3(mid.x - side * 0.95, 0, mid.z - 0.1);
       guard.play?.(side > 0 ? 'slideL' : 'slideR', { force: true, fade: 0.08, ts: 1.6 });
     }
+    this.dunkState.move = this.pickDunkMove(shooter, side, start, takeoff, random);
     shooter.armsT = 0; this.ball.hold(shooter, true); this.setDunkCameraStage('charge'); this.setSlow(1);
     this.dunkState.trail = this.makeBallTrail();
     onSpecialEvent?.('charge');
     return this.dunkState;
+  }
+  /** 過人用真人動作：轉身、變向、連續變向隨機一種。連移動軌跡一起用，腳步才踩得準。沒有資料就回傳 null */
+  pickDunkMove(shooter, side, start, takeoff, random) {
+    const clips = shooter.proto?.R?.clips, kind = ['spin', 'burst', 'double'][Math.floor(random() * 3)];
+    const gone = Math.hypot(takeoff.x - start.x, takeoff.z - start.z);
+    if (!clips?.[kind + 'L']?.userData?.path || gone < 0.8) return null;
+    // 左右兩個版本，選真的往 side 那邊繞的（面向籃框時，動作的左邊是場上的 -x）
+    const swing = (name) => clips[name].userData.path.reduce((m, p) => Math.abs(p[0]) > Math.abs(m) ? p[0] : m, 0);
+    const name = Math.sign(swing(kind + 'L')) === -side ? kind + 'L' : kind + 'R', clip = clips[name];
+    shooter.play(name, { force: true, once: true, fade: 0.1 }); shooter.cur?.setEffectiveTimeScale(0);
+    return { name, clip, path: clip.userData.path, yaw: Math.atan2(takeoff.x - start.x, takeoff.z - start.z), gone };
+  }
+  placeDunkMove(state, k, out) {
+    const { path, yaw, gone } = state.move, f = k * (path.length - 1), i = Math.min(path.length - 2, Math.floor(f)), w = f - i, last = path[path.length - 1];
+    const scale = gone / last[1], x = THREE.MathUtils.lerp(path[i][0], path[i + 1][0], w) * scale, z = THREE.MathUtils.lerp(path[i][1], path[i + 1][1], w) * scale;
+    return out.set(state.start.x + Math.sin(yaw) * z + Math.cos(yaw) * x, 0, state.start.z + Math.cos(yaw) * z - Math.sin(yaw) * x);
   }
   /** 灌籃的光軌：一條跟著球走的緞帶，頭寬尾尖、越後面越淡 */
   makeBallTrail() {
@@ -1554,7 +1645,7 @@ export class World {
       // 0～0.28 假動作 → 0.62 變向穿過去 → 1 起跳點
       const u = k < 0.28 ? k / 0.28 / 3 : k < 0.62 ? (1 + (k - 0.28) / 0.34) / 3 : (2 + (k - 0.62) / 0.38) / 3;
       const px = root.position.x, pz = root.position.z;
-      if (k >= 1) root.position.copy(takeoff); else state.path.getPoint(u, root.position);
+      if (k >= 1) root.position.copy(takeoff); else if (state.move) this.placeDunkMove(state, k, root.position); else state.path.getPoint(u, root.position);
       root.position.y = 0;
       if (this.specialCamera) this.specialCamera.orbitProgress = 0.35 * k;
       const vx = rdt > 0 ? (root.position.x - px) / rdt : 0;
@@ -1562,7 +1653,12 @@ export class World {
       // 身體跟著變向傾斜
       state.lean = (state.lean || 0) + (THREE.MathUtils.clamp(-vx * Math.cos(shooter.yaw) * 0.1, -0.38, 0.38) - (state.lean || 0)) * Math.min(1, rdt * 16);
       root.rotation.z = state.lean * (1 - THREE.MathUtils.smoothstep(k, 0.8, 1));
-      this.crossoverBall(shooter, k / 0.62);
+      if (state.move) {
+        const { clip, yaw } = state.move;
+        if (shooter.cur) shooter.cur.time = Math.min(clip.duration - 1e-3, k * clip.duration);
+        shooter.yaw = shooter.tyaw = root.rotation.y = yaw; root.rotation.z = 0;
+        this.ball.pos.x += root.position.x - px; this.ball.pos.z += root.position.z - pz;
+      } else this.crossoverBall(shooter, k / 0.62);
       this.updateBeatenGuard(rdt);
       if (k >= 0.3 && !state.ankle) { state.ankle = true; this.setSlow(0.4, 0.3, 0.18); state.onSpecialEvent?.('ankle'); }
       if (state.elapsed >= DUNK.drive) this.launchDunk360();
@@ -1659,12 +1755,12 @@ export class World {
     for (let i = 0; i < 3; i++) {
       const o = O[i], g = D[i];
       o.clearPassPose(); g.clearPassPose();
-      o.idle = i === 1 ? 'dribble' : 'ready'; g.idle = 'ready'; o.armsT = 0; g.armsT = 0;
+      o.idle = i === 1 ? 'dribble' : 'ready'; g.idle = stance(g); o.armsT = 0; g.armsT = 0; o.home = so[i]; g.home = sd[i];
       o.faceTo(HOOP); g.faceTo(o.pos);
       if (dur > 0) { 
         // 跑回位置的時間看距離，不會用每秒 10 公尺衝刺
         const time = (a, spot) => Math.max(dur * (0.75 + 0.25 * random()), Math.min(1.8, Math.hypot(spot[0] - a.pos.x, spot[1] - a.pos.z) / 4.6));
-        o.moveTo(so[i][0], so[i][1], time(o, so[i])); g.moveTo(sd[i][0], sd[i][1], time(g, sd[i]), { then: () => g.play('ready') }); }
+        o.moveTo(so[i][0], so[i][1], time(o, so[i])); g.moveTo(sd[i][0], sd[i][1], time(g, sd[i]), { then: () => g.play(g.idle) }); }
       else { o.pos.set(so[i][0], 0, so[i][1]); g.pos.set(sd[i][0], 0, sd[i][1]); o.play(o.idle, { fade: 0 }); g.play(g.idle, { fade: 0 }); }
     }
     const h = O[1];
@@ -1684,6 +1780,36 @@ export class World {
     this.intro = { t: 0, shot: -1, offense, broke: false, onShot, onDone };
     this.setSpecialMarkersVisible(false);
     this.camMode = 'intro';
+  }
+  /** 等教練下戰術的時候也不要站著不動：無球的人跑位、防守跟著滑步、持球的人左右帶一步 */
+  updateIdleLife(dt) {
+    if (this.playing || this.intro || this.keyartActive || this.camMode !== 'wide' || !this.actors.length) return;
+    const O = this.ball.owner?.team === 1 ? this.them : this.us, D = O === this.us ? this.them : this.us;
+    if (!O[1]?.proto?.R?.clips?.run || !O[1].home) return;
+    this.lifeT = (this.lifeT ?? 0.4) - dt;
+    if (this.lifeT > 0) return;
+    const i = this.lifeI = ((this.lifeI ?? 0) + 1 + Math.floor(Math.random() * 2)) % 3, o = O[i], g = D[i];
+    this.lifeT = 0.45 + Math.random() * 0.5;
+    if (o.mv || g.mv || !o.home || !g.home) return;
+    const wide = i === 1 ? 0.55 : 0.8, side = o.pos.x - o.home[0] > 0 ? -1 : 1, dx = side * wide * (0.6 + Math.random() * 0.4), dz = i === 1 ? 0 : (Math.random() - 0.5) * 0.9;
+    o.moveTo(o.home[0] + dx, o.home[1] + dz, 0.6, { face: HOOP });
+    g.slideTo(g.home[0] + dx * 0.85, g.home[1] + dz * 0.5, 0.62, o.pos);
+  }
+  /** 出手動作：真人跳投／上籃，出手的那一格剛好對到 lead 秒之後；沒有資料就用舊動作 */
+  playShot(actor, real, plain, lead, ts) {
+    if (actor.proto?.R?.clips?.[real]) actor.play(real, { once: true, fade: 0.08, ts: THREE.MathUtils.clamp(0.4 / Math.max(0.1, lead), 0.6, 1.8) });
+    else actor.play(plain, { once: true, fade: 0.08, ts });
+  }
+  /** 進球或守成之後的反應：贏的每個人慶祝動作都不同，輸的也各自懊惱 */
+  react(winners, losers, star, random = Math.random) {
+    const rnd = typeof random === 'function' ? random : Math.random, rich = (a, name) => a.proto?.R?.clips?.[name];
+    const good = pickReactions(CELEBRATIONS, winners.length, rnd), bad = pickReactions(LETDOWNS, losers.length, rnd);
+    const act = (a, name, plain) => {
+      const clip = rich(a, name) ? name : plain;
+      a.look = null; a.clearPassPose?.(); a.armsT = 0;
+      a.play(clip, { once: true, ts: clip === 'defeated' ? 1.6 : 1 });
+    };
+    winners.forEach((a, i) => act(a, good[i], 'cheer')); losers.forEach((a, i) => act(a, bad[i], 'defeated'));
   }
   updateIntro(rdt) {
     const s = this.intro;
@@ -1776,12 +1902,14 @@ export class World {
       a.idle = i === 1 ? 'dribble' : 'ready'; a.faceTo(HOOP);
       if (i !== 1) a.play('ready');
     });
-    defense.forEach((a, i) => { a.idle = 'ready'; a.faceTo(offense[i].pos); });
+    defense.forEach((a, i) => { a.idle = stance(a); a.faceTo(offense[i].pos); });
     this.ball.hold(offense[1], true);
     this.at(0.2, () => {
       offense.forEach((a, i) => { if (i !== 1 && i !== plannedLane) a.moveTo(i === 1 ? -2.4 : LANE_X[i] * 1.2, i === 1 ? -5.6 : -9.0, 1.1, { face: HOOP }); });
       defense.forEach((a, i) => { if (i !== openLane) a.slideTo(offense[i].pos.x * 0.9, offense[i].pos.z - 0.4, 0.75, offense[i].pos); });
     });
+    // 持球的人邊運球邊往空檔那邊帶一步，防守跟著動
+    if (openLane !== 1 && offense[1].proto?.R?.clips?.run) this.at(0.22, () => { if (!state.passRequested) { offense[1].moveTo(Math.sign(ax) * 0.6, -4.7, 0.5, { face: HOOP }); defense[1].slideTo(Math.sign(ax) * 0.5, -6.3, 0.5, offense[1].pos); } });
     if (plannedLane === openLane && plannedLane !== 1) this.at(0.32, () => receiver.moveTo(ax * 0.88, -8.7, 0.55, { face: HOOP }));
     if (!state.guarded) this.at(window.start, () => {
       if (!state.passRequested) {
@@ -1789,8 +1917,12 @@ export class World {
         if (plannedLane !== openLane && openLane !== 1) receiver.moveTo(ax * 0.88, -8.7, 0.5, { face: HOOP });
         // 空檔是「騙」出來的：防守者被假動作帶錯邊、踉蹌一下
         const wrong = openLane === 1 ? (window.start * 100 % 2 < 1 ? -1 : 1) : Math.sign(ax);
-        if (openLane === 1) { this.crossover = { actor: offense[1], t: 0 }; defender.slideTo(wrong * 1.25, -7.0, 0.42, receiver.pos); }
-        else defender.slideTo(ax * 1.45, -7.3, 0.42, receiver.pos);
+        if (openLane === 1) {
+          const carrier = offense[1], move = wrong > 0 ? 'doubleR' : 'doubleL';
+          if (carrier.proto?.R?.clips?.[move]) { carrier.moveTo(carrier.pos.x - wrong * 0.45, carrier.pos.z - 0.5, 0.6, { face: HOOP }); carrier.play(move, { once: true, fade: 0.1, ts: 1.5 }); }
+          else this.crossover = { actor: carrier, t: 0 };
+          defender.slideTo(wrong * 1.25, -7.0, 0.42, receiver.pos);
+        } else defender.slideTo(ax * 1.45, -7.3, 0.42, receiver.pos);
         this.stumble(defender, wrong);
         on('open', openLane); on('juke', openLane);
       }
@@ -1834,7 +1966,12 @@ export class World {
         from.setPassExtension(1); from.applyPassPose(); ball.pos.copy(from.passBallPos(v));
         ball.fly(() => to.passPose ? to.passBallPos(v) : to.handPos(v), 0.38, 0.55, caught);
       });
-      this.at(this.playT + 0.26, () => from.clearPassPose());
+      this.at(this.playT + 0.26, () => {
+        from.clearPassPose();
+        // 傳完球就跑位，不要站在原地對空氣運球；他的防守者跟著滑過去
+        from.idle = 'ready'; from.moveTo(-Math.sign(LANE_X[lane]) * 1.5, -6.7, 0.75, { face: HOOP });
+        const mark = (state.team === 'us' ? this.them : this.us)[1]; mark?.slideTo?.(-Math.sign(LANE_X[lane]) * 1.1, -7.9, 0.8, from.pos);
+      });
     });
     return true;
   }
@@ -1884,14 +2021,13 @@ export class World {
       if (state.shotAnimationDone) return;
       if (state.dunk360Active && this.dunkState) { state.shotCompletionPending = true; return; }
       const scored = actualMade();
-      (scored ? O : D).forEach((a) => { a.armsT = 0; a.play(scored ? 'cheer' : 'defeated', { once: true }); });
-      (scored ? D : O).forEach((a) => { a.armsT = 0; a.play(scored ? 'defeated' : 'ready', { once: true }); });
       const specialRandom = special === 'flame3' && typeof this.flameState?.random === 'function' ? this.flameState.random
         : special === 'dunk360' && typeof this.dunkState?.random === 'function' ? this.dunkState.random : undefined;
       if (special === 'flame3') this.finishFlameThree(false);
       if (special === 'dunk360') this.finishDunk360(false);
       const celebrationSeed = options.celebrationSeed ?? state.seed;
       const celebrationRandom = Number.isFinite(celebrationSeed) ? seededRandom(celebrationSeed ^ 0x6d2b79f5) : specialRandom;
+      this.react(scored ? O : D, scored ? D : O, scored ? shooter : guard, celebrationRandom);
       this.celebrate(scored ? shooter : guard, celebrationRandom); this.clearShotFocus(shooter);
       state.shotAnimationDone = true;
       for (const callback of state.shotCallbacks.splice(0)) callback();
@@ -1907,9 +2043,11 @@ export class World {
       if (!special) this.focusShot(shooter);
       shooter.clearPassPose(); shooter.faceTo(HOOP);
       if (special === 'dunk360' && actualMade()) { beginDunkCharge(); return; }
-      shooter.play(wing ? 'jump' : 'runjump', { once: true, fade: 0.08, ts: 1.2 }); shooter.armsT = 1;
-      if (three) shooter.moveTo(ax * 0.95, -7.5, 0.34, { face: HOOP });
-      else shooter.moveTo(ax * 0.32, -10.0, 0.34, { face: HOOP });
+      const real = wing ? 'jumpshot' : 'layup';
+      if (shooter.proto?.R?.clips?.[real]) shooter.play(real, { once: true, fade: 0.08, ts: 1.4 }); else shooter.play(wing ? 'jump' : 'runjump', { once: true, fade: 0.08, ts: 1.2 });
+      shooter.armsT = 1;
+      if (three) shooter.moveTo(ax * 0.95, -7.5, 0.34, { face: HOOP, keep: true });
+      else shooter.moveTo(ax * 0.32, -10.0, 0.34, { face: HOOP, keep: true });
       if (special === 'dunk360') beginDunkCharge();
       else if (special === 'flame3') beginFlameCharge();
       else { this.camMode = 'shot'; this.setSlow(0.4, 0.18); }
@@ -2042,11 +2180,11 @@ export class World {
     const timed = timedDefense && off === 'them' && !scored && (!three || timedThree);
     const how = scored || timed ? '' : forcedHow || (kind === 'drive' ? (wing && random() < 0.4 ? 'steal' : 'block') : kind === 'cut' ? (random() < 0.6 ? 'steal' : 'block') : random() < 0.5 ? 'block' : 'miss');
     const rim = new THREE.Vector3(HOOP.x, HOOP.y + 0.3, HOOP.z);
-    const cheer = (p) => { p.look = null; p.armsT = 0; p.clearPassPose(); p.play('cheer', { once: true }); }, sad = (p) => { p.look = null; p.armsT = 0; p.clearPassPose(); p.play('defeated', { once: true, ts: 1.6 }); };
     const done = (t, offWon) => this.at(t, () => {
-      (offWon ? O : D).forEach(cheer); (offWon ? D : O).forEach(sad); this.clearShotFocus(A);
+      this.clearShotFocus(A);
       const specialRandom = flameThree && typeof this.flameState?.random === 'function' ? this.flameState.random : undefined;
       if (flameThree) this.finishFlameThree(false);
+      this.react(offWon ? O : D, offWon ? D : O, offWon ? A : G, specialRandom || random);
       this.celebrate(offWon ? A : G, specialRandom);
       if (flameThree) this.onSpecialComplete?.();
     });
@@ -2061,7 +2199,7 @@ export class World {
         if (from.passPose) { from.passPose.extension = 1; from.setPassExtension(1); from.applyPassPose(); }
         ball.pos.copy(from.passBallPos(v));
         ball.fly(() => to.passPose && to.passPose.kind === 'receive' ? to.passBallPos(v) : to.handPos(v), Math.max(0.08, dur - release), arc, () => {
-          const shooting = to.armsT > 0.3 || to.curName === 'jump' || to.curName === 'runjump';
+          const shooting = to.armsT > 0.3 || to.curName === 'jump' || to.curName === 'runjump' || to.curName === 'jumpshot' || to.curName === 'layup';
           if (!steal && !shooting) {
             if (to.passPose) to.setPassExtension(0.38); else to.setPassPose(from, 'receive', 0.38);
             this.at(this.playT + 0.16, () => { to.clearPassPose(); if (!then && ball.owner === to) ball.hold(to, true); });
@@ -2076,7 +2214,7 @@ export class World {
       if (dunk360) {
         this.at(t, () => this.beginDunk360(A, lane, off, dunkSeed,
           (event) => on(`dunk360-${event}`), () => {
-            O.forEach(cheer); D.forEach(sad); this.clearShotFocus(A); this.celebrate(A, random); this.onSpecialComplete?.();
+            this.react(O, D, A, random); this.clearShotFocus(A); this.celebrate(A, random); this.onSpecialComplete?.();
           }, () => on('score')));
         return;
       }
@@ -2135,7 +2273,7 @@ export class World {
         tJump = 1.08;
       }
       const tRel = tJump + 0.4;
-      this.at(tJump, () => { A.clearPassPose(); A.play('runjump', { once: true, fade: 0.08 }); if (ball.owner === A) ball.hold(A, false); A.faceTo(HOOP); A.armsT = 1; });
+      this.at(tJump, () => { A.clearPassPose(); this.playShot(A, 'layup', 'runjump', tRel - tJump, 1); if (ball.owner === A) ball.hold(A, false); A.faceTo(HOOP); A.armsT = 1; });
       if (!dunk360) this.at(tRel + 0.25, () => { A.armsT = 0; });
       if (timed) {
         this.at(0.12, () => G.moveTo(ax * 0.22, -10.9, tJump - 0.3, { face: A.pos, then: () => {} }));
@@ -2149,7 +2287,7 @@ export class World {
       if (wing) pass(0.05, H, A, 0.4, 0.5);
       if (!far) this.at(t0, () => { A.idle = 'ready'; A.moveTo(spot[0], spot[1], 0.65, { then: () => {} }); });
       const tJump = far ? t0 + 0.05 : t0 + 0.6, tRel = tJump + 0.6, dur = far ? 0.95 : 0.75, arc = far ? 2.6 : 1.7;
-      this.at(tJump, () => { A.clearPassPose(); A.play('jump', { once: true, fade: 0.08, ts: 1.35 }); ball.hold(A, false); A.faceTo(HOOP); A.armsT = 1; });
+      this.at(tJump, () => { A.clearPassPose(); this.playShot(A, 'jumpshot', 'jump', tRel - tJump, 1.35); ball.hold(A, false); A.faceTo(HOOP); A.armsT = 1; });
       if (!dunk360) this.at(tRel + 0.3, () => { A.armsT = 0; });
       const gx = spot[0] * 0.86, gz = spot[1] - 1.0;
       if (timed) {
@@ -2281,7 +2419,7 @@ export class World {
   celebrate(actor, random = Math.random) {
     if (typeof random !== 'function') random = Math.random;
     const s = actor.pos, b = this.camBase.pos;
-    this.camMode = 'celebrate'; this.star = actor; this.celA = Math.atan2(b.x - s.x, b.z - s.z) + (random() < 0.5 ? -0.5 : 0.5);
+    this.camMode = 'celebrate'; this.star = actor; if (actor.root) actor.root.visible = true; this.celA = Math.atan2(b.x - s.x, b.z - s.z) + (random() < 0.5 ? -0.5 : 0.5);
     actor.tyaw = Math.atan2(b.x - s.x, b.z - s.z);   // 讓他面向鏡頭
     this.dPos.set(s.x + Math.sin(this.celA) * 3.9, 1.5, Math.max(s.z + Math.cos(this.celA) * 3.9, HOOP.z + 2.5)); this.dAt.set(s.x, 1.3, s.z); this.dFov = 38;
   }
@@ -2336,6 +2474,7 @@ export class World {
     this.updateFlameThree(rdt);
     if (this.netKick > 0) { this.netKick = Math.max(0, this.netKick - dt * 2.5); this.net.scale.set(1 - this.netKick * 0.25, 1 + this.netKick * 0.5, 1 - this.netKick * 0.25); }
     this.updateMoves(motionDt);
+    this.updateIdleLife(motionDt);
     this.updateDunk360(dt);
     this.updateStop(dt, rdt);
     this.smoothPoses(rdt, cover);
