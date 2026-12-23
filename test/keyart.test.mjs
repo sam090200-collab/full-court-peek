@@ -50,7 +50,7 @@ function coverActor() {
   return { model, proto: { R: { bones } }, hands, yaw: 0 };
 }
 
-test('keyart projection makes all three players large, lower-framed, and right of the title column', () => {
+test('keyart projection shows three smaller full-body players right of the title column', () => {
   assert.match(worldSource, /KEYART_CAMERA/);
   assert.match(worldSource, /KEYART_PLAYER_POSITIONS/);
   const { project } = keyartProjection();
@@ -60,8 +60,11 @@ test('keyart projection makes all three players large, lower-framed, and right o
   }));
   const heights = projected.map(({ foot, head }) => (head.y - foot.y) / 2);
   for (const [i, height] of heights.entries()) {
-    assert.ok(height >= 0.58 && height <= 0.75, `player ${i} occupies ${Math.round(height * 100)}% of frame height`);
-    assert.ok(projected[i].foot.y < -0.75 && projected[i].foot.y > -1, `player ${i}'s feet stay near the lower frame edge`);
+    assert.ok(height >= 0.36 && height <= 0.48, `player ${i} occupies ${Math.round(height * 100)}% of frame height`);
+    for (const point of [projected[i].foot, projected[i].head]) {
+      assert.ok(Math.abs(point.x) < 1 && Math.abs(point.y) < 1 && Math.abs(point.z) < 1, `player ${i}'s head and feet remain in frame`);
+    }
+    assert.ok(projected[i].foot.y < -0.55 && projected[i].foot.y > -0.8, `player ${i}'s feet stay in the lower frame`);
   }
   const leftEdge = project([KEYART_PLAYER_POSITIONS[0][0] - 0.45, 0.95, KEYART_PLAYER_POSITIONS[0][2]]).x;
   assert.ok(leftEdge > -0.21, 'the left player silhouette clears the title column and dark gradient');
@@ -144,17 +147,14 @@ test('cover players react to the coach turn and clear the pose on game start', (
   assert.match(mainSource, /world\.update\([\s\S]*coach\.state/);
 });
 
-test('cover comedy poses use readable silhouettes and only show innocence icons while acting innocent', () => {
+test('cover comedy poses use readable silhouettes without innocence icons', () => {
   assert.match(worldSource, /Left: \{ innocent: \[\[0\.28, -0\.9, -0\.33\], \[-0\.5, -0\.5, -0\.7\]\] \}/);
   assert.match(worldSource, /Right: \{ innocent: \[\[-0\.28, -0\.9, -0\.33\], \[0\.5, -0\.5, -0\.7\]\] \}/);
   assert.match(worldSource, /4: \{[\s\S]*?Left: \{ sneak: \[\[0\.62, 0\.48, 0\.62\], \[0\.58, 0\.55, 0\.6\]\][\s\S]*?Right: \{ sneak: \[\[-0\.62, 0\.48, 0\.62\], \[-0\.58, 0\.55, 0\.6\]\]/);
   assert.match(worldSource, /7: \{\s*torso: \[\[-0\.342, 0\.94, 0\]/);
   assert.match(worldSource, /11: \{\s*torso: \[\[-0\.38, 0\.906, -0\.18\]/);
   assert.match(worldSource, /4: \{[\s\S]*?head: \[\[0, 0\.61, 0\], \[-Math\.PI \/ 9, 0, 0\]\]/);
-  assert.match(worldSource, /icon = coverIcon\(a, i === 1 \? 'sweat' : 'music'\)/);
-  assert.match(worldSource, /rig\.icon\.material\.opacity = 1 - weight/);
-  assert.match(worldSource, /rig\.icon\.visible = rig\.icon\.material\.opacity > 0\.02/);
-  assert.match(worldSource, /if \(!cover\) this\.coverPoses\.forEach\(\(rig\) => \{ if \(rig\.icon\) rig\.icon\.visible = false; \}\)/);
+  assert.doesNotMatch(worldSource, /coverIcon|rig\.icon/);
   assert.match(worldSource, /Left: \{ sneak: \[\[0\.62, 0\.48, 0\.62\], \[0\.58, 0\.55, 0\.6\]\]/);
   assert.match(worldSource, /Right: \{ sneak: \[\[-0\.62, 0\.48, 0\.62\], \[-0\.58, 0\.55, 0\.6\]\]/);
   assert.match(worldSource, /innocent: COVER_BACK\.Left\.innocent/);

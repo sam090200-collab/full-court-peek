@@ -49,6 +49,7 @@ test('intro changes shots in order, finishes at the tip-off formation, and resto
   const world = makeWorld(), shots = [];
   let done = 0;
   world.runIntro('us', (shot) => shots.push(shot), () => done++);
+  assert.ok(world.actors.every((a) => Math.abs(a.pos.x) < 7.5), 'all players start inside the sidelines');
   assert.ok(world.actors.every((a) => !a.homeMark?.visible && !a.teamMark?.visible && !a.openMark.visible && !a.openRing.visible));
 
   world.updateIntro(0.1);

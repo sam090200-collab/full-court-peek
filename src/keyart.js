@@ -24,8 +24,8 @@ export function updateCoverPoseState(state, coachState, dt, enabled, fixed = fal
 }
 
 export const KEYART_CAMERA = {
-  position: [-0.65, 0.95, 3.3],
-  target: [-0.65, 1.36, -2.1],
+  position: [-1.35, 1.35, 6.1],
+  target: [-1.35, 1.62, -2.1],
   fov: 33.4,
 };
 

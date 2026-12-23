@@ -21,8 +21,8 @@ test('a correct normal defense waits for the timing result, then awards only a g
   assert.match(main, /G\.timingStage = 'block'; G\.shotStart = G\.pt/);
   assert.match(main, /world\.resolveDefenseTiming\(outcome\.outcome\)/);
   assert.match(main, /if \(outcome\.outcome === 'stuffed'\) G\.perfects\+\+/);
-  assert.match(main, /ui\.pop\('STUFFED! \+1'/);
-  assert.match(main, /ui\.pop\('FOUL! \+1'/);
+  assert.match(main, /ev === 'foul'\) \{\s*if \(!online\) \{ G\.them\+\+; ui\.setScore\(G\.us, G\.them, 'them'\); ui\.pop\('FOUL! \+1'/);
+  assert.match(main, /how === 'stuffed'\) \{\s*if \(!online\) \{ G\.us\+\+; ui\.setScore\(G\.us, G\.them, 'us'\); ui\.popSpecial\('REJECTED! \+1', 'PERFECT BLOCK'\)/);
   assert.match(main, /ui\.clearStopHint\(\); ui\.setOffenseMode\('block'\); ui\.setShotTiming\(0, true, true\)/);
   assert.match(world, /timedShot\(tRel/);
   assert.equal((world.match(/if \(timed\) \{\s*this\.at\([^;]+;\s*timedShot\(tRel/g) || []).length, 2);

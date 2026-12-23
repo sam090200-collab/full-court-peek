@@ -122,6 +122,7 @@ export const sfx = {
   pass() { noise(1800, 0.8, 0.14, 0.12, 0, 'bandpass', 600); },
   swish() { noise(5200, 0.7, 0.32, 0.3, 0, 'highpass', 1800); tone('triangle', 660, 990, 0.14, 0.18, 0.05); tone('triangle', 990, 1320, 0.2, 0.18, 0.17); },
   block() { tone('square', 120, 50, 0.16, 0.4); noise(400, 1, 0.12, 0.3); },
+  smack() { noise(2600, 0.7, 0.07, 0.55, 0, 'highpass', 900); tone('square', 210, 62, 0.2, 0.42); tone('sine', 95, 40, 0.32, 0.7, 0.01); },
   cheer(v = 0.22) { noise(1100, 0.5, 1.3, v); noise(2300, 0.8, 1.1, v * 0.6, 0.08); },
   groan() { noise(380, 0.9, 0.8, 0.2, 0, 'bandpass', 200); },
   pick() { tone('triangle', 520, 780, 0.07, 0.25); },

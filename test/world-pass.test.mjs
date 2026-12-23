@@ -65,10 +65,10 @@ test('outline thickness is a uniform shared by one outline program', () => {
   }
 });
 
-test('actor paper-look tweaks soften skin grading and cover icons', () => {
+test('actor paper-look tweaks soften skin grading without cover icons', () => {
   assert.match(source, /mix\(vec3\(fcpLuma\),diffuseColor\.rgb,1\.45\)\*0\.93/);
   assert.match(source, /outlineMat\(0\.02 \/ \(ws\.x \|\| 1\)\)/);
-  assert.match(source, /icon\.scale\.set\(0\.3, 0\.3, 1\)/);
+  assert.doesNotMatch(source, /coverIcon|rig\.icon/);
 });
 
 test('player heights use model-name multipliers for the six team models', () => {
@@ -341,10 +341,32 @@ test('a failed pass recovery animation does not emit a second gameplay pass even
   assert.deepEqual(events, [['pass', 0, 0.5, false]], 'the animation-only pass does not produce another gameplay event');
 });
 
+function prepareStop(world) {
+  world.hitStarLife = 0;
+  world.hitStar = { position: new THREE.Vector3(), scale: new THREE.Vector3(), material: {}, visible: false };
+}
+
+function advanceStuffedStop(world, callbacks, events) {
+  assert.equal(world.stopState?.kind, 'stuffed', 'the authoritative block starts the stop animation');
+  assert.deepEqual(events.slice(-1), [['stop-charge']]);
+  assert.deepEqual(callbacks, [], 'completion waits for the stop animation');
+  assert.equal(world.ball.owner, world.them[2], 'the shooter holds the ball before impact');
+  world.updateStop(0.1, 0.1);
+  assert.equal(world.stopState.hit, false);
+  assert.deepEqual(callbacks, []);
+  world.updateStop(0.11, 0.11);
+  assert.equal(world.stopState.hit, true);
+  assert.deepEqual(events.slice(-2), [['stop-charge'], ['stop', 'stuffed']]);
+  assert.equal(world.ball.owner, null, 'the block releases the ball at impact');
+  assert.deepEqual(callbacks, [], 'impact alone does not complete the animation');
+  world.updateStop(0.6, 0.6);
+  assert.equal(world.stopState, null, 'the stop animation finishes before shot completion');
+}
+
 test('every online result gets a shot animation, waiting for a valid pass catch when available', () => {
   const makeShotActor = (x) => ({
-    pos: new THREE.Vector3(x, 0, 0), root: new THREE.Group(), played: [], armsT: 0,
-    clearPassPose() {}, faceTo() {}, play(name) { this.played.push(name); }, moveTo() {},
+    pos: new THREE.Vector3(x, 0, 0), root: new THREE.Group(), height: 1.95, played: [], armsT: 0,
+    clearPassPose() {}, setPassPose() {}, faceTo() {}, play(name) { this.played.push(name); }, moveTo() {},
   });
   for (const { pass, outcome, timedDefense = false, localMade = outcome === 'score' } of [
     { pass: false, outcome: 'closed-pass' },
@@ -353,14 +375,16 @@ test('every online result gets a shot animation, waiting for a valid pass catch 
     { pass: false, outcome: 'stuffed', localMade: true },
     { pass: false, outcome: null, timedDefense: true },
   ]) {
-    const world = Object.create(World.prototype), completed = [], events = [];
+    const world = Object.create(World.prototype), completed = [], events = [], stopEvents = [];
     world.us = Array.from({ length: 3 }, (_, index) => makeShotActor(index));
     world.them = Array.from({ length: 3 }, (_, index) => makeShotActor(index + 4));
     world.actors = [...world.us, ...world.them];
     world.events = []; world.playT = 0; world.playing = true; world.defenseTiming = null;
     world.setOpenLane = () => {};
+    prepareStop(world);
     world.ball = {
-      hold(actor) { this.owner = actor; },
+      pos: new THREE.Vector3(),
+      hold(actor) { this.owner = actor; this.pos.copy(actor.pos); },
       fly(target, duration, arc, done) { this.target = target; done(); },
       free() { this.owner = null; },
     };
@@ -368,7 +392,7 @@ test('every online result gets a shot animation, waiting for a valid pass catch 
     world.offensePlay = pass
       ? { team: 'them', round: 5, stage: 'travel', passRequested: true, passValid: true, shotCallbacks: [] }
       : { team: 'them', round: 5, stage: 'pass', passRequested: false, shotCallbacks: [] };
-    const started = world.ensureShotAnimation(2, localMade, () => {}, false, {
+    const started = world.ensureShotAnimation(2, localMade, (...event) => stopEvents.push(event), false, {
       timedDefense,
       team: 'them', round: 5, authoritativeOutcome: outcome, onComplete: () => completed.push('done'),
     });
@@ -394,6 +418,14 @@ test('every online result gets a shot animation, waiting for a valid pass catch 
         event.fn();
       }
     }
+    if (outcome === 'stuffed') {
+      advanceStuffedStop(world, completed, stopEvents);
+      while (world.events.length) {
+        const event = world.events.shift();
+        world.playT = event.t;
+        event.fn();
+      }
+    }
     events.push(...world.them[2].played);
     assert.ok(events.includes('jump'), 'the selected shooter plays a jump-shot animation');
     if (outcome === 'stuffed' && localMade) {
@@ -410,22 +442,25 @@ test('a timed online block keeps both local shot guesses suspended until the ser
     'the shooter and ball stay frozen while the offense waits for the server');
   const makeTimedWorld = (localMade) => {
     const makePlayer = (x) => ({
-      pos: new THREE.Vector3(x, 0, -8), armsT: 0, played: [], clearPassPose() {}, faceTo() {}, moveTo() {},
+      pos: new THREE.Vector3(x, 0, -8), root: new THREE.Group(), height: 1.95, armsT: 0, played: [],
+      clearPassPose() {}, setPassPose() {}, faceTo() {}, moveTo() {},
       play(name) { this.played.push(name); },
     });
     const world = Object.create(World.prototype), events = [], callbacks = [], outcomes = [];
     world.us = Array.from({ length: 3 }, (_, index) => makePlayer(index));
     world.them = Array.from({ length: 3 }, (_, index) => makePlayer(index + 4));
+    world.actors = [...world.us, ...world.them];
     world.events = []; world.playT = 0; world.playing = true; world.defenseTiming = null; world.shake = 0;
+    prepareStop(world);
     world.setOpenLane = () => {}; world.focusShot = () => {}; world.clearShotFocus = () => {}; world.setSlow = () => {};
     world.burst = () => {};
     world.celebrate = (target) => { world.celebrated = target; };
-    world.ball = {
-      pos: new THREE.Vector3(),
-      hold(actor) { this.owner = actor; this.pos.copy(actor.pos); },
+    world.ball = Object.assign(Object.create(Ball.prototype), {
+      pos: new THREE.Vector3(), vel: new THREE.Vector3(),
+      mesh: { rotation: { x: 0 } }, blob: { position: new THREE.Vector3(), scale: new THREE.Vector3() },
+      hold(actor) { this.owner = actor; this.pos.copy(actor.pos); this.pos.y += 1.8; },
       fly(_target, _duration, _arc, done) { callbacks.push('finishShot'); done(); },
-      free() { this.owner = null; },
-    };
+    });
     world.offensePlay = { team: 'them', round: 7, stage: 'shoot', shotCallbacks: [] };
     world.shootOffense(2, localMade, (...event) => events.push(event), false, {
       timedDefense: true, waitForOutcome: true, celebrationSeed: 917, onComplete: () => callbacks.push('complete'),
@@ -444,16 +479,25 @@ test('a timed online block keeps both local shot guesses suspended until the ser
     while (world.events.length) {
       const event = world.events.shift(); world.playT = event.t; event.fn();
     }
+    advanceStuffedStop(world, callbacks, events);
+    const releasePosition = world.ball.pos.clone(), velocity = world.ball.vel.toArray();
+    for (let i = 0; i < 60; i++) world.ball.update(1 / 60);
+    assert.ok(world.ball.pos.distanceTo(releasePosition) > 0.1, 'the released ball travels away from the shooter');
+    while (world.events.length) {
+      const event = world.events.shift(); world.playT = event.t; event.fn();
+    }
     outcomes.push(world.ball.pos.toArray());
-    return { world, callbacks, outcomes };
+    return { world, callbacks, outcomes, velocity };
   };
 
   const predictedScore = makeTimedWorld(true), predictedMiss = makeTimedWorld(false);
   assert.deepEqual(predictedScore.callbacks, ['complete']);
   assert.deepEqual(predictedMiss.callbacks, ['complete']);
   assert.deepEqual(predictedScore.outcomes, predictedMiss.outcomes, 'both clients end at the same authoritative rebound location');
-  assert.equal(predictedScore.world.ball.owner, predictedScore.world.us[2]);
-  assert.equal(predictedMiss.world.ball.owner, predictedMiss.world.us[2]);
+  assert.deepEqual(predictedScore.velocity, predictedMiss.velocity, 'both clients release the ball with the same rebound velocity');
+  assert.ok(predictedScore.velocity.some((value) => value !== 0), 'the block sends the ball away');
+  assert.equal(predictedScore.world.ball.owner, null);
+  assert.equal(predictedMiss.world.ball.owner, null);
 });
 
 test('single-player and online shots share the close camera and shooter scale focus', () => {

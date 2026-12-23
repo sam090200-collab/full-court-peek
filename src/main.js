@@ -672,6 +672,7 @@ function makeFinishHandler(mine, pw, pts, defense, online = false, round = null)
     if (ev === 'dunk360-charge') { G.specialShot = { name: 'dunk360', timing: 'perfect', points: mine ? shotPoints(pw, G.shotResult || 'perfect') : pts }; if (!online) G.specialPause = true; ui.setSpecialPresentation(true); sfx.dunkWhoosh(); }
     else if (ev === 'dunk360-flight') sfx.dunkWhoosh();
     else if (ev === 'dunk360-impact') { sfx.dunkImpact(); sfx.dunkRim(); sfx.cheer(0.65); swell(1); ui.flashSpecial(); showDunk360Card(mine ? shotPoints(pw, G.shotResult || 'perfect') : pts); }
+    else if (ev === 'stop-charge') { if (!online) G.specialPause = true; ui.setOffenseMode(null); ui.setSpecialPresentation(true); sfx.dunkWhoosh(); }
     else if (ev === 'flame-ignite') { if (!online) G.specialPause = true; ui.setSpecialPresentation(true); sfx.flameIgnite(); }
     else if (ev === 'flame-three') { sfx.flameImpact(); sfx.cheer(0.55); swell(1); ui.flashSpecial(); showFlameThreeCard(mine ? shotPoints(pw, G.shotResult || 'normal') : pts); }
     else if (ev === 'block-window' && (online ? !mine : defense?.timing)) {
@@ -714,6 +715,7 @@ function makeFinishHandler(mine, pw, pts, defense, online = false, round = null)
     } else if (ev === 'stop') {
       if (mine && G.shotResult === 'bad') { sfx.block(); world.crowdCheer('them', 0.32); return; }
       sfx.block();
+      if (how === 'stuffed' || how === 'block' || how === 'steal') { sfx.smack(); ui.flashSpecial(); }
       if (!mine && (online ? G.onlinePlay?.defensePower : pw)) world.crowdCheer('us', 0.95);
       else if (how === 'steal' || how === 'block') world.crowdCheer(mine ? 'them' : 'us', 0.32);
       if (mine) { if (!online) ui.pop(how === 'steal' ? 'STOLEN!' : how === 'miss' ? 'NO GOOD!' : 'BLOCKED!', pw ? 'the three was covered' : 'they were waiting there', THEM); sfx.groan(); }
@@ -721,9 +723,9 @@ function makeFinishHandler(mine, pw, pts, defense, online = false, round = null)
         if (!online) { G.us += 2; ui.setScore(G.us, G.them, 'us'); ui.pop('DOUBLE TEAM!', 'trapped · fast break +2', 'var(--ok)'); }
         sfx.cheer(0.3); swell(0.4); me.react('cheer', 2.6);
       } else if (how === 'stuffed') {
-        if (!online) { G.us++; ui.setScore(G.us, G.them, 'us'); ui.pop('STUFFED! +1', 'block · fast break', 'var(--ok)'); }
+        if (!online) { G.us++; ui.setScore(G.us, G.them, 'us'); ui.popSpecial('REJECTED! +1', 'PERFECT BLOCK'); }
         world.crowdCheer('us', 0.95); sfx.cheer(0.3); swell(0.4); me.react('cheer', 2.6);
-      } else { if (!online) ui.pop(how === 'steal' ? 'STEAL!' : how === 'miss' ? 'FORCED MISS!' : 'BLOCK!', 'you read the play', 'var(--ok)'); sfx.cheer(0.16); swell(0.24); }
+      } else { if (!online) { if (how === 'miss') ui.pop('FORCED MISS!', 'you read the play', 'var(--ok)'); else ui.popSpecial(how === 'steal' ? 'STEAL!' : 'BLOCK!', 'you read the play'); } sfx.cheer(0.16); swell(0.24); }
     }
   };
 }
@@ -1249,8 +1251,16 @@ function tickActive(dt) {
         if (G.phase === 'play' && G.timingStage === 'shoot' && G.pt - G.shotStart >= SHOT_WINDOW) shoot(true);
         else if (G.phase === 'play' && G.timingStage === 'block' && G.pt - G.shotStart >= SHOT_WINDOW) block(true);
         if (G.ejected) { G.endT -= dt; if (G.endT <= 0) end(); }
-        else if (G.phase === 'call') { if (G.pt >= (G.r === 0 ? CFG.call0 : CFG.call)) resolve(); }
-        else if (G.pt >= CFG.play) nextRound();
+        else if (G.phase === 'call') {
+          // 選好了又沒在偷看：倒數快轉（還是可以改選），不用乾等
+          if (G.pick >= 0 && !G.hold && !G.demo) G.pt += dt * 3;
+          G.celT = 0;
+          if (G.pt >= (G.r === 0 ? CFG.call0 : CFG.call)) resolve();
+        } else {
+          // 慶祝特寫看 1.9 秒就進下一回合
+          if (world.camMode === 'celebrate') G.celT = (G.celT || 0) + dt;
+          if (G.pt >= CFG.play || G.celT >= 1.9) nextRound();
+        }
       }
       peekK += ((peeking ? 1 : 0) - peekK) * Math.min(1, dt * 7);
     }
