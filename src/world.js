@@ -605,8 +605,8 @@ function courtTexture() {
   for (let px = fx0; px < fx0 + fw; px += U * 0.45) { x.globalAlpha = 0.18; x.fillStyle = R() < 0.5 ? '#b77b45' : '#fbe3c0'; x.fillRect(px, fz0, 1.5, fh); }
   x.globalAlpha = 1;
   // 禁區：心宅桃紅的水彩
-  x.fillStyle = '#ec9a9a'; x.fillRect(X(-2.45), Z(-13), 4.9 * U, 5.8 * U); wash(x, R, S, S, ['#f4b6b0', '#e38686'], 0, 30, 60, 0.4);
-  x.save(); x.beginPath(); x.rect(X(-2.45), Z(-13), 4.9 * U, 5.8 * U); x.clip(); wash(x, R, S, S, ['#f6c2bc', '#de7f7f', '#f1a8a4'], 60, 20, 70, 0.45); x.restore();
+  x.fillStyle = '#d9625c'; x.fillRect(X(-2.45), Z(-13), 4.9 * U, 5.8 * U); wash(x, R, S, S, ['#e47a70', '#c94f55'], 0, 30, 60, 0.4);
+  x.save(); x.beginPath(); x.rect(X(-2.45), Z(-13), 4.9 * U, 5.8 * U); x.clip(); wash(x, R, S, S, ['#e8857a', '#c8505a', '#dd6f68'], 60, 20, 70, 0.45); x.restore();
   // 中圈：窗燈黃
   x.fillStyle = 'rgba(255,214,120,.55)'; x.beginPath(); x.arc(X(0), Z(2), 1.8 * U, Math.PI, Math.PI * 2); x.fill();
   paperGrain(x, R, S, S, 9000, 0.05);

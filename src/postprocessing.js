@@ -18,7 +18,8 @@ export const POSTPROCESSING_SETTINGS = Object.freeze({
   slowDurationMs: 3000,
 });
 
-export const COLOR_GRADE = Object.freeze({ saturation: 1.18, contrast: 1.0, brightness: 1.06 });
+// 動畫感的調色：在眼睛看到的亮度（sRGB）上調，暗部帶一點藍紫、不要發灰，本來就很鮮的顏色少加一點才不會死掉
+export const COLOR_GRADE = Object.freeze({ saturation: 1.24, vibrance: 0.55, contrast: 0.35, brightness: 1.09, shade: 0.12 });
 
 export function gradeEnabledFromSearch(search) {
   return new URLSearchParams(search).get('grade') !== '0';
@@ -162,6 +163,8 @@ const ColorGradeShader = {
   uniforms: {
     tDiffuse: { value: null },
     saturation: { value: COLOR_GRADE.saturation },
+    vibrance: { value: COLOR_GRADE.vibrance },
+    shade: { value: COLOR_GRADE.shade },
     contrast: { value: COLOR_GRADE.contrast },
     brightness: { value: COLOR_GRADE.brightness },
   },
@@ -175,15 +178,20 @@ const ColorGradeShader = {
   fragmentShader: `
     uniform sampler2D tDiffuse;
     uniform float saturation;
+    uniform float vibrance;
+    uniform float shade;
     uniform float contrast;
     uniform float brightness;
     varying vec2 vUv;
     void main() {
       vec4 base = texture2D(tDiffuse, vUv);
-      float luminance = dot(base.rgb, vec3(0.2126, 0.7152, 0.0722));
-      vec3 color = mix(vec3(luminance), base.rgb, saturation);
-      color = (color - 0.5) * contrast + 0.5;
-      color = clamp(color * brightness, 0.0, 1.0);
+      vec3 color = pow(clamp(base.rgb * brightness, 0.0, 1.0), vec3(1.0 / 2.2));
+      color = mix(color, color * color * (3.0 - 2.0 * color), contrast);
+      float light = dot(color, vec3(0.299, 0.587, 0.114));
+      float chroma = max(color.r, max(color.g, color.b)) - min(color.r, min(color.g, color.b));
+      color = mix(vec3(light), color, saturation + vibrance * (1.0 - chroma));
+      color += vec3(0.35, 0.1, 1.0) * shade * (1.0 - smoothstep(0.0, 0.55, light));
+      color = pow(clamp(color, 0.0, 1.0), vec3(2.2));
       gl_FragColor = vec4(color, base.a);
       #include <encodings_fragment>
     }
@@ -243,9 +251,8 @@ export class PostProcessing {
     this.pipCompositePass = new ShaderPass(PipCompositeShader);
     this.composer.addPass(this.pipCompositePass);
     this.gradePass = new ShaderPass(ColorGradeShader);
-    this.gradePass.uniforms.saturation.value = this.gradeEnabled ? COLOR_GRADE.saturation : 1;
-    this.gradePass.uniforms.contrast.value = this.gradeEnabled ? COLOR_GRADE.contrast : 1;
-    this.gradePass.uniforms.brightness.value = this.gradeEnabled ? COLOR_GRADE.brightness : 1;
+    const neutral = { saturation: 1, vibrance: 0, contrast: 0, brightness: 1, shade: 0 };
+    for (const [name, value] of Object.entries(this.gradeEnabled ? COLOR_GRADE : neutral)) this.gradePass.uniforms[name].value = value;
     this.composer.addPass(this.gradePass);
 
     this.sourceComposer = new EffectComposer(this.renderer, renderTarget(0, true, this.depthTextureSupported, this.webgl2));

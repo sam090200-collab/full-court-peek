@@ -30,7 +30,7 @@ test('URL quality defaults to high and accepts low explicitly', () => {
 });
 
 test('color grading is enabled by default and ?grade=0 disables it', () => {
-  assert.deepEqual(post.COLOR_GRADE, { saturation: 1.18, contrast: 1.0, brightness: 1.06 });
+  assert.deepEqual(post.COLOR_GRADE, { saturation: 1.24, vibrance: 0.55, contrast: 0.35, brightness: 1.09, shade: 0.12 });
   assert.equal(post.gradeEnabledFromSearch(''), true);
   assert.equal(post.gradeEnabledFromSearch('?grade=1'), true);
   assert.equal(post.gradeEnabledFromSearch('?grade=0'), false);
@@ -83,7 +83,7 @@ test('bloom stays restricted to tagged emitters and grading is the only sRGB out
   assert.match(postSource, /bloomThreshold: 0\.6/);
   assert.match(postSource, /target\.texture\.encoding = THREE\.LinearEncoding/);
   assert.match(postSource, /#include <encodings_fragment>/);
-  assert.match(postSource, /color = clamp\(color \* brightness, 0\.0, 1\.0\)/);
+  assert.match(postSource, /color = pow\(clamp\(color, 0\.0, 1\.0\), vec3\(2\.2\)\)/);
   assert.match(worldSource, /r\.outputEncoding = THREE\.sRGBEncoding; r\.toneMapping = THREE\.NoToneMapping/);
   const ledFactory = worldSource.match(/const led = .*;/)[0];
   assert.doesNotMatch(ledFactory, /layers\.enable\(BLOOM_LAYER\)/);
@@ -137,24 +137,23 @@ test('court lighting is softened without changing the directional light position
   assert.match(worldSource, /new THREE\.DirectionalLight\(0x9fc4ff, 0\.5\); back\.position\.set\(3, 7, -16\)/);
 });
 
+const gradeValues = ({ gradePass: { uniforms: u } }) => Object.fromEntries(Object.keys(post.COLOR_GRADE).map((name) => [name, u[name].value]));
+
 test('both quality pipelines keep the grade pass last and quality changes preserve grade settings', () => {
   for (const quality of ['high', 'low']) {
     const processing = new post.PostProcessing(makeRenderer(), new THREE.Scene(), new THREE.PerspectiveCamera(), quality);
     assert.equal(processing.composer.passes.at(-1), processing.gradePass);
     assert.ok(processing.composer.passes.includes(processing.pipCompositePass));
-    assert.deepEqual({ saturation: processing.gradePass.uniforms.saturation.value, contrast: processing.gradePass.uniforms.contrast.value,
-      brightness: processing.gradePass.uniforms.brightness.value }, post.COLOR_GRADE);
+    assert.deepEqual(gradeValues(processing), post.COLOR_GRADE);
     processing.setQuality(quality === 'high' ? 'low' : 'high');
     assert.equal(processing.composer.passes.at(-1), processing.gradePass);
-    assert.deepEqual({ saturation: processing.gradePass.uniforms.saturation.value, contrast: processing.gradePass.uniforms.contrast.value,
-      brightness: processing.gradePass.uniforms.brightness.value }, post.COLOR_GRADE);
+    assert.deepEqual(gradeValues(processing), post.COLOR_GRADE);
   }
 });
 
 test('?grade=0 keeps grading off after a quality rebuild', () => {
   const processing = new post.PostProcessing(makeRenderer(), new THREE.Scene(), new THREE.PerspectiveCamera(), 'high', post.gradeEnabledFromSearch('?grade=0'));
-  const assertUnchanged = () => assert.deepEqual([processing.gradePass.uniforms.saturation.value, processing.gradePass.uniforms.contrast.value,
-    processing.gradePass.uniforms.brightness.value], [1, 1, 1]);
+  const assertUnchanged = () => assert.deepEqual(gradeValues(processing), { saturation: 1, vibrance: 0, contrast: 0, brightness: 1, shade: 0 });
   assertUnchanged();
   processing.setQuality('low');
   assertUnchanged();
