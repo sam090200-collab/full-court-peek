@@ -408,6 +408,25 @@ body.cine #pop{top:74%}
 #cutin b{position:absolute;left:50%;top:50%;font:italic 900 13vh/1 var(--display,Inter,system-ui,sans-serif);letter-spacing:-.03em;color:#fff;white-space:nowrap;-webkit-text-stroke:1.6vh #111;paint-order:stroke fill;transform:translate(-50%,-50%) rotate(-4deg);animation:cut-word .9s cubic-bezier(.2,1.5,.4,1) both}
 #cutin.strip b{left:auto;right:5vw;top:63vh;transform:rotate(-4deg);font-size:11vh}
 #cutin.duo b{top:79%}
+/* right-hand slanted panel: the whole face */
+#cutin.side .cut{right:0;top:0;bottom:0;width:46vw;clip-path:polygon(26% 0,100% 0,100% 100%,0 100%);animation:cut-right 1s cubic-bezier(.2,.9,.25,1) both}
+#cutin.side .in{clip-path:polygon(calc(26% + .7vw) 0,100% 0,100% 100%,.7vw 100%)}
+/* big wedge rising from the lower left */
+#cutin.corner .cut{left:0;bottom:0;width:58vw;height:78vh;clip-path:polygon(0 0,62% 24%,100% 100%,0 100%);animation:cut-rise 1s cubic-bezier(.2,.9,.25,1) both}
+#cutin.corner .in{clip-path:polygon(0 1.2vh,calc(62% - .5vw) calc(24% + 1vh),calc(100% - 1vw) 100%,0 100%)}
+/* upright blade dropping in left of centre */
+#cutin.tall .cut{left:14vw;top:0;bottom:0;width:40vw;clip-path:polygon(24% 0,100% 0,76% 100%,0 100%);animation:cut-drop 1s cubic-bezier(.2,.9,.25,1) both}
+#cutin.tall .in{clip-path:polygon(calc(24% + .7vw) 0,calc(100% - .7vw) 0,calc(76% - .7vw) 100%,.7vw 100%)}
+/* two people, one above the other */
+#cutin.stack .cut{left:0;right:0;height:58vh}
+#cutin.stack .p0{top:0;clip-path:polygon(0 0,100% 0,100% 76%,0 100%);animation:cut-left 1.3s cubic-bezier(.2,.9,.25,1) both}
+#cutin.stack .p1{bottom:0;clip-path:polygon(0 24%,100% 0,100% 100%,0 100%);animation:cut-right 1.3s cubic-bezier(.2,.9,.25,1) both}
+#cutin.stack .p0 .in{clip-path:polygon(0 0,100% 0,100% calc(76% - .6vh),0 calc(100% - .6vh))}
+#cutin.stack .p1 .in{clip-path:polygon(0 calc(24% + .6vh),100% .6vh,100% 100%,0 100%)}
+#cutin.stack b{top:52%}
+#cutin.side b,#cutin.corner b,#cutin.tall b{top:80%}
+@keyframes cut-rise{0%{transform:translate(-60%,70%)}14%,86%{transform:none}100%{transform:translate(-70%,60%)}}
+@keyframes cut-drop{0%{transform:translateY(-102%)}14%,86%{transform:none}100%{transform:translateY(102%)}}
 @keyframes cut-push{from{transform:scale(1.02)}to{transform:scale(1.14)}}
 @keyframes cut-lines{to{transform:translateY(3.5vh)}}
 @keyframes cut-strip{0%{transform:translateX(105%)}16%,82%{transform:none}100%{transform:translateX(-105%)}}
@@ -415,7 +434,7 @@ body.cine #pop{top:74%}
 @keyframes cut-right{0%{transform:translateX(102%)}14%,86%{transform:none}100%{transform:translateX(102%)}}
 @keyframes cut-word{0%{opacity:0;scale:2.2}18%,84%{opacity:1;scale:1}100%{opacity:0}}
 @media (prefers-reduced-motion:reduce){#cutin *{animation-duration:.01s!important}}
-#cutin.strip .in>*{object-position:50% 45%}#cutin.strip [data-id="n8"]{object-position:50% 40%}#cutin.strip [data-id="n23"]{object-position:50% 38%}#cutin.duo [data-id="coach"]{object-position:62% 50%}#cutin.duo [data-id="n7"]{object-position:44% 50%}#cutin.duo [data-id="n8"]{object-position:44% 50%}
+#cutin .in>*{object-position:46% 45%}#cutin [data-id="n7"]{object-position:42% 45%}#cutin [data-id="n11"]{object-position:44% 50%}#cutin [data-id="n8"]{object-position:42% 40%}#cutin [data-id="n23"]{object-position:44% 40%}#cutin [data-id="coach"]{object-position:62% 40%}#cutin [data-id="me"]{object-position:50% 45%}#cutin.stack [data-id="coach"]{object-position:50% 34%}
 
 /* title: manga page */
 #attract .manga{position:absolute!important;inset:0;z-index:0;overflow:hidden;background:var(--hb-ink) radial-gradient(circle,rgba(232,184,106,.16) 0 1.5px,transparent 2px) 0 0/12px 12px;pointer-events:none}

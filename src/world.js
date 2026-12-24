@@ -1863,7 +1863,7 @@ export class World {
   /** 出手／防守計時：鏡頭直接切到近景。kind：'shoot' 看出手的人；'block' 看防守者和出手的人 */
   aimAt(kind, lane, team = 'us') {
     const O = team === 'us' ? this.us : this.them, D = team === 'us' ? this.them : this.us, side = lane === 2 ? -1 : 1;
-    this.aim = { kind, shooter: O[lane] || O[1], guard: D[lane] || D[1], side, cut: true };
+    this.aim = { kind, shooter: O[lane] || O[1], guard: D[lane] || D[1], passer: O[1], side, cut: true };
     this.camMode = 'aim'; this.setSpecialMarkersVisible(false);
   }
   endAim() {
@@ -1898,6 +1898,8 @@ export class World {
     const state = this.offensePlay = { plannedLane, openLane, window, on, three, team, round: options.round, seed: options.seed, guarded: !!options.guarded, online: !!options.online, trace: !!options.trace, tolerance: options.tolerance || 0, random: options.seed == null ? Math.random : seededRandom(options.seed), autoPass: options.autoPass !== false, stage: 'pass', passRequested: false, shotAnimationStarted: false, shotAnimationDone: false, shotCallbacks: [] };
     if (state.trace) console.info('[online:world] tactic started', { round: state.round, team, plannedLane, openLane, window, seed: options.seed, autoPass: state.autoPass });
     const receiver = offense[openLane], defender = defense[openLane], ax = LANE_X[openLane];
+    // 空檔是打出來的，不是防守讓開：中路持球過人；兩側開後門切到他背後，三分則是假切再拉出去
+    state.move = openLane === 1 ? 'crossover' : three ? 'stepback' : 'backdoor';
     offense.forEach((a, i) => {
       a.idle = i === 1 ? 'dribble' : 'ready'; a.faceTo(HOOP);
       if (i !== 1) a.play('ready');
@@ -1910,19 +1912,35 @@ export class World {
     });
     // 持球的人邊運球邊往空檔那邊帶一步，防守跟著動
     if (openLane !== 1 && offense[1].proto?.R?.clips?.run) this.at(0.22, () => { if (!state.passRequested) { offense[1].moveTo(Math.sign(ax) * 0.6, -4.7, 0.5, { face: HOOP }); defense[1].slideTo(Math.sign(ax) * 0.5, -6.3, 0.5, offense[1].pos); } });
-    if (plannedLane === openLane && plannedLane !== 1) this.at(0.32, () => receiver.moveTo(ax * 0.88, -8.7, 0.55, { face: HOOP }));
+    if (!state.guarded) {
+      // 前戲：防守先貼上來。開後門前往外要球，他跟出來擋傳球路線；拉三分前先往裡切，他跟著往裡退
+      const setup = Math.max(0.06, window.start - 0.42);
+      this.at(setup, () => {
+        if (state.passRequested) return;
+        if (state.move === 'backdoor') { receiver.moveTo(ax * 1.02, -6.3, 0.36, { face: offense[1].pos }); defender.slideTo(ax * 0.84, -5.9, 0.38, receiver.pos); }
+        else if (state.move === 'stepback') { receiver.moveTo(ax * 0.78, -8.1, 0.36, { face: HOOP }); defender.slideTo(ax * 0.68, -9.1, 0.38, receiver.pos); }
+        else defender.slideTo(offense[1].pos.x, offense[1].pos.z - 1.15, 0.36, offense[1].pos);
+      });
+    }
     if (!state.guarded) this.at(window.start, () => {
       if (!state.passRequested) {
         this.setOpenLane(openLane, team);
-        if (plannedLane !== openLane && openLane !== 1) receiver.moveTo(ax * 0.88, -8.7, 0.5, { face: HOOP });
-        // 空檔是「騙」出來的：防守者被假動作帶錯邊、踉蹌一下
+        // 防守者撲錯邊、踉蹌一下，再回頭追
         const wrong = openLane === 1 ? (window.start * 100 % 2 < 1 ? -1 : 1) : Math.sign(ax);
         if (openLane === 1) {
           const carrier = offense[1], move = wrong > 0 ? 'doubleR' : 'doubleL';
           if (carrier.proto?.R?.clips?.[move]) { carrier.moveTo(carrier.pos.x - wrong * 0.45, carrier.pos.z - 0.5, 0.6, { face: HOOP }); carrier.play(move, { once: true, fade: 0.1, ts: 1.5 }); }
           else this.crossover = { actor: carrier, t: 0 };
-          defender.slideTo(wrong * 1.25, -7.0, 0.42, receiver.pos);
-        } else defender.slideTo(ax * 1.45, -7.3, 0.42, receiver.pos);
+          defender.slideTo(carrier.pos.x + wrong * 1.15, carrier.pos.z - 0.75, 0.34, receiver.pos);
+        } else if (state.move === 'backdoor') {
+          // 他還在搶傳球路線，人已經從背後切到籃下
+          receiver.moveTo(ax * 0.5, -9.2, 0.5, { face: HOOP }); defender.slideTo(ax * 0.7, -5.4, 0.34, offense[1].pos);
+          this.at(this.playT + 0.5, () => { if (this.offensePlay === state && state.stage !== 'shot') defender.moveTo(ax * 0.74, -7.9, 0.7, { face: receiver.pos }); });
+        } else {
+          // 他往籃下退，人已經拉回三分線
+          receiver.moveTo(ax * 0.98, -7.3, 0.42, { face: HOOP }); defender.slideTo(ax * 0.5, -9.7, 0.36, receiver.pos);
+          this.at(this.playT + 0.55, () => { if (this.offensePlay === state && state.stage !== 'shot') defender.moveTo(ax * 0.72, -8.5, 0.6, { face: receiver.pos }); });
+        }
         this.stumble(defender, wrong);
         on('open', openLane); on('juke', openLane);
       }
@@ -1964,7 +1982,7 @@ export class World {
       this.at(this.playT + 0.055, () => from.setPassExtension(1));
       this.at(this.playT + 0.14, () => {
         from.setPassExtension(1); from.applyPassPose(); ball.pos.copy(from.passBallPos(v));
-        ball.fly(() => to.passPose ? to.passBallPos(v) : to.handPos(v), 0.38, 0.55, caught);
+        ball.fly(() => to.passPose ? to.passBallPos(v) : to.handPos(v), 0.38, state.move === 'backdoor' ? 1.0 : 0.55, caught);
       });
       this.at(this.playT + 0.26, () => {
         from.clearPassPose();
@@ -2253,8 +2271,16 @@ export class World {
       const o = O[i], tx = i === 1 ? -side * 2.4 : LANE_X[i] * 1.2, tz = i === 1 ? -5.6 : -9.0;
       this.at(0.3, () => { if (!(kind === 'cut' && i === 1)) o.moveTo(tx, tz, 1.3, { face: HOOP }); D[i].slideTo(tx * 0.82, tz - 1.5, 1.4, o.pos); });
     }
-    // 得分時：這一路的防守者被騙去包夾別人
-    const fooled = (t) => { const other = wing ? 1 : (side > 0 ? 0 : 2); this.at(t, () => G.slideTo(wing ? ax * -0.2 : LANE_X[other] * 0.8, wing ? -6.6 : -8.2, 1.0, O[other].pos)); };
+    // 得分時：防守者先貼上去，被騙一步才落後，然後在後面追（不是自己讓開）
+    const fooled = (t, spot, tRel) => {
+      this.at(t, () => { if (kind === 'cut') G.slideTo(ax * 0.84, -6.1, 0.4, H.pos); else G.slideTo(A.pos.x * 0.9, A.pos.z - 1.05, 0.34, A.pos); });
+      const beat = kind === 'cut' ? 0.55 : Math.max(0.5, tRel - (kind === 'drive' ? 1.1 : 0.62));
+      this.at(beat, () => {
+        if (kind === 'three') G.slideTo(ax * 0.62, spot[1] - 1.5, 0.3, A.pos); else G.slideTo(A.pos.x + side * 1.15, A.pos.z - 0.5, 0.3, A.pos);
+        this.stumble(G, side); on('juke', lane);
+      });
+      this.at(Math.max(beat + 0.35, tRel - 0.35), () => { G.moveTo(spot[0] + side * 0.95, spot[1] + (kind === 'three' ? -1.0 : 0.75), 0.42, { face: A.pos }); });
+    };
 
     if (kind === 'drive' || kind === 'cut') {
       const spot = [ax * 0.3, -10.0];
@@ -2278,7 +2304,7 @@ export class World {
       if (timed) {
         this.at(0.12, () => G.moveTo(ax * 0.22, -10.9, tJump - 0.3, { face: A.pos, then: () => {} }));
         timedShot(tRel, (result) => this.finishTimedDefense(result, kind, A, G, ball, side, wing, on, done, {}, random));
-      } else if (scored) { fooled(0.12); score(tRel, 0.3, 0.45); }
+      } else if (scored) { fooled(0.12, spot, tRel); score(tRel, 0.3, 0.45); }
       else { this.at(0.12, () => G.moveTo(ax * 0.22, -10.9, tJump - 0.3, { face: A.pos, then: () => {} })); this.at(tRel - 0.8, () => { G.play('jump', { once: true, fade: 0.1, ts: 1.25 }); G.armsT = 1; }); swat(tRel, new THREE.Vector3(ax * 0.26, 2.9, -10.45)); }
     } else {
       // 跳投：急停中距離，或在三分線外接球就投
@@ -2293,7 +2319,7 @@ export class World {
       if (timed) {
         this.at(0.1, () => G.moveTo(gx, gz, tJump - 0.05, { face: A.pos, then: () => {} }));
         timedShot(tRel, (result) => this.finishTimedDefense(result, kind, A, G, ball, side, wing, on, done, { dur, arc }, random));
-      } else if (scored) { fooled(0.12); score(tRel, dur, arc); }
+      } else if (scored) { fooled(0.12, spot, tRel); score(tRel, dur, arc); }
       else if (how === 'block') { this.at(0.1, () => G.moveTo(gx, gz, tJump - 0.05, { face: A.pos, then: () => {} })); this.at(tRel - 0.62, () => { G.play('jump', { once: true, fade: 0.1, ts: 1.35 }); G.armsT = 1; }); swat(tRel + 0.06, new THREE.Vector3(gx, 3.0, gz)); }
       else {
         // 手舉高干擾，球打到籃框彈出來
@@ -2509,6 +2535,10 @@ export class World {
       if (s.kind === 'shoot') {
         want.set(p.x + fz * s.side * -AIM.side - fx * AIM.back, AIM.y, p.z + fx * s.side * AIM.side - fz * AIM.back);
         wat.set(p.x + fx * 0.5, p.y + AIM.look, p.z + fz * 0.5); fov = AIM.fov;
+      } else if (s.kind === 'pass') {
+        // 從傳球的人背後看過去：球、被騙的防守者、切入的隊友都在畫面裡
+        const h = s.passer.pos;
+        want.set(h.x - s.side * 1.5, 2.7, h.z + 3.0); wat.set((p.x + q.x) * 0.4 + h.x * 0.2, 1.3, (p.z + q.z) / 2); fov = 40;
       } else {
         const mx = (p.x + q.x) / 2, mz = (p.z + q.z) / 2;
         want.set(mx + s.side * AIM.blockSide, AIM.y, mz + AIM.blockBack); wat.set(mx, AIM.blockLook, mz); fov = AIM.fov;
@@ -2516,7 +2546,7 @@ export class World {
       rate = 9;
       if (s.cut) { s.cut = false; this.dPos.copy(want); this.dAt.copy(wat); this.dFov = fov + 7; }
       // 站在鏡頭前面擋住畫面的其他球員先藏起來，endAim 會放回來
-      for (const o of this.actors) if (o !== s.shooter && o !== s.guard) o.root.visible = Math.hypot(o.pos.x - want.x, o.pos.z - want.z) > AIM.clear;
+      for (const o of this.actors) if (o !== s.shooter && o !== s.guard && !(s.kind === 'pass' && o === s.passer)) o.root.visible = Math.hypot(o.pos.x - want.x, o.pos.z - want.z) > AIM.clear;
     } else if (m === 'special' && this.specialCamera) {
       const special = this.specialCamera;
       if (special.targetKind === 'shooter') {

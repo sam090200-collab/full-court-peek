@@ -6,7 +6,7 @@ const played = [];
 globalThis.Audio = class { constructor(src) { this.src = src; this.duration = 1; this.paused = true; } play() { this.paused = false; played.push(this.src); return Promise.resolve(); } pause() { this.paused = true; } };
 const { CALLS, call, callFile, stopCall } = await import('../src/announcer.js');
 const audio = await import('../src/audio.js');
-const { CUTIN_IDS } = await import('../src/cutin.js');
+const { CUTIN_IDS, nextLayout } = await import('../src/cutin.js');
 const root = new URL('../', import.meta.url);
 
 test('every announcer line and close-up used by the game has its file, and each stays small', () => {
@@ -30,4 +30,13 @@ test('a bigger moment interrupts, a smaller one waits, and takes alternate', () 
 test('the announcer is silent while sound effects are off or the game is muted', () => {
   stopCall(); audio.setMuted(true); assert.equal(call('dunk', 30), false); audio.setMuted(false);
   assert.equal(call('dunk', 31), true);
+});
+test('close-ups rotate through different panel shapes and never repeat one twice in a row', () => {
+  const css = fs.readFileSync(new URL('style.css', root), 'utf8');
+  for (const count of [1, 2]) {
+    const seen = Array.from({ length: 8 }, () => nextLayout(count));
+    seen.slice(1).forEach((layout, i) => assert.notEqual(layout, seen[i]));
+    assert.equal(new Set(seen).size, count === 1 ? 4 : 2);
+    for (const layout of seen) assert.ok(css.includes(`#cutin.${layout} .`), `${layout} has a style`);
+  }
 });

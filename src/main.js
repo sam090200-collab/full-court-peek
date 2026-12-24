@@ -716,6 +716,9 @@ function makeFinishHandler(mine, pw, pts, defense, online = false, round = null)
         if (!validPass) reportOnlineTiming({ passLane: how + 1, passTime, shotProgress: 0.5, shotTimedOut: true });
       }
       if (mine) { G.offenseStage = 'travel'; ui.setOffenseMode('travel'); }
+      const move = validPass && mine && world.offensePlay?.move;
+      if (move && how !== 1 && !G.demo) world.aimAt(move === 'backdoor' ? 'pass' : 'shoot', how, online ? G.onlinePlay.team : 'us');   // 鏡頭跟上去，看得到防守被騙和這一傳
+      if (move) ui.pop(move === 'backdoor' ? 'BACKDOOR CUT!' : move === 'stepback' ? 'STEP BACK!' : 'CROSSOVER!', '', US);
     } else if (ev === 'catch') {
       if (mine) {
         const guarded = online && G.onlinePlay?.guarded;
