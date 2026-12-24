@@ -117,6 +117,11 @@ export function swell(v = 0.3) {
   if (crowd) { crowd.gain.cancelScheduledValues(t); crowd.gain.setTargetAtTime(v, t, 0.08); crowd.gain.setTargetAtTime(0.07, t + 0.7, 0.6); }
   if (musicDuck && !muted && !soundMuted) { musicDuck.gain.cancelScheduledValues(t); musicDuck.gain.setTargetAtTime(0.42, t, 0.08); musicDuck.gain.setTargetAtTime(1, t + 0.7, 0.55); }
 }
+/** 播報員講話時把音樂壓低，講完再回來 */
+export function duckMusic(sec) {
+  if (!ac || !musicDuck || muted || soundMuted) return;
+  const t = ac.currentTime; musicDuck.gain.cancelScheduledValues(t); musicDuck.gain.setTargetAtTime(0.35, t, 0.06); musicDuck.gain.setTargetAtTime(1, t + sec, 0.4);
+}
 export const sfx = {
   bounce() { tone('sine', 150, 60, 0.11, 0.5); noise(900, 1, 0.04, 0.08); },
   pass() { noise(1800, 0.8, 0.14, 0.12, 0, 'bandpass', 600); },

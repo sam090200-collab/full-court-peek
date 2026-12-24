@@ -1,6 +1,8 @@
 // Full-Court Peek：規則與流程。
 // 一局 = 很多回合，攻守輪流。每回合先「喊戰術」（選左／中／右），再看球員把這一波演完。
 // 偷看對手教練的戰術板可以知道正確答案；被抓到就是技術犯規。
+import { CUTIN_IDS, clearCutin, cutIn, preloadCutins } from './cutin.js';
+import { call, preloadCalls, stopCall } from './announcer.js';
 import { snapshotCanvases } from './canvas-guard.js';
 import * as THREE from 'three';
 import { World, loadProto } from './world.js';
@@ -471,7 +473,8 @@ function handleOnlineMessage(message) {
       break;
     case 'technical_foul':
       renderOnlineScore();
-      ui.flashBad(); sfx.whistle();
+      ui.flashBad(); sfx.whistle(); call('caught');
+      if (message.offender === ownSeat) cutIn([['coach', 'them'], ['me', 'us']], { word: 'CAUGHT!', tone: 'bad', urgent: true });
       ui.pop(message.offender === ownSeat ? 'TECHNICAL FOUL' : 'TECHNICAL FOUL', message.offender === ownSeat ? 'opponent +2' : `${G.online.players[ownSeat].displayName} +2`, 'var(--bad)');
       break;
     case 'disconnected':
@@ -514,7 +517,7 @@ function newOnlineGame() {
   Object.assign(G, {
     mode: 'play', demo: false, paused: false, t: 0, us: 0, them: 0, r: 0, phase: 'call', pt: 0,
     plays: [], intel: [], pick: -1, techs: 0, peeks: 0, good: 0, rounds: 0, reads: 0, perfects: 0,
-    power: { off: 2, def: 2 }, pw: false, pwUsed: 0, lockT: 0, hold: false, watchT: 0, ejected: false,
+    power: { off: 2, def: 2 }, pw: false, pwUsed: 0, lockT: 0, hold: false, watchT: 0, ejected: false, clutch: false,
     endT: 0, lastBeat: 0, peekCounted: false, hints: 0, tellAt: -1, react: [], offenseStage: null,
     timingStage: null, shotStart: -1, shotResult: null, shotLane: -1, finishPlay: null,
     bot: { on: 0, off: 0, shotDecision: null, blockDecision: null }, online, onlinePlay: null,
@@ -528,10 +531,10 @@ function newOnlineGame() {
   ui.setClock(CFG.secs);
   ui.setCall(online.roles.offense === online.seat ? 'off' : 'def', 'call', false, online.round || 1);
   ui.setOffenseMode(null); ui.setShotTiming(0, false);
-  world.setOnlinePerspective(online.seat);
+  world.setOnlinePerspective(online.seat); me.setBoard(true);
   renderOnlineScore();
   world.formation(onlineTeamForSeat(online.roles.offense), 0); coach.reset();
-  setMuted(false); setMusicTrack('match'); ambience(true); sfx.start();
+  setMuted(false); setMusicTrack('match'); ambience(true); sfx.start(); call('tipoff');
   syncOnlineHud();
 }
 
@@ -651,7 +654,27 @@ function handleDunk360Event(event, points = 2) {
   else if (event === 'flight') sfx.dunkWhoosh();
   else if (event === 'impact') { sfx.dunkImpact(); sfx.dunkRim(); sfx.cheer(0.65); swell(1); ui.flashSpecial(); showDunk360Card(points); }
 }
+/** 這一球是不是自己這隊在進攻 */
+function attacking() { return G.online ? G.onlinePlay?.roles?.offense === G.online.seat : play(G.r).type === 'off'; }
+const STARS = ['n4', 'n7', 'n11'];   // 藍隊左、中、右路的特寫
+/** 絕招的特寫和播報：藍隊的明星發動時跳出眼神特寫，晃倒時換成對手轉圈圈的臉 */
+function presentSpecial(event) {
+  if (G.demo) return;
+  const blue = G.online ? G.onlinePlay?.team !== 'them' : attacking();
+  if (event === 'charge' && blue) cutIn(['n7']);
+  else if (event === 'ignite' && blue) cutIn([STARS[(G.online ? G.onlinePlay?.passLane : G.shotLane) === 0 ? 0 : 2]]);
+  else if (event === 'ankle') { if (blue) cutIn(['n8'], { tone: 'them' }); call('ankles'); }
+  else if (event === 'impact') call(G.specialShot?.name === 'dunk360' ? 'dunk' : 'three');
+}
+/** 完美火鍋：右路有兩人對撞的片段，中路左右對切，左路只切蓋火鍋的人 */
+function presentBlock(lane) {
+  if (G.demo) return;
+  call('block');
+  if (G.online && G.onlinePlay?.team !== 'them') return;   // 線上輪到橘隊防守：沒有他們蓋火鍋的片段
+  if (lane === 2) cutIn(['block']); else if (lane === 1) cutIn([['n7', 'us'], ['n8', 'them']]); else cutIn(['n4']);
+}
 function handleSpecialEvent(event, points = 0) {
+  presentSpecial(event);
   if (G.specialShot?.name === 'dunk360') handleDunk360Event(event, points || G.specialShot.points || 2);
   else handleFlameEvent(event, points);
 }
@@ -670,14 +693,14 @@ function makeFinishHandler(mine, pw, pts, defense, online = false, round = null)
       return;
     }
     if (online) traceOnline('[online:main] world event', { round: G.onlinePlay?.round ?? G.onlineResultRound, event: ev, detail: how, passTime, validPass });
-    if (ev === 'dunk360-charge') { G.specialShot = { name: 'dunk360', timing: 'perfect', points: mine ? shotPoints(pw, G.shotResult || 'perfect') : pts }; if (!online) G.specialPause = true; ui.setSpecialPresentation(true); sfx.dunkWhoosh(); }
+    if (ev === 'dunk360-charge') { G.specialShot = { name: 'dunk360', timing: 'perfect', points: mine ? shotPoints(pw, G.shotResult || 'perfect') : pts }; if (!online) G.specialPause = true; ui.setSpecialPresentation(true); sfx.dunkWhoosh(); presentSpecial('charge'); }
     else if (ev === 'juke') sfx.squeak();
-    else if (ev === 'dunk360-ankle') { sfx.squeak(); sfx.cheer(0.3); ui.pop('ANKLE BREAKER!', '', 'var(--warn)'); }
+    else if (ev === 'dunk360-ankle') { presentSpecial('ankle'); sfx.squeak(); sfx.cheer(0.3); ui.pop('ANKLE BREAKER!', '', 'var(--warn)'); }
     else if (ev === 'dunk360-flight') sfx.dunkWhoosh();
-    else if (ev === 'dunk360-impact') { sfx.dunkImpact(); sfx.dunkRim(); sfx.cheer(0.65); swell(1); ui.flashSpecial(); showDunk360Card(mine ? shotPoints(pw, G.shotResult || 'perfect') : pts); }
+    else if (ev === 'dunk360-impact') { presentSpecial('impact'); sfx.dunkImpact(); sfx.dunkRim(); sfx.cheer(0.65); swell(1); ui.flashSpecial(); showDunk360Card(mine ? shotPoints(pw, G.shotResult || 'perfect') : pts); }
     else if (ev === 'stop-charge') { if (!online) G.specialPause = true; ui.setOffenseMode(null); ui.setSpecialPresentation(true); sfx.dunkWhoosh(); }
-    else if (ev === 'flame-ignite') { if (!online) G.specialPause = true; ui.setSpecialPresentation(true); sfx.flameIgnite(); }
-    else if (ev === 'flame-three') { sfx.flameImpact(); sfx.cheer(0.55); swell(1); ui.flashSpecial(); showFlameThreeCard(mine ? shotPoints(pw, G.shotResult || 'normal') : pts); }
+    else if (ev === 'flame-ignite') { presentSpecial('ignite'); if (!online) G.specialPause = true; ui.setSpecialPresentation(true); sfx.flameIgnite(); }
+    else if (ev === 'flame-three') { presentSpecial('impact'); sfx.flameImpact(); sfx.cheer(0.55); swell(1); ui.flashSpecial(); showFlameThreeCard(mine ? shotPoints(pw, G.shotResult || 'normal') : pts); }
     else if (ev === 'block-window' && (online ? !mine : defense?.timing)) {
       G.timingStage = 'block'; G.shotStart = G.pt; G.shotResult = null; G.bot.blockDecision = null;
       ui.clearStopHint(); ui.setOffenseMode('block'); ui.setShotTiming(0, true, true);
@@ -708,16 +731,20 @@ function makeFinishHandler(mine, pw, pts, defense, online = false, round = null)
         if (!online) { G.us += earned; ui.setScore(G.us, G.them, 'us'); if (!['flame3', 'dunk360'].includes(G.specialShot?.name)) ui.pop('+' + earned, pw ? 'SPLASH! from downtown' : 'wide open!', US); }
         if (!['flame3', 'dunk360'].includes(G.specialShot?.name)) { sfx.cheer(pw ? 0.3 : 0.22); swell(pw ? 0.45 : 0.34); }
         me.react('cheer', 2.6);
+        if (!['flame3', 'dunk360'].includes(G.specialShot?.name)) call('good');
       } else {
         if (!online) { G.them += pts; ui.setScore(G.us, G.them, 'them'); if (!['flame3', 'dunk360'].includes(G.specialShot?.name)) ui.pop('+' + pts + ' ' + TH.them, pw ? 'the double team left a shooter open' : 'wrong lane…', THEM); }
         if (!['flame3', 'dunk360'].includes(G.specialShot?.name)) sfx.groan();
       }
     } else if (ev === 'foul') {
       if (!online) { G.them++; ui.setScore(G.us, G.them, 'them'); ui.pop('FOUL! +1', 'late or early on the block', THEM); world.crowdCheer('them', 0.5); }
-      sfx.whistle();
+      sfx.whistle(); if (!mine) call('foul');
     } else if (ev === 'stop') {
-      if (mine && G.shotResult === 'bad') { sfx.block(); world.crowdCheer('them', 0.32); return; }
+      if (mine && G.shotResult === 'bad') { sfx.block(); world.crowdCheer('them', 0.32); call('miss'); return; }
       sfx.block();
+      if (!mine && how === 'stuffed') presentBlock(online ? G.onlinePlay?.passLane ?? G.onlinePlay?.offenseLane : play(G.r).lane);
+      else if (!mine && (online ? G.onlinePlay?.defensePower : pw)) { call('trap'); if (!G.demo && !online) cutIn(['n23'], { tone: 'them' }); }
+      else call(how === 'steal' ? 'steal' : how === 'block' ? 'block' : 'miss');
       if (how === 'stuffed' || how === 'block' || how === 'steal') { sfx.smack(); ui.flashSpecial(); }
       if (!mine && (online ? G.onlinePlay?.defensePower : pw)) world.crowdCheer('us', 0.95);
       else if (how === 'steal' || how === 'block') world.crowdCheer(mine ? 'them' : 'us', 0.32);
@@ -885,6 +912,7 @@ function endOnlineMatch(result) {
   const own = online.seat, other = 1 - own;
   const winner = result.winner == null ? null : result.winner;
   const loadingTimeout = result.reason === 'loading_timeout';
+  clearCutin(); if (!loadingTimeout && winner != null) call(winner === own ? 'win' : 'lose');
   const unready = (result.unready || []).map((seat) => seat === own ? 'YOU' : online.players[seat]?.displayName || 'OPPONENT').join(' & ');
   ui.el.hud.hidden = true; ui.el.attract.hidden = true; ui.el.over.hidden = false;
   ui.el.entry.hidden = true; ui.el.lbFull.hidden = true; ui.el.again.hidden = true;
@@ -958,10 +986,10 @@ function newGame(demo) {
   ui.el.onlineRematch.hidden = true; ui.el.onlineBackTitle.hidden = true;
   ui.el.entry.hidden = false; ui.el.lbFull.hidden = false; ui.el.again.hidden = true;
   pauseController.resume();
-  world.setOnlinePerspective(null);
+  world.setOnlinePerspective(null); me.setBoard(false);
   if (world.keyartActive) { world.setKeyart(false); coach.setKeyart(false); me.actor.root.visible = true; }
   Object.assign(G, { mode: 'play', demo: !!demo, paused: false, t: 0, us: 0, them: 0, r: 0, phase: 'call', pt: 0, plays: [], intel: [], pick: -1, techs: 0, peeks: 0, good: 0, rounds: 0, reads: 0, perfects: 0,
-    power: { off: 2, def: 2 }, pw: false, pwUsed: 0, lockT: 0, hold: false, watchT: 0, ejected: false, endT: 0, lastBeat: 0, peekCounted: false, hints: 0, tellAt: -1, react: [], offenseStage: null, timingStage: null, shotStart: -1, shotResult: null, shotLane: -1, finishPlay: null, bot: { on: 0, off: 0, shotDecision: null, blockDecision: null } });
+    power: { off: 2, def: 2 }, pw: false, pwUsed: 0, lockT: 0, hold: false, watchT: 0, ejected: false, clutch: false, endT: 0, lastBeat: 0, peekCounted: false, hints: 0, tellAt: -1, react: [], offenseStage: null, timingStage: null, shotStart: -1, shotResult: null, shotLane: -1, finishPlay: null, bot: { on: 0, off: 0, shotDecision: null, blockDecision: null } });
   G.specialPause = false; G.specialShot = null;
   G.scout = pickScout(); play(0); play(1);
   ui.el.attract.hidden = true; ui.el.over.hidden = true; ui.el.hud.hidden = false; ui.el.demoTag.hidden = !demo;
@@ -977,9 +1005,9 @@ function newGame(demo) {
     ui.setIntro(true);
     world.runIntro(offense, (shot) => { introSideline(shot >= 2); ui.setIntroShot(shot, shot === 1 ? ONLINE_TEAM_NUMBERS.them : ONLINE_TEAM_NUMBERS.us); }, () => {
       G.phase = 'call'; G.pt = 0;
-      ui.setIntro(false); introSideline(true); ui.pop('TIP-OFF!', 'peek · call · score'); sfx.start();
+      ui.setIntro(false); introSideline(true); ui.pop('TIP-OFF!', 'peek · call · score'); sfx.start(); call('tipoff');
     });
-  } else if (!demo) { ui.pop('TIP-OFF!', 'peek · call · score'); sfx.start(); }
+  } else if (!demo) { ui.pop('TIP-OFF!', 'peek · call · score'); sfx.start(); call('tipoff'); }
 }
 function play(r) { if (G.plays[r]) return G.plays[r]; const type = r % 2 ? 'def' : 'off'; return (G.plays[r] = { type, lane: draw(dist(type)) }); }
 const upcoming = () => (G.phase === 'call' ? G.r : G.r + 1);
@@ -1035,6 +1063,7 @@ function resolve() {
   if (pw) { G.power[p.type]--; G.pwUsed++; }
   G.rounds++; if (ok) G.good++;
   G.phase = 'play'; G.pt = 0; ui.setCall(p.type, 'play', pw);
+  if (auto) call('slow');
   if (auto) ui.pop('TOO SLOW!', 'your team guessed ' + LANES[G.pick], 'var(--warn)');
   const pts = pw ? 3 : 2;   // 對手被包夾失敗後的空檔三分
   const finish = makeFinishHandler(mine, pw, pts, defense);
@@ -1102,6 +1131,7 @@ function block(timeout = false) {
 }
 function nextRound() {
   if (G.t >= CFG.secs || G.ejected) return end();
+  if (!G.clutch && CFG.secs - G.t < 20 && Math.abs(G.us - G.them) <= 3) { G.clutch = true; call('clutch'); }
   G.r++; G.phase = 'call'; G.pt = 0; G.pick = -1; G.pw = false; G.offenseStage = null; G.timingStage = null; G.shotStart = -1; G.shotResult = null; G.finishPlay = null; play(G.r); play(G.r + 1);
   ui.setOffenseMode(null); ui.setShotTiming(0, false);
   ui.setCall(play(G.r).type, 'call', false);
@@ -1112,6 +1142,8 @@ function caught() {
   world.crowdCheer('them', 0.9);
   // 他發現了：還沒打的戰術全部換掉，偷看到的作廢
   for (let r = upcoming(); r < G.plays.length; r++) { G.plays[r].lane = draw(dist(G.plays[r].type)); G.intel[r] = 0; }
+  cutIn([['coach', 'them'], ['me', 'us']], { word: G.techs >= 2 ? 'EJECTED!' : 'CAUGHT!', tone: 'bad', urgent: true });
+  call(G.techs >= 2 ? 'ejected' : 'caught');
   ui.setScore(G.us, G.them, 'them'); ui.setTechs(G.techs); ui.flashBad(); world.shake = 0.5;
   sfx.whistle(); coach.glare(3.2); me.react('defeated', 3);
   if (G.techs >= 2) { G.ejected = true; G.endT = 1.8; ui.pop('EJECTED!', 'second technical foul', 'var(--bad)'); }
@@ -1139,6 +1171,7 @@ function end() {
   ui.el.hud.hidden = true; ui.el.over.hidden = false; ui.el.entry.hidden = false; ui.el.again.hidden = true;
   ui.el.onlineRematch.hidden = true; ui.el.onlineBackTitle.hidden = true;
   const m = G.us - G.them;
+  clearCutin(); if (!G.ejected && m) call(m > 0 ? 'win' : 'lose');
   ui.el.ovT.textContent = G.ejected ? 'EJECTED!' : m > 0 ? 'YOU WIN!' : m < 0 ? TH.them + ' WIN' : 'TIE GAME';
   ui.el.ovS.innerHTML = `<span class="u">${G.us}</span> – <span class="t">${G.them}</span>`;
   report();
@@ -1153,7 +1186,7 @@ function saveName() {
   ui.el.entry.hidden = true; ui.el.again.hidden = false; idleT = 0; sfx.reveal();
 }
 function toAttract() {
-  world.finishIntro(false); ui.setIntro(false); introSideline(true); G.phase = 'call';
+  world.finishIntro(false); ui.setIntro(false); introSideline(true); G.phase = 'call'; clearCutin(); stopCall(); me.setBoard(false);
   pauseController.resume(); ui.setPauseAvailable(false);
   ui.setSpecialPresentation(false);
   ui.setOnlineControls(false); ui.setConnectionNotice('');
@@ -1249,7 +1282,7 @@ function tickActive(dt) {
         for (const r of [upcoming(), upcoming() + 1]) if (G.intel[r] > 0 && G.intel[r] < 1) G.intel[r] = Math.max(0, G.intel[r] - dt * 0.8);
       }
       if (ev === 'tell') { sfx.alert(); G.tellAt = peeking ? G.t : -1; }
-      if (ev === 'turn') { sfx.chime(); if (G.hints < 2 && !G.hold && G.phase === 'call' && !G.demo) { G.hints++; ui.pop('PEEK NOW!', 'his back is turned — hold SPACE', 'var(--ok)'); } }
+      if (ev === 'turn') { sfx.chime(); if (G.hints < 2 && !G.hold && G.phase === 'call' && !G.demo) { G.hints++; ui.pop('PEEK NOW!', 'his back is turned — hold SPACE', 'var(--ok)'); call('peek'); } }
       if (!G.specialPause) {
         if (G.phase === 'play' && G.timingStage === 'shoot' && G.pt - G.shotStart >= SHOT_WINDOW) shoot(true);
         else if (G.phase === 'play' && G.timingStage === 'block' && G.pt - G.shotStart >= SHOT_WINDOW) block(true);
@@ -1276,7 +1309,14 @@ function tickActive(dt) {
   gaugeSound();
   world.setPeek(peekK); world.update(dt * world.ts * (G.demo ? DEMO_RATE : 1), dt, coach.state);
 }
+/** 標題的示範影片：只有標題畫面在的時候才播 */
+function syncTitleVideo() {
+  const v = document.getElementById('howto'); if (!v) return;
+  const on = G.mode === 'attract' && !ui.el.attract.hidden && document.body.classList.contains('booted') && document.visibilityState !== 'hidden';
+  if (on && v.paused) v.play()?.catch?.(() => {}); else if (!on && !v.paused) v.pause();
+}
 function paint() {
+  syncTitleVideo();
   if (G.mode === 'play') {
     if (G.online) {
       const online = G.online, serverNow = Date.now() + online.serverOffset;
@@ -1452,6 +1492,7 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 // ---------- 開機 ----------
 async function boot() {
   if (KEYART) document.body.classList.add('keyart');
+  if (PLAIN) document.body.classList.add('plain');
   ui.setOnlineAvailable(!!ONLINE_URL && !KEYART && !Q.has('board'));
   document.documentElement.style.setProperty('--us', hex(TH.usColor)); document.documentElement.style.setProperty('--them', hex(TH.themColor));
   ui.setMusicMuted(musicMuted);
@@ -1483,7 +1524,7 @@ async function boot() {
   world.renderer.compile(world.scene, world.cam);
   ui.setLoadingProgress(++done, total, 'Warming up…');
   await new Promise((ok) => requestAnimationFrame(ok));
-  assetsReady = true;
+  assetsReady = true; preloadCutins(CUTIN_IDS); preloadCalls();
   if (G.online) {
     world.setKeyart(false); coach.setKeyart(false); me.actor.root.visible = true;
     showOnlineLoading();
@@ -1498,7 +1539,7 @@ async function boot() {
     world.setKeyart(true, KEYART); coach.setKeyart(true, KEYART); me.actor.root.visible = false;
     for (let i = 0; i < 3; i++) { tick(0.03); paint(); await new Promise((ok) => requestAnimationFrame(ok)); }
   }
-  window.__fcp = { G, CFG, world, coach, me, startGate, pauseController, newGame, pick, shoot, togglePower, setHold, togglePause, tick, paint, step(dt, n) { for (let i = 0; i < (n || 1); i++) tick(dt); paint(); } };
+  window.__fcp = { cutIn, call, G, CFG, world, coach, me, startGate, pauseController, newGame, pick, shoot, togglePower, setHold, togglePause, tick, paint, step(dt, n) { for (let i = 0; i < (n || 1); i++) tick(dt); paint(); } };
   const remaining = 1000 - (Date.now() - bootStartedAt);
   if (!Q.has('test') && remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining));
   if (!Q.has('test')) { lastT = performance.now(); requestAnimationFrame(frame); }

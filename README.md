@@ -19,7 +19,7 @@ It also works from any static web server (for example `run.bat`, which starts `t
 - **Offline:** copy the folder to the booth PC and double-click `index.html`. Nothing is downloaded at runtime.
 - **Fullscreen:** press `F` (or start the browser in kiosk mode).
 - **Second screen leaderboard:** open `index.html?board` in another window on the same PC. It updates by itself whenever a score is saved (scores live in the browser's local storage).
-- **Between players:** nothing to do. After a game the result screen saves the name, returns to the title after a few seconds, and plays a self-running demo until someone presses a key.
+- **Between players:** nothing to do. After a game the result screen saves the name and returns to the title after a few seconds. Add `?demo` to the address to let the title screen start a self-running demo (for a booth).
 - **Game length:** `?secs=120` … `?secs=180` (default 150).
 - **Rendering quality:** `?q=high` is the default (4x multisampling when supported, otherwise FXAA, with subtle selective bloom); use `?q=low` to skip bloom and use FXAA. A match automatically switches to low after its average frame rate stays below 40 fps for 3 seconds.
 
@@ -57,3 +57,5 @@ The source is plain ES modules in `src/`. `index.html` loads a single built file
 - Motion data derived from Adobe Mixamo animations.
 - Basketball moves and celebrations: the data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217. BVH conversion by Bruce Hahne. Converted with `tools/convert-mocap.mjs`.
 - Sound effects are synthesized in code.
+- Anime close-ups (`assets/cutin`, `assets/title`): AI-generated from this game's own characters, on a local machine.
+- Announcer (`assets/calls`): a synthetic voice designed from a text description, generated locally. It does not imitate any real person.

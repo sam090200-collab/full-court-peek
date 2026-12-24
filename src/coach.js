@@ -23,6 +23,18 @@ function sprite(draw, size = 128) {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false })); s.renderOrder = 10; return s;
 }
 
+/** 戰術板的模型：正面是紙，背面是木板 */
+function makeBoard() {
+  // 板子正面：從遠處看不清楚，所以只畫一個大問號（真正的戰術要按住偷看才會放大顯示）
+  const c = document.createElement('canvas'); c.width = 128; c.height = 160; const x = ctx2d(c);
+  x.fillStyle = '#f6efdc'; x.fillRect(0, 0, 128, 160); x.strokeStyle = 'rgba(48,64,94,.35)'; x.lineWidth = 3; x.strokeRect(14, 18, 100, 124);
+  x.beginPath(); x.arc(64, 30, 26, 0, Math.PI); x.stroke();
+  x.fillStyle = '#d6332a'; x.font = '900 104px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('?', 64, 92);
+  const paper = new THREE.CanvasTexture(c); paper.encoding = THREE.sRGBEncoding;
+  const brown = new THREE.MeshLambertMaterial({ color: 0x8a5a2b }), edge = new THREE.MeshLambertMaterial({ color: 0x5c3b1c });
+  return new THREE.Mesh(new THREE.BoxGeometry(0.62, BOARD_H, 0.035), [edge, edge, edge, edge, new THREE.MeshBasicMaterial({ map: paper }), brown]);
+}
+
 export class Coach {
   constructor(world, proto, subProtos) {
     this.world = world;
@@ -33,14 +45,7 @@ export class Coach {
     this.handRest = this.hand.quaternion.clone(); this.armRest = this.arm.quaternion.clone(); this.foreRest = this.fore.quaternion.clone();
 
     // 戰術板（拿在右手）：正面是紙，背面是木板
-    // 板子正面：從遠處看不清楚，所以只畫一個大問號（真正的戰術要按住偷看才會放大顯示）
-    const c = document.createElement('canvas'); c.width = 128; c.height = 160; const x = ctx2d(c);
-    x.fillStyle = '#f6efdc'; x.fillRect(0, 0, 128, 160); x.strokeStyle = 'rgba(48,64,94,.35)'; x.lineWidth = 3; x.strokeRect(14, 18, 100, 124);
-    x.beginPath(); x.arc(64, 30, 26, 0, Math.PI); x.stroke();
-    x.fillStyle = '#d6332a'; x.font = '900 104px system-ui,sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('?', 64, 92);
-    const paper = new THREE.CanvasTexture(c); paper.encoding = THREE.sRGBEncoding;
-    const brown = new THREE.MeshLambertMaterial({ color: 0x8a5a2b }), edge = new THREE.MeshLambertMaterial({ color: 0x5c3b1c });
-    const board = this.board = new THREE.Mesh(new THREE.BoxGeometry(0.62, BOARD_H, 0.035), [edge, edge, edge, edge, new THREE.MeshBasicMaterial({ map: paper }), brown]);
+    const board = this.board = makeBoard();
     this.glow = new THREE.Group(); this.glow.visible = false;
     this.glowMaterial = new THREE.MeshBasicMaterial({ color: 0x39d98a, transparent: true, opacity: 0.8, depthWrite: false, toneMapped: false });
     const frameWidth = 0.66, frameHeight = BOARD_H + 0.04, frameThickness = 0.009, frameDepth = 0.012;
@@ -189,9 +194,31 @@ export class UserCoach {
     a.pos.set(-6.4, 0, -4.9); this.home = Math.atan2(6.4, -2.2); a.yaw = a.tyaw = this.home; world.scene.add(a.root);
     const B = (n) => a.model.getObjectByName(proto.R.bones[n].name);
     this.arm = B('RightArm'); this.fore = B('RightForeArm'); this.hand = B('RightHand'); this.k = 0; this.busy = 0;
+    // 連線時左手也拿戰術板（對手要偷看的就是這塊）；單人模式空手
+    this.left = { arm: B('LeftArm'), fore: B('LeftForeArm'), hand: B('LeftHand') };
+    this.leftRest = [this.left.arm, this.left.fore, this.left.hand].map((b) => b.quaternion.clone());
+    this.board = makeBoard(); this.board.visible = false; a.root.add(this.board); this.bk = 0;
+    const m = new THREE.Matrix4(), flip = (v) => new THREE.Vector3(-v.x, v.y, v.z);
+    this.boardPose = [POSE_WATCH, POSE_AWAY].map((p) => ({ up: flip(p.up), fore: flip(p.fore), q: new THREE.Quaternion().setFromRotationMatrix(m.lookAt(flip(p.n), ZERO, UP)) }));
+    this._h = new THREE.Vector3();
     const tag = sprite((y, S) => { y.fillStyle = '#fff'; y.beginPath(); y.roundRect(S * 0.08, S * 0.3, S * 0.84, S * 0.4, S * 0.12); y.fill(); y.fillStyle = '#0b1020'; y.font = `900 ${S * 0.3}px system-ui,sans-serif`; y.textAlign = 'center'; y.fillText('YOU', S / 2, S * 0.61); });
     tag.position.set(0, 3.0, 0); tag.scale.setScalar(0.95); a.root.add(tag);
     this._d = new THREE.Vector3();
+  }
+  setBoard(on) { this.board.visible = !!on; this.bk = 0; }
+  /** 平常把板子舉在胸前看；HUDDLE 轉身講戰術時垂在身側、正面朝外，這時候對手看得到 */
+  holdBoard(dt, huddling) {
+    const a = this.actor, { arm, fore, hand } = this.left, [watch, away] = this.boardPose, d = this._d;
+    this.bk += ((huddling ? 1 : 0) - this.bk) * Math.min(1, dt * 8);
+    [arm, fore, hand].forEach((bone, i) => bone.quaternion.copy(this.leftRest[i]));
+    a.root.updateMatrixWorld(true);
+    aimBone(arm, fore, d.copy(watch.up).lerp(away.up, this.bk).normalize().applyAxisAngle(UP, a.yaw), 1);
+    aimBone(fore, hand, d.copy(watch.fore).lerp(away.fore, this.bk).normalize().applyAxisAngle(UP, a.yaw), 1);
+    a.root.updateMatrixWorld(true);
+    this.board.quaternion.copy(watch.q).slerp(away.q, this.bk);
+    hand.getWorldPosition(this._h); a.root.worldToLocal(this._h);
+    this.board.position.copy(this._h).addScaledVector(d.set(0, 1, 0).applyQuaternion(this.board.quaternion), BOARD_H * 0.5 * (1 - 2 * this.bk))
+      .addScaledVector(d.set(0, 0, 1).applyQuaternion(this.board.quaternion), 0.06);
   }
   /** 得分歡呼、被抓懊惱：播一次，之後回到平常的指揮動作 */
   react(name, sec) { this.actor.play(name, { once: true, ts: name === 'defeated' ? 1.6 : 1 }); this.busy = sec; }
@@ -202,6 +229,7 @@ export class UserCoach {
     a.tyaw = peeking ? Math.atan2(POS.x - a.pos.x, POS.z - a.pos.z) : huddling ? playersYaw : this.home;
     this.k += ((peeking ? 1 : 0) - this.k) * Math.min(1, dt * 10);
     a.update(dt);
+    if (this.board.visible) this.holdBoard(dt, huddling);
     if (this.k > 0.02) {
       a.root.updateMatrixWorld(true);
       aimBone(this.arm, this.fore, this._d.set(-0.3, 0.35, 0.88).normalize().applyAxisAngle(UP, a.yaw), this.k);
