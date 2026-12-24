@@ -1,61 +1,91 @@
 # Full-Court Peek
 
-A booth-ready basketball mini game for the Cloud9 x JetBrains "Sky's The Limit" hackathon (Category 3: Event Mini Game).
+**Steal the play. Don't get caught.**
 
-You are the coach. While the rival coach looks away, **hold SPACE to peek at his clipboard**, then **press 1 / 2 / 3** to send your team left, middle or right.
-Let go before he turns around: two technical fouls and you are ejected.
+![Full-Court Peek](docs/images/cover.jpg)
 
-- One game is 150 seconds.
-- **PERFECT shots:** a flaming three from the left or right lane, or a 360 dunk from the middle.
-- On offense, attack the lane the rival left open. On defense, guard the lane they will attack.
-- Scores are kept in a local leaderboard (no network needed). Open `?board` on a second screen to show it.
+A 150-second basketball game for an event booth. You are the coach. When the rival coach turns his back, you lean over and read his clipboard. When he turns around, you had better be looking at something else.
 
-## Run
-Double-click `index.html`. That is all: no server, no network, no install.
+**[Play it in your browser](https://havenby.com.tw/peek/)** (keyboard, mouse or phone, nothing to install)
 
-It also works from any static web server (for example `run.bat`, which starts `tools/serve.mjs` and opens the browser).
+Made for the Cloud9 x JetBrains "Sky's The Limit" hackathon, Category 3: Event Mini Game.
 
-## Booth setup
-- **Offline:** copy the folder to the booth PC and double-click `index.html`. Nothing is downloaded at runtime.
-- **Fullscreen:** press `F` (or start the browser in kiosk mode).
-- **Second screen leaderboard:** open `index.html?board` in another window on the same PC. It updates by itself whenever a score is saved (scores live in the browser's local storage).
-- **Between players:** nothing to do. After a game the result screen saves the name and returns to the title after a few seconds. Add `?demo` to the address to let the title screen start a self-running demo (for a booth).
-- **Game length:** `?secs=120` … `?secs=180` (default 150).
-- **Rendering quality:** `?q=high` is the default (4x multisampling when supported, otherwise FXAA, with subtle selective bloom); use `?q=low` to skip bloom and use FXAA. A match automatically switches to low after its average frame rate stays below 40 fps for 3 seconds.
+| | |
+|---|---|
+| ![Peeking at the clipboard](docs/images/peek.jpg) | ![Crossover and pass](docs/images/pass.jpg) |
+| Hold SPACE to read his clipboard | Hit the open teammate |
+| ![360 slam](docs/images/slam.jpg) | ![Block](docs/images/block.jpg) |
+| A perfect finish from the middle | Read the play, then time the block |
 
-## The skill it trains
-"Peeking" is a core FPS skill: take information for a split second, and get out before you are punished for it.
-Here the tell is the rival coach starting to turn back. The result screen shows your **reaction time to that tell** (average and fastest), how many plays you managed to read, and a title such as *Peeker's Advantage* or *Caught Red-Handed*.
+## How to play
 
-## Scouting report (optional, uses the official GRID esports data)
-Before you ever peek, each card shows how often this rival goes that way. The rival in each game gets the habits of one real pro team:
-on VALORANT's three-site maps every attack ends at one of three sites, which maps onto this game's left / middle / right lanes.
-- `tools/grid-scout.mjs` reads a local clone of the hackathon's GRID starter repo and writes `scouting.local.js` (percentages only: no names, positions or match data).
-  `node tools/grid-scout.mjs <path to stl-hackathon-2026-grid-starter>` (Node 22.15+, takes about 10 minutes; 11,041 plants from 757 games gave 95 team profiles).
-- The GRID data is licensed for the hackathon only and may not be redistributed, so `scouting.local.js` is git-ignored and is **not** in this repository or on the public demo. Without it the game uses made-up sample tendencies and says "sample data".
-- `?plain` turns off the scouting file and the sponsor boards.
+| Action | Keyboard | Touch |
+|---|---|---|
+| Peek at the clipboard | Hold `SPACE` | Hold **PEEK** |
+| Choose left, middle or right | `1` `2` `3` | Tap a card |
+| Pass, shoot, block | Same keys, stop the needle in the green | Tap |
+| Pause, fullscreen, music, sound | `P`, `F`, `M`, `N` | On-screen buttons |
+
+- **On offense**, attack the lane the rival leaves open. On **defense**, guard the lane he will attack.
+- Let go before he turns around. The first time he catches you is a technical foul and free points for him. The second time you are ejected.
+- A perfect shot becomes a flaming three from the sides or a 360 slam from the middle.
+- The result screen shows your **reaction time** to the coach turning, which is the same skill as peeking a corner in an FPS: get the information and get out.
+
+There is also **Coach vs Coach**: two people online, each with a clipboard the other one wants to see. If nobody joins within 15 seconds, you play the computer.
+
+## Run it
+
+Download the repository and double-click `index.html`. The single-player game needs no server, no network and no build step.
+
+It also runs from any static web server, such as `run.bat` or `python -m http.server`.
+
+### At a booth
+
+- Press `F` for fullscreen. Between players the game goes back to the title and plays by itself until someone presses a key.
+- Open `index.html?board` in a second window for a live leaderboard. Scores stay on that computer.
+
+| Option | Effect |
+|---|---|
+| `?secs=120` to `?secs=180` | Length of a game (default 150) |
+| `?q=low` | Lighter graphics. The game also switches by itself when it runs slowly. |
+| `?plain` | No sponsor names and no scouting file |
 
 ## Develop
-The source is plain ES modules in `src/`. `index.html` loads a single built file so it can run from a double-click.
-- Edit with a server: open `dev.html` (loads `src/main.js` directly; needs `run.bat` or any static server).
-- Rebuild after editing: `cd tools && npm i && node build.mjs` (writes `fcp.bundle.js`, `assets/embedded.js`, `dev.html`).
 
-## Layout
-| Path | What |
+Open the folder in WebStorm. The project settings are in `.idea/`. You need Node.js 22 or newer.
+
+```bash
+cd tools && npm install && cd ..
+node tools/build.mjs          # writes fcp.bundle.js, assets/embedded.js and dev.html
+node --test test/*.mjs        # 244 tests
+```
+
+`dev.html` loads `src/` directly, so you can edit and refresh. It needs a local web server.
+
+| Path | What is in it |
 |---|---|
-| `src/main.js` | Rules and game flow (rounds, scoring, peeking, technical fouls) |
-| `src/world.js` | Court, players, ball and the choreography of each possession |
-| `src/coach.js` | The rival coach: watching, turning away, getting suspicious, feints |
-| `src/retarget.js` | Applies the animation data to any humanoid skeleton at load time |
-| `src/ui.js`, `src/audio.js` | HUD, clipboard drawing, leaderboard; synthesized sound effects |
-| `fcp-anims.js` | Baked animation data (generated by `tools/convert.mjs`) |
-| `fcp.bundle.js`, `assets/embedded.js` | Built files (generated by `tools/build.mjs`) |
-| `vendor/` | three.js r150 (MIT) |
+| `src/main.js` | Rules and game flow |
+| `src/world.js` | Court, players, ball, cameras and the choreography of each play |
+| `src/coach.js` | The rival coach: watching, turning away, getting suspicious, faking |
+| `src/offense.js`, `src/defense.js` | Timing windows and scoring |
+| `src/online-*.js`, `src/net.js` | Coach vs Coach on the client |
+| `server/` | Coach vs Coach server for Cloudflare Workers, see [the protocol](server/PROTOCOL.md) |
+| `tools/convert-mocap.mjs` | Turns motion capture recordings into `fcp-anims.js` |
 
-## Credits
-- Characters: Havenby (心宅) by 文巢創意. Used here with permission of the owner; not licensed for reuse.
-- Motion data derived from Adobe Mixamo animations.
-- Basketball moves and celebrations: the data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217. BVH conversion by Bruce Hahne. Converted with `tools/convert-mocap.mjs`.
-- Sound effects are synthesized in code.
-- Anime close-ups (`assets/cutin`, `assets/title`): AI-generated from this game's own characters, on a local machine.
-- Announcer (`assets/calls`): a synthetic voice designed from a text description, generated locally. It does not imitate any real person.
+To run your own online server, use `npx wrangler deploy` in `server/`, then set `DUEL_URL` in `src/main.js` to its address.
+
+### Scouting report from GRID data (optional)
+
+Each card can show how often this rival goes that way, using the habits of a real pro team. On VALORANT's three-site maps every attack ends at one of three sites, which matches the three lanes here.
+
+`node tools/grid-scout.mjs <path to stl-hackathon-2026-grid-starter>` reads the hackathon's GRID starter repository and writes `scouting.local.js` with percentages only. That data is licensed for the hackathon and may not be shared, so the file is ignored by git and is not on the public demo. Without it, the game uses made-up numbers and says "sample data".
+
+## How it was built
+
+One person, two AI agents and WebStorm. Junie worked inside the IDE, Claude prototyped and reviewed, and a human played every build and decided what stayed. Junie's work went through a review with screenshots, because more than once the tests passed while the game was visibly broken.
+
+**[Read the full story, with the mistakes](docs/AI_SHOWCASE.md)**
+
+## License
+
+[MIT](LICENSE), characters included. Sources and exceptions are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

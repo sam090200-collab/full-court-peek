@@ -1,11 +1,11 @@
-// Full-Court Peek：把 CMU 動作捕捉（BVH，120 fps）剪成遊戲用的動作，併進 fcp-anims.js
-// 用法：node tools/convert-mocap.mjs <cmu-mocap 的 data 資料夾> <原本的 fcp-anims.js> <輸出>
+// Full-Court Peek：把 CMU 動作捕捉（BVH，120 fps）剪成遊戲用的動作（fcp-anims.js）。遊戲裡所有動作都來自這裡
+// 用法：node tools/convert-mocap.mjs <cmu-mocap 的 data 資料夾> <原本的 fcp-anims.js> <輸出>（原本的檔案只拿骨頭名單和 T-pose 方向）
 // 來源：mocap.cs.cmu.edu（免費使用；BVH 版本由 Bruce Hahne 轉檔，第一格是 T-pose、面向 +Z）
 // The data used in this project was obtained from mocap.cs.cmu.edu.
 // The database was created with funding from NSF EIA-0196217.
 import fs from 'fs';
 import path from 'path';
-import * as THREE from 'three';
+import * as THREE from '../vendor/three.module.js';
 import { MOCAP_CLIPS } from './mocap-clips.mjs';
 
 const [, , SRC, BASE, OUT] = process.argv, FPS = 30, V = THREE.Vector3, Q = THREE.Quaternion;
@@ -38,11 +38,22 @@ function readBVH(file) {
 }
 
 globalThis.window = {}; (0, eval)(fs.readFileSync(BASE, 'utf8'));
-const A = window.FCP_ANIMS, BONES = A.bones, STRIDE = BONES.length * 4 + 3, base = Buffer.from(A.b64, 'base64');
-const baseData = new Int16Array(base.buffer.slice(base.byteOffset, base.byteOffset + base.byteLength));
-const keep = Object.entries(A.clips).filter(([name]) => !(name in MOCAP_CLIPS) && !A.clips[name].mocap);
+const A = window.FCP_ANIMS, BONES = A.bones, STRIDE = BONES.length * 4 + 3;
 const chunks = [], clips = {}; let off = 0;
-for (const [name, c] of keep) { const part = baseData.slice(c.off, c.off + c.n * STRIDE); clips[name] = { ...c, off }; chunks.push(part); off += part.length; }
+
+// 程式寫的手臂姿勢：給每段手臂一個方向（面向 +Z、左手 +X），s 是 0–1 的循環進度
+const clapOpen = (s) => 0.5 + 0.5 * Math.cos(s * Math.PI * 2 * 5);   // 一次循環拍 5 下
+const ARMS = {
+  clap: (s) => { const o = clapOpen(s), side = (k) => ({ Arm: new V(k * (0.5 + 0.2 * o), -0.8, 0.45), ForeArm: new V(k * (-0.75 + 0.5 * o), 0.35, 0.8) });
+    return { Left: side(1), Right: side(-1) }; },
+};
+function poseArms(kind, s, r, rest) {
+  const pose = ARMS[kind](s);
+  for (const side of ['Left', 'Right']) {
+    for (const part of ['Arm', 'ForeArm']) r[side + part].setFromUnitVectors(new V().fromArray(rest[side + part]), pose[side][part].normalize());
+    r[side + 'Hand'].copy(r[side + 'ForeArm']);
+  }
+}
 
 const swap = (b) => b.startsWith('Left') ? 'Right' + b.slice(4) : b.startsWith('Right') ? 'Left' + b.slice(5) : b;
 const yawOf = (r) => { const f = new V(0, 0, 1).applyQuaternion(r); return Math.atan2(f.x, f.z); }, cache = {};
@@ -55,6 +66,7 @@ for (const [name, o] of Object.entries(MOCAP_CLIPS)) {
   const at = (t) => {   // 任一時間的姿勢：每根骨頭相對 T-pose 的世界旋轉
     const p = bvh.pose(Math.max(1, Math.min(bvh.n - 1, Math.round(t / bvh.dt)))), r = {};
     for (const b of BONES) { const s = MAP[b] || b; r[b] = p[s].r.clone().multiply(rest[s].r.clone().invert()); if (fix[b]) r[b].multiply(fix[b]); }
+    if (o.head != null) { r.Neck.copy(r.Spine2.clone().slerp(r.Neck, o.head)); r.Head.copy(r.Spine2.clone().slerp(r.Head, o.head)); }
     return { r, hips: p.Hips.p.clone() };
   };
   const speed = o.speed || 1, dur = (o.to - o.from) / speed, blend = o.loop ? o.blend ?? 0.12 : 0, n = Math.round(dur * FPS) + 1;
@@ -68,13 +80,15 @@ for (const [name, o] of Object.entries(MOCAP_CLIPS)) {
       const w = Math.max(0, (t - (o.to - blend)) / blend);
       if (w > 0) { const E = at(t - (o.to - o.from)); for (const b of BONES) P.r[b].slerp(E.r[b], w); P.hips.y += (E.hips.y - P.hips.y) * w; }
     }
+    if (o.arms) { for (const b of BONES) P.r[b].premultiply(T); poseArms(o.arms, s, P.r, A.restDir); for (const b of BONES) P.r[b].premultiply(T.clone().invert()); }
     const pos = P.hips.clone().sub(A0.hips).applyQuaternion(T).divideScalar(hipsH);
     track.push([+(o.mirror ? -pos.x : pos.x).toFixed(3), +pos.z.toFixed(3)]);
     for (const b of BONES) {
       const q = T.clone().multiply(P.r[o.mirror ? swap(b) : b]); if (o.mirror) { q.y = -q.y; q.z = -q.z; } if (q.w < 0) q.set(-q.x, -q.y, -q.z, -q.w);
       for (const c of [q.x, q.y, q.z, q.w]) data[k++] = Math.round(c * 32767);
     }
-    data[k++] = 0; data[k++] = Math.round(((P.hips.y - bvh.floor) / hipsH - 1 - (o.drop || 0)) * 8192); data[k++] = 0;
+    const up = (P.hips.y - bvh.floor) / hipsH - 1;
+    data[k++] = 0; data[k++] = Math.round((up > 0 ? up * (o.lift ?? 1) : up) * 8192 - (o.drop || 0) * 8192); data[k++] = 0;
   }
   const travel = Math.hypot(dx, dz) / hipsH;
   clips[name] = { n, dur: +dur.toFixed(3), loop: o.loop ? 1 : 0, off, fps: +((n - 1) / dur).toFixed(4), mocap: o.file, travel: +travel.toFixed(3) };
@@ -85,5 +99,5 @@ for (const [name, o] of Object.entries(MOCAP_CLIPS)) {
 }
 const all = new Int16Array(off); let w = 0; for (const c of chunks) { all.set(c, w); w += c.length; }
 const header = { ...A, clips }; delete header.b64;
-fs.writeFileSync(OUT, '/* Full-Court Peek 動作資料（由 tools/convert.mjs 和 tools/convert-mocap.mjs 產生，不要手改）\n   Motion capture: mocap.cs.cmu.edu, created with funding from NSF EIA-0196217. */\nwindow.FCP_ANIMS=' + JSON.stringify(header) + ';\nwindow.FCP_ANIMS.b64="' + Buffer.from(all.buffer).toString('base64') + '";\n');
+fs.writeFileSync(OUT, '/* Full-Court Peek 動作資料（由 tools/convert-mocap.mjs 產生，不要手改）\n   Motion capture: mocap.cs.cmu.edu, created with funding from NSF EIA-0196217. */\nwindow.FCP_ANIMS=' + JSON.stringify(header) + ';\nwindow.FCP_ANIMS.b64="' + Buffer.from(all.buffer).toString('base64') + '";\n');
 console.log('wrote', OUT, Math.round(fs.statSync(OUT).size / 1024) + 'KB');

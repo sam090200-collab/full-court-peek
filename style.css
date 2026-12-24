@@ -453,3 +453,22 @@ body.board .manga,body.keyart .manga{display:none}
 #attract .sheet-credit b{color:var(--hb-ink)}
 body.plain .sheet-credit{display:none}
 @media (max-height:480px){#attract .sheet-credit{font-size:9px}}
+
+/* ---------- 手機 ---------- */
+#saveName{display:block;margin:1.4vh auto 0;padding:1.1vh 3.2vw;border-radius:1.2vh;background:var(--us);color:#fff;font-size:clamp(16px,3vh,28px);font-weight:900;letter-spacing:.1em;pointer-events:auto}
+.touch #name{gap:14px}
+.touch #name b{position:relative;padding:.38em 0;cursor:pointer}
+.touch #name b::before,.touch #name b::after{position:absolute;left:0;right:0;font-size:12px;line-height:1;opacity:.55}
+.touch #name b::before{content:"▲";top:6px}.touch #name b::after{content:"▼";bottom:6px}
+@media (max-aspect-ratio:3/2){#call{width:min(27vw,48vh)}}
+@media (max-height:480px){#score .nm{display:none}#call{width:min(30vw,236px);padding-left:4px;padding-right:4px}#call span{font-size:11px;white-space:nowrap}#pip{top:74px;width:min(24vw,34vh)}#over{gap:.8vh}#lbFull div:nth-of-type(n+3):not(.me){display:none}}
+@media (max-aspect-ratio:1/1){
+  #score{gap:6px}#score .nm{display:none}#score .team{padding:.4vh 4vw}
+  #call{width:92vw}
+  #pop{width:96vw;font-size:clamp(28px,11vw,96px);line-height:1.05;white-space:normal}
+  #scout{max-width:94vw;overflow:hidden;text-overflow:ellipsis}
+  #attract .how{display:none}#attract .sheet{gap:2vh}
+  #over{gap:1vh;padding:2vh 5vw 7vh}#over .stats div{padding:.5vh 1vw}#over .stats small{display:none}#lbFull div:nth-of-type(n+4):not(.me){display:none}
+  #attract .tag::after{content:" Turn your phone sideways for the best view.";display:block;margin-top:.6vh;font-size:.82em;opacity:.7}
+}
+@media (max-height:480px),(max-aspect-ratio:1/1){#entry:not([hidden])+#lbFull{display:none}}

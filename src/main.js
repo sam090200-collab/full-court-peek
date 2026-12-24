@@ -1286,7 +1286,7 @@ function tickActive(dt) {
         for (const r of [upcoming(), upcoming() + 1]) if (G.intel[r] > 0 && G.intel[r] < 1) G.intel[r] = Math.max(0, G.intel[r] - dt * CFG.forget);
       }
       if (ev === 'tell') { sfx.alert(); G.tellAt = peeking ? G.t : -1; }
-      if (ev === 'turn') { sfx.chime(); if (G.hints < 2 && !G.hold && G.phase === 'call' && !G.demo) { G.hints++; ui.pop('PEEK NOW!', 'his back is turned — hold SPACE', 'var(--ok)'); call('peek'); } }
+      if (ev === 'turn') { sfx.chime(); if (G.hints < 2 && !G.hold && G.phase === 'call' && !G.demo) { G.hints++; ui.pop('PEEK NOW!', ui.TOUCH ? 'his back is turned — hold PEEK' : 'his back is turned — hold SPACE', 'var(--ok)'); call('peek'); } }
       if (!G.specialPause) {
         if (G.phase === 'play' && G.timingStage === 'shoot' && G.pt - G.shotStart >= SHOT_WINDOW) shoot(true);
         else if (G.phase === 'play' && G.timingStage === 'block' && G.pt - G.shotStart >= SHOT_WINDOW) block(true);
@@ -1477,6 +1477,7 @@ ui.el.refreshProRooms.addEventListener('click', () => ensureOnlineClient()?.list
 ui.el.hostProRoom.addEventListener('click', hostOnlineProRoom);
 ui.el.onlineBack.addEventListener('click', closeOnlinePanel);
 ui.el.again.addEventListener('click', anyKeyStart);
+ui.el.saveName.addEventListener('click', () => { if (G.mode === 'over' && !saved) { saveName(); drawName(); } });   // 手機沒有 Enter，要有得按
 ui.el.onlineRematch.addEventListener('click', beginOnlineRematch);
 ui.el.onlineBackTitle.addEventListener('click', backToOnlineTitle);
 ui.el.music.addEventListener('click', () => { unlock(); toggleMusic(); });
@@ -1487,7 +1488,8 @@ ui.el.pauseMusic.addEventListener('click', toggleMusic);
 ui.el.pauseSound.addEventListener('click', toggleSound);
 ui.el.pauseQuit.addEventListener('click', toAttract);
 ui.el.introSkip.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); skipIntro(); });
-ui.el.name.forEach((b, i) => b.addEventListener('click', () => { if (saved) return; G.ni = i; const c = G.name[i].charCodeAt(0) - 65; G.name[i] = String.fromCharCode(65 + ((c < 0 || c > 25 ? 0 : c) + 1) % 26); drawName(); }));
+// 點字母上半部換下一個，點下半部換上一個
+ui.el.name.forEach((b, i) => b.addEventListener('click', (e) => { if (saved) return; G.ni = i; const c = G.name[i].charCodeAt(0) - 65, r = b.getBoundingClientRect(), d = e.clientY > r.top + r.height / 2 ? 25 : 1; G.name[i] = String.fromCharCode(65 + ((c < 0 || c > 25 ? 0 : c) + d) % 26); drawName(); }));
 document.addEventListener('visibilitychange', () => {
   handleVisibilityChange(pauseController, document.visibilityState === 'hidden', G.mode === 'play' && !G.demo && !G.online);
 });

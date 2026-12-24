@@ -5,6 +5,8 @@ const $ = (id) => document.getElementById(id);
 const LANES = ['LEFT', 'MIDDLE', 'RIGHT'];
 const LB_KEY = 'fcp_leaderboard_v1';
 
+/** 主要用手指操作的裝置（手機、平板） */
+export const TOUCH = !!globalThis.matchMedia?.('(hover: none) and (pointer: coarse)').matches;
 export const el = {
   music: $('music'), sound: $('sound'), pause: $('pause'), pauseOverlay: $('pauseOverlay'), resume: $('resume'), pauseMusic: $('pauseMusic'), pauseSound: $('pauseSound'), pauseQuit: $('pauseQuit'), hud: $('hud'), sUs: $('sUs'), sThem: $('sThem'), clock: $('clock'), techs: [...$('techs').children],
   call: $('call'), callT: $('callT'), callS: $('callS'), bar: $('bar').firstElementChild,
@@ -15,11 +17,18 @@ export const el = {
   onlineEntry: $('onlineEntry'), onlineOverlay: $('onlineOverlay'), onlineStatus: $('onlineStatus'), onlineMatchNote: $('onlineMatchNote'), onlineNicknamePane: $('onlineNicknamePane'), onlineName: [...document.querySelectorAll('.online-letter')], onlineNickContinue: $('onlineNickContinue'), onlineOptions: $('onlineOptions'), onlineChangeNickname: $('onlineChangeNickname'), onlineNicknameLabel: $('onlineNicknameLabel'), quickMatch: $('quickMatch'), cancelQueue: $('cancelQueue'), createRoom: $('createRoom'), shareRoomCode: $('shareRoomCode'), roomCodeValue: $('roomCodeValue'), copyRoomCode: $('copyRoomCode'), joinRoomCode: $('joinRoomCode'), joinRoom: $('joinRoom'), refreshProRooms: $('refreshProRooms'), proRooms: $('proRooms'), hostPlayerName: $('hostPlayerName'), hostAdminCode: $('hostAdminCode'), hostProRoom: $('hostProRoom'), onlineBack: $('onlineBack'),
   onlineHow: $('onlineHow'), onlineButtons: $('onlineButtons'), huddle: $('huddle'), fake: $('fake'), energy: $('energy'), energyFill: $('energyFill'), energyPct: $('energyPct'), connectionNotice: $('connectionNotice'),
   introCaption: $('introCaption'), introTitle: $('introTitle'), introNumbers: $('introNumbers'), introSkip: $('introSkip'),
-  over: $('over'), ovT: $('ovT'), ovS: $('ovS'), ovR: $('ovR'), ovK: $('ovK'), nmUs: $('nmUs'), nmThem: $('nmThem'), demoTag: $('demoTag'), entry: $('entry'), name: [...$('name').children], lbFull: $('lbFull'), again: $('again'), onlineRematch: $('onlineRematch'), onlineBackTitle: $('onlineBackTitle'),
+  over: $('over'), ovT: $('ovT'), ovS: $('ovS'), ovR: $('ovR'), ovK: $('ovK'), nmUs: $('nmUs'), nmThem: $('nmThem'), demoTag: $('demoTag'), entry: $('entry'), nameHelp: $('nameHelp'), saveName: $('saveName'), name: [...$('name').children], lbFull: $('lbFull'), again: $('again'), onlineRematch: $('onlineRematch'), onlineBackTitle: $('onlineBackTitle'),
 };
 let specialFlash = null, specialFlashTimer = 0;
 
-export function setStartWarming(warming) { el.start.textContent = warming ? 'Warming up…' : 'PRESS SPACE TO START'; }
+export function setStartWarming(warming) { el.start.textContent = warming ? 'Warming up…' : TOUCH ? 'TAP TO START' : 'PRESS SPACE TO START'; }
+/** 手機、平板沒有鍵盤：把按鍵說明換成手指的說法 */
+function touchWords() {
+  if (!TOUCH) return;
+  document.body.classList.add('touch'); el.demoTag.textContent = 'DEMO · TAP TO PLAY';
+  el.nameHelp.textContent = 'tap the top or bottom of a letter to change it';
+}
+touchWords();
 export function setOnlineAvailable(available) {
   el.onlineEntry.hidden = !available;
   el.onlineHow.hidden = !available;

@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/loaders/GLTFLoader.js';
 import { retarget } from '../src/retarget.js';
 const P=new URLSearchParams(location.search), file=P.get('m')||'m3d-npc-class1-9858ece88e.glb';
-const names=(P.get('c')||'jog,dribble,jump,runjump,throw2,slideR,ready,cheer,clap,defeated,talk,direct').split(',');
+const names=(P.get('c')||'jog,dribble,jump,runjump,slideR,ready,cheer,clap,defeated,talk,direct').split(',');
 const fr=(P.get('f')||'0.15,0.5,0.8').split(',').map(Number), S=+(P.get('s')||200);
 const r=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});r.setSize(S,S);r.outputEncoding=THREE.sRGBEncoding;
 const sc=new THREE.Scene();sc.background=new THREE.Color(0x30343c);sc.add(new THREE.HemisphereLight(0xffffff,0x555566,1.1));const dl=new THREE.DirectionalLight(0xffffff,.8);dl.position.set(2,4,5);sc.add(dl);
