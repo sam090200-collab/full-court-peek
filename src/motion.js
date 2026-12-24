@@ -1,8 +1,8 @@
 /**
- * 動作流暢度的共用工具：
- *  - PoseSmoother：慣性銜接。姿勢突然換掉時（換動作、舉手、傳球），不讓關節一格就跳過去，
- *    而是把差距記下來，在 0.16 秒內消掉。
- *  - damp / dampVector：臨界阻尼彈簧。鏡頭和轉身有加速、有減速，不會第一格就猛衝。
+ * Shared tools for smooth motion:
+ *  - PoseSmoother: inertial blending. When a pose changes suddenly (switching moves, raising arms, passing), joints do not jump in one frame;
+ *    the difference is recorded and faded out over 0.16 seconds.
+ *  - damp / dampVector: critically damped springs. Camera movement and turns accelerate and decelerate instead of lunging on the first frame.
  */
 import * as THREE from 'three';
 
@@ -14,7 +14,7 @@ export class PoseSmoother {
     this.items = bones.filter(Boolean).map((bone) => ({ bone, raw: bone.quaternion.clone(), out: bone.quaternion.clone(), offset: new THREE.Quaternion(), t: BLEND_TIME }));
     this.ready = false;
   }
-  /** 算新姿勢之前，先把骨頭還原成沒平滑過的樣子（動畫系統數值沒變時不會重寫骨頭） */
+  /** Restore the unsmoothed bone pose before calculating the next pose (the animation system does not rewrite unchanged values). */
   restore() { if (this.ready) for (const s of this.items) s.bone.quaternion.copy(s.raw); }
   reset() { this.ready = false; }
   apply(dt) {
@@ -35,7 +35,7 @@ export class PoseSmoother {
   }
 }
 
-/** state = { value, velocity }，omega 越大越快到位 */
+/** state = { value, velocity }; a larger omega reaches the target faster. */
 export function damp(state, target, omega, dt) {
   const decay = Math.exp(-omega * dt), d = state.value - target, temp = (state.velocity + omega * d) * dt;
   state.velocity = (state.velocity - omega * temp) * decay;
@@ -51,7 +51,7 @@ export function dampVector(value, velocity, target, omega, dt) {
   }
   return value;
 }
-/** 有起始速度的移動曲線（k 0→1，終點速度 0）；v0 = 0 時就是原本的緩進緩出 */
+/** Movement curve with initial velocity (k 0→1, ending velocity 0); when v0 = 0, this is the usual ease-in/ease-out curve. */
 export function glide(from, to, v0, duration, k) {
   k = Math.max(0, Math.min(1, k));
   const k2 = k * k, k3 = k2 * k;

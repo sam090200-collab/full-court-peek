@@ -113,7 +113,7 @@ body.board .lb{font-size:clamp(18px,4.4vh,44px);min-width:min(900px,92vw)}
 @media (max-aspect-ratio:1/1){#introCaption{bottom:9vh;min-width:min(86vw,620px)}}
 @media (max-aspect-ratio:1/1){#timing{bottom:calc(5vh + clamp(110px,22vh,210px) + var(--music-clearance) + clamp(86px,16vh,150px));width:min(88vw,620px)}}
 
-/* ---------- 封面：以球場 3D 場景作為角色主視覺 ---------- */
+/* ---------- Cover: use the 3D court scene as the main character visual ---------- */
 #attract{align-items:flex-start;justify-content:flex-start;gap:.8vh;overflow-y:auto;text-align:left;padding:4vh 4.5vw 5vh;background:linear-gradient(90deg,rgba(7,11,22,.96) 0%,rgba(7,11,22,.82) 23%,rgba(7,11,22,.42) 32%,transparent 38%);color:#fff;pointer-events:none}
 #attract>*:not(.sr-only):not(.sheet):not(.lb){position:relative;z-index:1}
 #attract .title-logo{display:block;width:40vw;height:auto;max-width:768px;margin:0 0 0 -4.5vw;filter:drop-shadow(0 .8vh 1.2vh rgba(0,0,0,.72))}
@@ -140,7 +140,7 @@ body.board #attract{align-items:center;text-align:center}
 body.board #attract .lb{position:relative;left:auto;bottom:auto;width:min(900px,92vw);min-width:min(900px,92vw);padding:0;background:transparent;text-shadow:none}
 @media (max-aspect-ratio:1/1){#attract{gap:.7vh;padding:3vh 5vw 4vh;background:linear-gradient(90deg,rgba(7,11,22,.96) 0%,rgba(7,11,22,.82) 23%,rgba(7,11,22,.42) 32%,transparent 38%)}#attract .title-logo{width:min(80vw,560px);max-width:80vw;margin-left:0}#attract .tag{max-width:88vw}#attract .how{max-width:88vw}#attract .lb{width:min(420px,90vw)}#loadProgress{width:min(350px,80vw)}}
 
-/* ---------- 對手教練特寫（右上角子畫面） ---------- */
+/* ---------- Opposing coach close-up (upper-right picture-in-picture) ---------- */
 #pip{position:absolute;left:1.6vw;top:13.5vh;width:min(24vw,38vh);aspect-ratio:1/1.02;border:.7vh solid var(--bad);border-radius:1.2vh;box-shadow:0 0 0 .3vh rgba(0,0,0,.5),0 1vh 2vh rgba(0,0,0,.5);transition:border-color .12s}
 #pip b{position:absolute;left:0;right:0;bottom:0;padding:.7vh .4vw;background:var(--bad);color:#fff;font-size:clamp(11px,2.1vh,20px);font-weight:900;letter-spacing:.03em;text-align:center;transition:background .12s}
 #pip i{position:absolute;left:.8vh;top:.6vh;padding:.1vh .8vh;border-radius:.6vh;background:rgba(11,16,32,.7);font-style:normal;font-size:clamp(9px,1.5vh,14px);letter-spacing:.14em}
@@ -151,7 +151,7 @@ body.board #attract .lb{position:relative;left:auto;bottom:auto;width:min(900px,
 @media (max-aspect-ratio:1/1){#pip{width:36vw;top:22vh}}
 #clip{left:auto;right:27vw}
 
-/* ---------- 結算：技能數據 ---------- */
+/* ---------- Results: skill stats ---------- */
 #over{gap:1.5vh}
 #ovR{padding:.5vh 2.4vw;border-radius:10vh;background:var(--warn);color:#231a00;font-size:clamp(15px,3.2vh,32px);font-weight:900;letter-spacing:.08em}
 .stats{display:flex;gap:1.4vw;flex-wrap:wrap;justify-content:center}
@@ -161,12 +161,12 @@ body.board #attract .lb{position:relative;left:auto;bottom:auto;width:min(900px,
 .stats small{display:block;font-size:clamp(10px,1.6vh,15px);color:var(--ok);min-height:1.2em}
 #demoTag{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);padding:1.2vh 3vw;border-radius:10vh;background:rgba(11,16,32,.85);border:.4vh solid #fff;font-size:clamp(16px,3.6vh,36px);font-weight:900;letter-spacing:.08em;animation:breathe 1.4s infinite}
 
-/* 偷看的戰術板改成從下面滑上來（不經過左上角的教練子畫面） */
+/* Make the peeked clipboard slide up from below, bypassing the coach inset in the upper left. */
 #clip{transform:translate(0,70vh) rotate(-8deg)}
 #clip.on{transform:translate(0,-50%) rotate(-3deg)}
 #clip{top:41%;height:min(52vh,80vw);right:21vw}
 
-/* ---------- 對手情報：卡片上的比例 ---------- */
+/* ---------- Opponent scouting: percentages on the cards ---------- */
 .card .pct{display:block;margin-top:.3vh;font-style:normal;font-size:clamp(11px,1.9vh,18px);font-weight:800;opacity:.55;font-variant-numeric:tabular-nums}
 .card .pct.top{opacity:1;color:#b3261e}
 .card.sel .pct{color:#fff;opacity:.9}
@@ -191,7 +191,7 @@ body.online-game #cards.def .card.sel:not(.power){background:#fff;color:#06203d;
 #timing span:nth-of-type(1),#timing span:nth-of-type(5){color:#ffb6bc}
 #scout{position:absolute;left:50%;bottom:calc(3vh + clamp(118px,25vh,236px));transform:translateX(-50%);padding:.4vh 1.4vw;border-radius:10vh;background:rgba(11,16,32,.8);font-size:clamp(10px,1.7vh,16px);letter-spacing:.06em;white-space:nowrap}
 
-/* ---------- 王牌卡 ---------- */
+/* ---------- Power card ---------- */
 #cards .card.power{display:none}
 .card.power{background:linear-gradient(160deg,#ffe27a,#ffb02e);color:#3a2300;box-shadow:0 .8vh 0 rgba(0,0,0,.45),0 0 2.4vh rgba(255,200,60,.75);animation:pwGlow 1.6s ease-in-out infinite}
 .card.power svg{fill:#fff3c4;stroke:#3a2300;stroke-width:2.6;width:42%}
@@ -454,7 +454,7 @@ body.board .manga,body.keyart .manga{display:none}
 body.plain .sheet-credit{display:none}
 @media (max-height:480px){#attract .sheet-credit{font-size:9px}}
 
-/* ---------- 手機 ---------- */
+/* ---------- Mobile ---------- */
 #saveName{display:block;margin:1.4vh auto 0;padding:1.1vh 3.2vw;border-radius:1.2vh;background:var(--us);color:#fff;font-size:clamp(16px,3vh,28px);font-weight:900;letter-spacing:.1em;pointer-events:auto}
 .touch #name{gap:14px}
 .touch #name b{position:relative;padding:.38em 0;cursor:pointer}

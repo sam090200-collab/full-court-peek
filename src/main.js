@@ -1,6 +1,6 @@
-// Full-Court Peek：規則與流程。
-// 一局 = 很多回合，攻守輪流。每回合先「喊戰術」（選左／中／右），再看球員把這一波演完。
-// 偷看對手教練的戰術板可以知道正確答案；被抓到就是技術犯規。
+// Full-Court Peek: rules and flow.
+// A match has many rounds, alternating offense and defense. Each round starts by calling a play (left, middle, or right), then the players run it.
+// Peek at the opposing coach's clipboard to learn the correct answer; getting caught is a technical foul.
 import { CUTIN_IDS, clearCutin, cutIn, preloadCutins } from './cutin.js';
 import { call, preloadCalls, stopCall } from './announcer.js';
 import { snapshotCanvases } from './canvas-guard.js';
@@ -20,7 +20,7 @@ import { applyOnlineMessage, canPickOnlineCard, completeOnlineRoundAnimation, cr
 import { ONLINE_TEAM_NUMBERS, onlineTeamForSeat } from './online-teams.js';
 import { advanceGameClocks, createSeededRandom, pickSpecial, specialSeed } from './special.js';
 
-window.__fcpBooted = true;   // index.html 用這個判斷程式有沒有跑起來
+window.__fcpBooted = true;   // index.html uses this to check whether the script has started.
 const bootStartedAt = performance.timeOrigin || Date.now();
 const Q = new URLSearchParams(location.search);
 const TRACE_ONLINE = Q.has('onlineTrace');
@@ -30,29 +30,29 @@ const ONLINE_URL = resolveDuelUrl(DUEL_URL, location.search);
 const ONLINE_NICKNAME_KEY = 'fcp_duel_nickname_v1';
 const QUALITY = qualityFromSearch(location.search);
 const KEYART = Q.has('keyart');
-// 外觀：比賽版的場邊看板把主辦方當「贊助商」用文字列出來（不放標誌）；網址加 ?plain 就完全不帶品牌（之後放進心宅用）
+// Appearance: in the match version, list the sponsors as text on the sideline boards (no logos); add ?plain to remove all branding (for later use in Havenby).
 const PLAIN = Q.has('plain');
 const TH = { us: 'HOME', them: 'RIVALS', usColor: 0x2f7bff, themColor: 0xff5a1f, boardFg: '#ffffff', boardBg: '#0a2540',
   boards: PLAIN ? ['FULL-COURT PEEK', 'PEEK  ·  CALL  ·  SCORE', "DON'T GET CAUGHT"] : ['CLOUD9', 'FULL-COURT PEEK', 'JETBRAINS', "SKY'S THE LIMIT"] };
-// 對手情報：對手三路的習慣（進攻打哪一路、防守時漏哪一路）。
-// 有 scouting.local.js（tools/grid-scout.mjs 從 GRID 官方電競資料算出來的真實職業隊比例）就用它，沒有就用下面這幾組虛構的。
+// Opponent scouting: their tendencies across three lanes (which lane they attack and which they leave open on defense).
+// Use scouting.local.js, with real pro-team percentages calculated from GRID's official esports data by tools/grid-scout.mjs; otherwise use the fictional sets below.
 const SAMPLE = [{ att: [0.5, 0.2, 0.3], def: [0.25, 0.3, 0.45] }, { att: [0.3, 0.25, 0.45], def: [0.45, 0.2, 0.35] }, { att: [0.25, 0.45, 0.3], def: [0.3, 0.5, 0.2] }, { att: [0.4, 0.35, 0.25], def: [0.2, 0.35, 0.45] }];
 function pickScout() {
   const S = window.FCP_SCOUT, real = !PLAIN && S && S.profiles && S.profiles.length > 0, list = real ? S.profiles : SAMPLE, p = list[Math.floor(Math.random() * list.length)];
   return { att: p.att, def: p.def, n: p.n || 0, real: !!real };
 }
 const draw = (pr) => { let r = Math.random(); for (let i = 0; i < 3; i++) { r -= pr[i]; if (r < 0) return i; } return 2; };
-const dist = (type) => (type === 'def' ? G.scout.att : G.scout.def);   // 對手進攻看 att；我方進攻看「他防守時漏哪一路」
+const dist = (type) => (type === 'def' ? G.scout.att : G.scout.def);   // For opponent offense, use att; for our offense, use the lane they leave open on defense.
 const CFG = {
-  secs: Math.max(20, Math.min(180, +Q.get('secs') || 150)),   // 一局幾秒（攤位可用 ?secs=120～180 調）
-  call: 5.6, call0: 7.5,     // 每回合選卡（偷看＋決定）的時間；第一回合久一點。12/13 試玩：3.4 秒來不及，拉長
-  play: 5.3,                 // 一波攻守演多久（傳球、出手與結果）
-  reveal: 0.9, revealNext: 1.3,   // 按住幾秒看清楚一個戰術；貪心再看下一個比較慢。12/24 試玩：1.5 秒來不及看完
-  forget: 0.35,              // 沒看完就放手，每秒忘掉多少
-  grace: 0.18,               // 他轉回來後還按著，多久算被抓
-  lock: 2.6,                 // 被抓之後多久不能再偷看
-  attract: 14,               // 開始畫面停多久後自動播示範
-  // 兩隊、兩位教練都用不同的心宅角色
+  secs: Math.max(20, Math.min(180, +Q.get('secs') || 150)),   // Match length in seconds (booths can set ?secs=120–180).
+  call: 5.6, call0: 7.5,     // Time to pick a card each round (peek + decide); first round is longer. 12/13 playtest: 3.4 seconds was too short, so it was extended.
+  play: 5.3,                 // Duration of one offense/defense sequence (pass, shot, and result).
+  reveal: 0.9, revealNext: 1.3,   // Hold to reveal one play; peeking greedily at the next one takes longer. 12/24 playtest: 1.5 seconds was not enough to finish reading.
+  forget: 0.35,              // If you release before finishing, how much is forgotten per second.
+  grace: 0.18,               // How long you can keep holding after he turns back before being caught.
+  lock: 2.6,                 // How long peeking is locked after being caught.
+  attract: 14,               // How long to wait on the title screen before starting the demo automatically.
+  // Both teams and both coaches use different Havenby characters.
   usModels: ['m3d-npc-class6-44423d1616', 'm3d-npc-class1-9858ece88e', 'm3d-npc-class3-27f73bc069'],
   themModels: ['m3d-npc-class4-008a909b78', 'm3d-npc-class5-0bce4a1a26', 'm3d-npc-class2-cf754f6a80'],
   modelHeightMultipliers: { 'm3d-npc-class3-27f73bc069': 1.08 },
@@ -68,12 +68,12 @@ G.specialPause = false; G.specialShot = null;
 let world = null, coach = null, me = null, peekK = 0, lastT = 0, saved = null, idleT = 0;
 let onlineNickname = '', onlineProName = '', pendingOnlineMessages = [];
 let assetsReady = false, onlineReadyKey = null;
-try { onlineNickname = localStorage.getItem(ONLINE_NICKNAME_KEY) || ''; } catch (_) { /* 私密模式存不了就算了 */ }
+try { onlineNickname = localStorage.getItem(ONLINE_NICKNAME_KEY) || ''; } catch (_) { /* Ignore storage errors in private mode. */ }
 if (!/^[A-Za-z]{3}$/.test(onlineNickname)) onlineNickname = '';
 let onlineNickLetters = [...(onlineNickname || 'AAA')], onlineNickIndex = 0, onlineClient = null, onlineMenuOpen = false;
 const lowFpsMonitor = new SustainedLowFpsMonitor();
 const startGate = new DeferredStart(enterTitle);
-/** LOAD 完、使用者按了第一下：人物已經畫好才掀開，同時播開場音效（瀏覽器規定要先按過才准出聲） */
+/** After LOAD, the user's first input reveals the already-rendered characters and plays the opening sound (browsers require a user gesture before audio). */
 function enterTitle() {
   document.body.classList.remove('boot-ready'); document.body.classList.add('booted');
   if (G.online || G.mode !== 'load') return;
@@ -211,7 +211,7 @@ function changeOnlineNickname() {
 }
 function saveOnlineNickname() {
   onlineNickname = onlineNickLetters.join('');
-  try { localStorage.setItem(ONLINE_NICKNAME_KEY, onlineNickname); } catch (_) { /* 私密模式存不了就算了 */ }
+  try { localStorage.setItem(ONLINE_NICKNAME_KEY, onlineNickname); } catch (_) { /* Ignore storage errors in private mode. */ }
   onlineFlow.view = 'menu';
   ui.setOnlineNickname(onlineNickLetters, onlineNickIndex);
   ui.setOnlineNicknameView(false);
@@ -339,7 +339,7 @@ function showOnlineRoundResult(message, play) {
   ui.pop(resultLabel,
     `PASS ${message.passLane ? LANES[message.passLane - 1] : 'CLOSED'} · YOU +${message.points?.[ownSeat] || 0} · OPPONENT +${message.points?.[1 - ownSeat] || 0}`,
     message.points?.[ownSeat] > 0 ? US : THEM);
-  // 結果字卡留 1.2 秒再回報完成，下一回合開始時會換成新的 ROUND 字卡，不會掛到下一回合
+  // Keep the result banner for 1.2 seconds before acknowledging completion; the next round replaces it with its ROUND banner.
   setTimeout(() => {
     if (play.acknowledged) return;
     const sent = onlineClient?.roundAnimationDone(message.round) || false;
@@ -365,8 +365,8 @@ function handleOnlineRoundResult(message) {
     lane: (Number.isInteger(message.passLane) ? message.passLane - 1 : null) ?? play.passLane ?? play.offenseLane });
   G.specialShot = play.special ? { name: play.special, timing: shotTiming, points: message.points?.[play.roles.offense] || 0 } : null;
   world.setShotOutcome(message.outcome, play.special);
-  renderOnlineScore();   // 比分以伺服器為準，結果一到就更新，不等動畫
-  // 動畫靠 rAF 推進；視窗被遮住或節流時也要在 4.5 秒內回報完成，免得伺服器卡到 6 秒逾時
+  renderOnlineScore();   // The server score is authoritative; update as soon as the result arrives instead of waiting for the animation.
+  // Animations advance with rAF; acknowledge within 4.5 seconds even if the window is hidden or throttled, so the server does not hit its 6-second timeout.
   setTimeout(() => showOnlineRoundResult(message, play), 4500);
   const readyResult = queueOnlineRoundResult(play, message);
   traceOnline('[online:main] server round judgment', {
@@ -655,10 +655,10 @@ function handleDunk360Event(event, points = 2) {
   else if (event === 'flight') sfx.dunkWhoosh();
   else if (event === 'impact') { sfx.dunkImpact(); sfx.dunkRim(); sfx.cheer(0.65); swell(1); ui.flashSpecial(); showDunk360Card(points); }
 }
-/** 這一球是不是自己這隊在進攻 */
+/** Whether our team is on offense for this play. */
 function attacking() { return G.online ? G.onlinePlay?.roles?.offense === G.online.seat : play(G.r).type === 'off'; }
-const STARS = ['n4', 'n7', 'n11'];   // 藍隊左、中、右路的特寫
-/** 絕招的特寫和播報：藍隊的明星發動時跳出眼神特寫，晃倒時換成對手轉圈圈的臉 */
+const STARS = ['n4', 'n7', 'n11'];   // Close-ups for the blue team's left, middle, and right lanes.
+/** Special-move close-ups and calls: show the blue star's eyes when a move starts, then the opponent spinning after being faked out. */
 function presentSpecial(event) {
   if (G.demo) return;
   const blue = G.online ? G.onlinePlay?.team !== 'them' : attacking();
@@ -667,11 +667,11 @@ function presentSpecial(event) {
   else if (event === 'ankle') { if (blue) cutIn(['n8'], { tone: 'them' }); call('ankles'); }
   else if (event === 'impact') call(G.specialShot?.name === 'dunk360' ? 'dunk' : 'three');
 }
-/** 完美火鍋：右路有兩人對撞的片段，中路左右對切，左路只切蓋火鍋的人 */
+/** Perfect block: the right lane has a two-player collision clip, the middle splits left and right, and the left shows only the blocker. */
 function presentBlock(lane) {
   if (G.demo) return;
   call('block');
-  if (G.online && G.onlinePlay?.team !== 'them') return;   // 線上輪到橘隊防守：沒有他們蓋火鍋的片段
+  if (G.online && G.onlinePlay?.team !== 'them') return;   // When the orange team defends online, there is no clip of them blocking a shot.
   if (lane === 2) cutIn(['block']); else if (lane === 1) cutIn([['n7', 'us'], ['n8', 'them']]); else cutIn(['n4']);
 }
 function handleSpecialEvent(event, points = 0) {
@@ -718,7 +718,7 @@ function makeFinishHandler(mine, pw, pts, defense, online = false, round = null)
       }
       if (mine) { G.offenseStage = 'travel'; ui.setOffenseMode('travel'); }
       const move = validPass && mine && world.offensePlay?.move;
-      if (move && how !== 1 && !G.demo) world.aimAt(move === 'backdoor' ? 'pass' : 'shoot', how, online ? G.onlinePlay.team : 'us');   // 鏡頭跟上去，看得到防守被騙和這一傳
+      if (move && how !== 1 && !G.demo) world.aimAt(move === 'backdoor' ? 'pass' : 'shoot', how, online ? G.onlinePlay.team : 'us');   // Follow the play so we can see the defender get faked out and the pass.
       if (move) ui.pop(move === 'backdoor' ? 'BACKDOOR CUT!' : move === 'stepback' ? 'STEP BACK!' : 'CROSSOVER!', '', US);
     } else if (ev === 'catch') {
       if (mine) {
@@ -979,7 +979,7 @@ function fakeOnlineTurn() {
   onlineClient?.fakeTurn();
 }
 
-// ---------- 一局的狀態 ----------
+// ---------- Match state ----------
 function newGame(demo) {
   if (KEYART) return;
   world.finishIntro(false); ui.setIntro(false); introSideline(true);
@@ -1038,7 +1038,7 @@ function pick(lane) {
     else if (G.offenseStage === 'shoot') shoot();
   }
 }
-/** 連線：集滿能量後，輪到自己進攻時自動用掉（進球 +1），玩家不用再按卡片 */
+/** Online: automatically spend full energy on our offense (+1 point on a score); the player does not need to press the card. */
 function autoOnlinePower() {
   const online = G.online, own = online?.players[online.seat];
   if (!own || online.phase !== 'call' || online.roles.offense !== online.seat || online.ownPowerActive) return;
@@ -1069,7 +1069,7 @@ function resolve() {
   G.phase = 'play'; G.pt = 0; ui.setCall(p.type, 'play', pw);
   if (auto) call('slow');
   if (auto) ui.pop('TOO SLOW!', 'your team guessed ' + LANES[G.pick], 'var(--warn)');
-  const pts = pw ? 3 : 2;   // 對手被包夾失敗後的空檔三分
+  const pts = pw ? 3 : 2;   // Three points for an open shot after the opponent's double-team fails.
   const finish = makeFinishHandler(mine, pw, pts, defense);
   const special = pickSpecial({ three: !mine && pw && !ok, made: !mine && !ok });
   G.specialShot = special ? { name: special, timing: null } : null;
@@ -1144,7 +1144,7 @@ function nextRound() {
 function caught() {
   G.techs++; G.them += 2; G.hold = false; G.watchT = 0; G.lockT = CFG.lock; G.tellAt = -1;
   world.crowdCheer('them', 0.9);
-  // 他發現了：還沒打的戰術全部換掉，偷看到的作廢
+  // He caught us: replace every unplayed tactic and discard anything learned by peeking.
   for (let r = upcoming(); r < G.plays.length; r++) { G.plays[r].lane = draw(dist(G.plays[r].type)); G.intel[r] = 0; }
   cutIn([['coach', 'them'], ['me', 'us']], { word: G.techs >= 2 ? 'EJECTED!' : 'CAUGHT!', tone: 'bad', urgent: true });
   call(G.techs >= 2 ? 'ejected' : 'caught');
@@ -1153,7 +1153,7 @@ function caught() {
   if (G.techs >= 2) { G.ejected = true; G.endT = 1.8; ui.pop('EJECTED!', 'second technical foul', 'var(--bad)'); }
   else ui.pop('TECHNICAL FOUL', '+2 ' + TH.them.toLowerCase() + ' · he changed his plays', 'var(--bad)');
 }
-/** 結算的稱號和數據：這款練的是「看破綻、抓時機」——跟射擊遊戲的 peek 是同一種本事 */
+/** Results title and stats: this game trains spotting openings and timing, the same skill as peeking in a shooter. */
 function report() {
   const n = G.react.length, avg = n ? G.react.reduce((a, b) => a + b, 0) / n : 0, best = n ? Math.min(...G.react) : 0, ms = (v) => Math.round(v * 1000) + ' ms';
   const title = G.ejected ? 'CAUGHT RED-HANDED' : G.peeks === 0 ? 'THE HONEST COACH' : G.techs === 0 && G.reads >= G.rounds * 0.6 && n && avg <= 0.28 ? "PEEKER'S ADVANTAGE"
@@ -1200,7 +1200,7 @@ function toAttract() {
   ui.el.over.hidden = true; ui.el.hud.hidden = true; ui.el.attract.hidden = false;
   ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 5);
 }
-/** 示範用的自動玩家：有反應時間，偷看到才選對，偶爾也會貪心被抓 */
+/** Demo player: has a reaction time, picks correctly only after peeking, and sometimes gets greedy and is caught. */
 function bot(dt) {
   const b = G.bot, away = coach.state === 'away';
   b.on = away ? b.on + dt : 0; b.off = away ? 0 : b.off + dt;
@@ -1222,9 +1222,9 @@ function bot(dt) {
   }
 }
 
-// ---------- 每一格 ----------
+// ---------- Each frame ----------
 function tick(dt) { pauseController.run(dt, tickActive); }
-/** 能量條音效：指針越走音越高，進綠色區時亮一聲 */
+/** Timing-bar sound: the pitch rises with the needle and chimes when it enters the green zone. */
 let gaugeStep = -1;
 function gaugeSound() {
   const active = G.mode === 'play' && G.phase === 'play' && (G.timingStage === 'shoot' || G.timingStage === 'block');
@@ -1252,7 +1252,7 @@ function tickActive(dt) {
       if (G.phase === 'play' && G.timingStage === 'shoot' && G.pt - G.shotStart >= SHOT_WINDOW) shoot(true);
       else if (G.phase === 'play' && G.timingStage === 'block' && G.pt - G.shotStart >= SHOT_WINDOW) block(true);
       peekK += ((peeking ? 1 : 0) - peekK) * Math.min(1, dt * 7);
-      // 喊戰術時球一律在伺服器指定的進攻方 #7/#8 手上；被別的動畫搶走就立刻拿回來
+      // During a play call, the ball always belongs to the server-designated offense's #7/#8; reclaim it immediately if another animation takes it.
       if (online.phase === 'call' && world.holdCarrier(onlineTeamForSeat(online.roles.offense))) {
         traceOnline('[online:main] carrier corrected during call', { round: online.round, offense: online.roles.offense });
       }
@@ -1271,18 +1271,18 @@ function tickActive(dt) {
         if (!G.peekCounted) { G.peekCounted = true; G.peeks++; }
         if (!coach.away) { G.watchT += dt; if (G.watchT > CFG.grace) caught(); }
         else {
-          G.watchT = 0; if (!coach.sus) G.tellAt = -1;   // 假動作過了：不算反應時間
+          G.watchT = 0; if (!coach.sus) G.tellAt = -1;   // Once the feint ends, do not count it as reaction time.
           const r = upcoming(), was = G.intel[r] || 0;
           if (was < 1) { G.intel[r] = Math.min(1, was + dt / CFG.reveal); if (G.intel[r] >= 1) { G.reads++; sfx.reveal(); } }
           else { const w2 = G.intel[r + 1] || 0; play(r + 1); G.intel[r + 1] = Math.min(1, w2 + dt / CFG.revealNext); if (w2 < 1 && G.intel[r + 1] >= 1) { G.reads++; sfx.reveal(); } }
           if (coach.sus && G.t - G.lastBeat > 0.3) { G.lastBeat = G.t; sfx.heart(); }
         }
       } else {
-        // 剛放手：如果是看到「起疑」才放的，記下反應時間（結算用）
+        // Just released: if the coach became suspicious, record the reaction time for the results.
         if (G.peekCounted && G.tellAt >= 0 && G.t - G.tellAt < 0.9 && G.lockT <= 0) G.react.push(G.t - G.tellAt);
         if (G.peekCounted) G.tellAt = -1;
         G.watchT = 0; G.peekCounted = false;
-        // 沒看完就放手：還沒看清楚的部分會慢慢忘掉（看清楚的不會）
+        // Release before finishing: gradually forget what has not been fully revealed (keep what was fully seen).
         for (const r of [upcoming(), upcoming() + 1]) if (G.intel[r] > 0 && G.intel[r] < 1) G.intel[r] = Math.max(0, G.intel[r] - dt * CFG.forget);
       }
       if (ev === 'tell') { sfx.alert(); G.tellAt = peeking ? G.t : -1; }
@@ -1292,12 +1292,12 @@ function tickActive(dt) {
         else if (G.phase === 'play' && G.timingStage === 'block' && G.pt - G.shotStart >= SHOT_WINDOW) block(true);
         if (G.ejected) { G.endT -= dt; if (G.endT <= 0) end(); }
         else if (G.phase === 'call') {
-          // 選好了又沒在偷看：倒數快轉（還是可以改選），不用乾等
+          // Once a card is picked and the player is not peeking, fast-forward the countdown (the pick can still be changed) instead of waiting.
           if (G.pick >= 0 && !G.hold && !G.demo) G.pt += dt * 3;
           G.celT = 0;
           if (G.pt >= (G.r === 0 ? CFG.call0 : CFG.call)) resolve();
         } else {
-          // 慶祝特寫看 1.9 秒就進下一回合
+          // Move to the next round after the 1.9-second celebration close-up.
           if (world.camMode === 'celebrate') G.celT = (G.celT || 0) + dt;
           if (G.pt >= CFG.play || G.celT >= 1.9) nextRound();
         }
@@ -1313,7 +1313,7 @@ function tickActive(dt) {
   gaugeSound();
   world.setPeek(peekK); world.update(dt * world.ts * (G.demo ? DEMO_RATE : 1), dt, coach.state);
 }
-/** 標題的示範影片：只有標題畫面在的時候才播 */
+/** Title demo video: play only while the title screen is visible. */
 function syncTitleVideo() {
   const v = document.getElementById('howto'); if (!v) return;
   const on = G.mode === 'attract' && !ui.el.attract.hidden && document.body.classList.contains('booted') && document.visibilityState !== 'hidden';
@@ -1335,7 +1335,7 @@ function paint() {
       const p = play(G.r), callDur = G.r === 0 ? CFG.call0 : CFG.call;
       ui.setBar(G.phase === 'call' ? 1 - G.pt / callDur : 0);
       ui.setShotTiming((G.pt - G.shotStart) / SHOT_WINDOW, G.phase === 'play' && (G.timingStage === 'shoot' || G.timingStage === 'block'), G.timingStage === 'block');
-      // 偷看到的情報：完全看清楚才標出答案；「對手防守」看到一半時，可以先排除一路
+      // Show the answer only after it is fully revealed; while peeking at opponent defense, one lane can be ruled out halfway through.
       const k = G.intel[G.r] || 0; let out = null;
       if (G.phase === 'call' && p.type === 'off' && k >= 0.35 && k < 1) { out = [0, 0, 0]; out[[0, 1, 2].filter((i) => i !== p.lane)[0]] = 1; }
       ui.setCards(G.pick, G.phase === 'call' && k >= 1 ? p.lane : -1, out);
@@ -1357,8 +1357,8 @@ function frame(now) {
   tick(dt); paint(); requestAnimationFrame(frame);
 }
 
-// ---------- 操作 ----------
-/** 在開始畫面、示範中、或結算存好名字之後：任何按鍵或點擊都開始新的一局 */
+// ---------- Controls ----------
+/** On the title screen, during the demo, or after saving a results name, any key or click starts a new match. */
 function anyKeyStart() {
   unlock();
   if (G.online) return false;
@@ -1449,9 +1449,9 @@ addEventListener('keydown', (e) => {
 addEventListener('keyup', (e) => { if (e.code === 'Space') setHold(false); if (e.code === 'KeyH') setOnlineHuddle(false); });
 addEventListener('blur', () => { setHold(false); setOnlineHuddle(false); });
 ui.el.card.forEach((c) => c.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); if (G.demo) anyKeyStart(); else pick(+c.dataset.lane); }));
-ui.el.peek.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); idleT = 0; if (G.mode === 'play' && G.demo) { anyKeyStart(); return; } setHold(true); try { ui.el.peek.setPointerCapture(e.pointerId); } catch (_) { /* 沒差 */ } });
+ui.el.peek.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); idleT = 0; if (G.mode === 'play' && G.demo) { anyKeyStart(); return; } setHold(true); try { ui.el.peek.setPointerCapture(e.pointerId); } catch (_) { /* Ignore pointer-capture errors. */ } });
 for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) ui.el.peek.addEventListener(n, () => setHold(false));
-ui.el.huddle.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); setOnlineHuddle(true); try { ui.el.huddle.setPointerCapture(e.pointerId); } catch (_) { /* 沒差 */ } });
+ui.el.huddle.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); setOnlineHuddle(true); try { ui.el.huddle.setPointerCapture(e.pointerId); } catch (_) { /* Ignore pointer-capture errors. */ } });
 for (const n of ['pointerup', 'pointercancel', 'lostpointercapture', 'pointerleave']) ui.el.huddle.addEventListener(n, () => setOnlineHuddle(false));
 ui.el.fake.addEventListener('click', () => { unlock(); fakeOnlineTurn(); });
 document.getElementById('gl').addEventListener('pointerdown', (e) => { e.preventDefault(); courtPress(e); });
@@ -1477,7 +1477,7 @@ ui.el.refreshProRooms.addEventListener('click', () => ensureOnlineClient()?.list
 ui.el.hostProRoom.addEventListener('click', hostOnlineProRoom);
 ui.el.onlineBack.addEventListener('click', closeOnlinePanel);
 ui.el.again.addEventListener('click', anyKeyStart);
-ui.el.saveName.addEventListener('click', () => { if (G.mode === 'over' && !saved) { saveName(); drawName(); } });   // 手機沒有 Enter，要有得按
+ui.el.saveName.addEventListener('click', () => { if (G.mode === 'over' && !saved) { saveName(); drawName(); } });   // Phones have no Enter key, so provide a button.
 ui.el.onlineRematch.addEventListener('click', beginOnlineRematch);
 ui.el.onlineBackTitle.addEventListener('click', backToOnlineTitle);
 ui.el.music.addEventListener('click', () => { unlock(); toggleMusic(); });
@@ -1488,14 +1488,14 @@ ui.el.pauseMusic.addEventListener('click', toggleMusic);
 ui.el.pauseSound.addEventListener('click', toggleSound);
 ui.el.pauseQuit.addEventListener('click', toAttract);
 ui.el.introSkip.addEventListener('pointerdown', (e) => { e.preventDefault(); unlock(); skipIntro(); });
-// 點字母上半部換下一個，點下半部換上一個
+// Tap the top half of a letter to advance; tap the bottom half to go back.
 ui.el.name.forEach((b, i) => b.addEventListener('click', (e) => { if (saved) return; G.ni = i; const c = G.name[i].charCodeAt(0) - 65, r = b.getBoundingClientRect(), d = e.clientY > r.top + r.height / 2 ? 25 : 1; G.name[i] = String.fromCharCode(65 + ((c < 0 || c > 25 ? 0 : c) + d) % 26); drawName(); }));
 document.addEventListener('visibilitychange', () => {
   handleVisibilityChange(pauseController, document.visibilityState === 'hidden', G.mode === 'play' && !G.demo && !G.online);
 });
 addEventListener('contextmenu', (e) => e.preventDefault());
 
-// ---------- 開機 ----------
+// ---------- Boot ----------
 async function boot() {
   if (KEYART) document.body.classList.add('keyart');
   if (PLAIN) document.body.classList.add('plain');
@@ -1503,7 +1503,7 @@ async function boot() {
   document.documentElement.style.setProperty('--us', hex(TH.usColor)); document.documentElement.style.setProperty('--them', hex(TH.themColor));
   ui.setMusicMuted(musicMuted);
   ui.el.nmUs.textContent = TH.us; ui.el.nmThem.textContent = TH.them;
-  if (Q.has('board')) {   // 第二個螢幕：只顯示排行榜，同一台電腦有人破紀錄就自動更新
+  if (Q.has('board')) {   // Second screen: show only the leaderboard and update automatically when someone sets a record on this computer.
     document.body.classList.add('board'); ui.el.loading.hidden = true; ui.el.progress.hidden = true;
     const draw = () => ui.renderBoard(ui.el.lbMini, ui.loadBoard(), null, 10); draw(); addEventListener('storage', draw); setInterval(draw, 3000); return;
   }
@@ -1517,7 +1517,7 @@ async function boot() {
   let done = 0; const total = CFG.usModels.length + CFG.themModels.length + 4;
   ui.el.progress.hidden = false; ui.setLoadingProgress(done, total, 'Loading models…');
   const prog = (p) => p.then((x) => { ui.setLoadingProgress(++done, total, 'Loading models…'); return x; });
-  // 對手情報檔是選用的（不進 repo），找不到就算了
+  // Opponent scouting file is optional (not checked into the repo); ignore it if missing.
   if (!PLAIN) await new Promise((ok) => { const s = document.createElement('script'); s.src = 'scouting.local.js'; s.onload = s.onerror = ok; document.head.append(s); });
   if (location.protocol === 'file:' || Q.has('embedded')) await new Promise((ok, no) => { const s = document.createElement('script'); s.src = 'assets/embedded.js'; s.onload = ok; s.onerror = () => no(new Error('assets/embedded.js is missing')); document.head.append(s); });
   const L = (m) => prog(loadProto(m));
@@ -1539,7 +1539,7 @@ async function boot() {
   } else {
     ui.el.loading.hidden = true; ui.el.progress.hidden = true;
     snapshotCanvases();
-    // 先在 LOAD 畫面後面把所有人畫一次（貼圖上傳顯示卡），掀開時人物就已經在了
+    // Render everyone once behind the LOAD screen to upload textures to the GPU, so the characters are already there when it opens.
     world.setKeyart(false); world.update(0.016, 0.016); world.render();
     await new Promise((ok) => requestAnimationFrame(ok));
     world.setKeyart(true, KEYART); coach.setKeyart(true, KEYART); me.actor.root.visible = false;
@@ -1554,8 +1554,8 @@ async function boot() {
     if (Q.has('test') || Q.has('auto') || KEYART || G.online) startGate.request();
     else {
       document.body.classList.add('boot-ready');
-      unlock(); setTimeout(() => { if (audioRunning()) startGate.request(); }, 150);   // 攤位的 kiosk 模式允許自動播放：直接進場
-      setTimeout(() => startGate.request(), 20000);                                       // 沒人按也會自己進開始畫面
+      unlock(); setTimeout(() => { if (audioRunning()) startGate.request(); }, 150);   // Booth kiosk mode allows autoplay: go straight into the game.
+      setTimeout(() => startGate.request(), 20000);                                       // If no one presses anything, go to the title screen automatically.
     }
   }
   if (Q.has('auto') && !KEYART && G.mode === 'attract') { unlock(); newGame(false); }

@@ -8,7 +8,7 @@ import { SHOT_WINDOW } from '../src/offense.js';
 const random = () => 0.4;
 const scoresOf = (room) => room.players.map((player) => player.score);
 
-// 伺服器 room.js + 兩個客戶端狀態，照真實訊息順序跑多回合
+// Run multiple rounds through server room.js and two client states in the order real messages arrive.
 function match() {
   const room = createRoom({ code: 'ABCD', now: 0 });
   const clients = [createOnlineGame({ seat: 0, nickname: 'ONE', opponent: 'TWO' }), createOnlineGame({ seat: 1, nickname: 'TWO', opponent: 'ONE' })];
@@ -38,7 +38,7 @@ test('two clients agree on possession, carrier and score every round, and the ne
     assert.equal(room.phase, 'call');
     assert.deepEqual(clients.map((client) => client.round), [round, round]);
     const offense = (round - 1) % 2;
-    // 回合一開始兩邊就知道誰進攻（call 階段的站位和持球者用的就是這個）
+    // Both sides know who is on offense at the start of the round (the call-phase formation and carrier use this).
     assert.deepEqual(clients.map((client) => client.roles.offense), [offense, offense]);
     assert.deepEqual(clients.map((client) => client.roles.offense === client.seat), [offense === 0, offense === 1]);
 
@@ -56,7 +56,7 @@ test('two clients agree on possession, carrier and score every round, and the ne
     assert.equal(plays[0].openLane, assignments[0].offensePick);
     assert.equal(ONLINE_TEAM_NUMBERS[assignments[0].team][1], offense === 0 ? 7 : 8, 'carrier is the offense seat\'s #7 or #8 on both screens');
 
-    // 進攻方在空檔窗內把球傳到空檔，完美出手；防守選錯路 → 一定要得分
+    // The offense passes to the open lane during its window and shoots perfectly; the defense picks the wrong lane, so it must score.
     const before = [...scoresOf(room)];
     const { openLane, openWindow } = plays[0];
     const passTime = (openWindow.start + openWindow.end) / 2;
@@ -68,7 +68,7 @@ test('two clients agree on possession, carrier and score every round, and the ne
     assert.ok(result, 'both reports resolve the round');
     assert.equal(result.outcome, 'score');
     assert.ok(scoresOf(room)[offense] > before[offense], 'an open pass with a good shot scores');
-    // 比分在 round_result 當下兩邊就一致，不必等動畫
+    // Both sides have the same score as soon as round_result arrives; no need to wait for the animation.
     assert.deepEqual(clients.map((client) => client.scores), [scoresOf(room), scoresOf(room)]);
     assert.equal(resolved.some((event) => event.type === 'round_call'), false, 'next round never starts before the shot animation');
 

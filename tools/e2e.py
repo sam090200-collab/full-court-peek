@@ -1,4 +1,4 @@
-# 照真實時間玩完一局（?secs=20），輸入名字、存檔、看第二螢幕排行榜、等它自動回開始畫面並開始示範
+# Play a full match in real time (?secs=20), enter and save a name, view the leaderboard on a second screen, then wait for the title screen and demo to start.
 import sys,json,time
 from playwright.sync_api import sync_playwright
 base=sys.argv[1]

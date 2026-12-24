@@ -18,7 +18,7 @@ export const POSTPROCESSING_SETTINGS = Object.freeze({
   slowDurationMs: 3000,
 });
 
-// 動畫感的調色：在眼睛看到的亮度（sRGB）上調，暗部帶一點藍紫、不要發灰，本來就很鮮的顏色少加一點才不會死掉
+// Animation-style color grading: adjust perceived brightness (sRGB), add a little blue-purple to shadows to avoid gray, and boost already vivid colors less so they retain detail.
 export const COLOR_GRADE = Object.freeze({ saturation: 1.24, vibrance: 0.55, contrast: 0.35, brightness: 1.09, shade: 0.12 });
 
 export function gradeEnabledFromSearch(search) {

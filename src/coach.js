@@ -1,19 +1,19 @@
-// 對手教練：面向球場時會看到你；轉身跟球員講話、跟裁判吵架時才能偷看他的戰術板。
-// 轉回來之前會先「起疑」一下，有時只是假動作。
-// 讓人一眼看懂的訊號：地上的視線範圍（紅＝在看、綠＝背對）、右手拿的戰術板會發綠光、頭上的眼睛／驚嘆號。
+// Opposing coach: can see you while facing the court; peek at his clipboard only when he turns to talk to players or argue with the referee.
+// Before turning back, he pauses suspiciously; sometimes it is only a feint.
+// Clear signals: the floor's field of view (red = watching, green = turned away), the clipboard in his right hand glows green, and an eye or exclamation mark appears overhead.
 import { ctx2d } from './canvas-guard.js';
 import * as THREE from 'three';
 import { Actor, aimBone } from './world.js';
 import { BLOOM_LAYER } from './postprocessing.js';
 import { KEYART_COACH_POSITION, KEYART_PLAYER_POSITIONS } from './keyart.js';
 
-export const AWAY = Object.freeze([1.9, 3.4]);   // 轉身幾秒：最短也要夠看完一個戰術
+export const AWAY = Object.freeze([1.9, 3.4]);   // Turn-away duration in seconds: even the shortest is long enough to read one play.
 const rnd = (a, b) => a + Math.random() * (b - a);
 export const POS = new THREE.Vector3(7.9, 0, -7.0);
 const YAW_WATCH = Math.atan2(-7.5, 3.5), YAW_AWAY = Math.PI / 2;
 const UP = new THREE.Vector3(0, 1, 0), ZERO = new THREE.Vector3();
-// 右手臂的姿勢（教練自己的座標：+Z 前、+X 左、-X 右）。up/fore：上臂、前臂的方向；n：板子正面朝哪裡
-// 板子一定有一邊貼在手上：面向球場時手握下緣、板子立在面前像在看平板；轉身時手握上緣、板子垂在身後，正面朝外
+// Right arm poses (coach-local coordinates: +Z forward, +X left, -X right). up/fore: upper- and forearm directions; n: direction the board's front faces.
+// One edge of the board always rests against the hand: facing the court, he holds the bottom edge and holds it upright like a tablet; turned away, he holds the top edge and lets it hang behind him, facing outward.
 const POSE_WATCH = { up: new THREE.Vector3(-0.35, -0.8, 0.45), fore: new THREE.Vector3(0.12, 0.3, 0.95), n: new THREE.Vector3(0, 0.5, -0.87) };
 const POSE_AWAY = { up: new THREE.Vector3(-0.45, -0.82, -0.32), fore: new THREE.Vector3(-0.18, 0.05, -0.98), n: new THREE.Vector3(-0.72, 0.22, -0.66) };
 const BOARD_H = 0.8;
@@ -24,9 +24,9 @@ function sprite(draw, size = 128) {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: t, depthTest: false })); s.renderOrder = 10; return s;
 }
 
-/** 戰術板的模型：正面是紙，背面是木板 */
+/** Clipboard model: paper on the front, wood on the back. */
 function makeBoard() {
-  // 板子正面：從遠處看不清楚，所以只畫一個大問號（真正的戰術要按住偷看才會放大顯示）
+  // Clipboard front: too small to read from a distance, so draw only a large question mark (hold to peek to enlarge the actual play).
   const c = document.createElement('canvas'); c.width = 128; c.height = 160; const x = ctx2d(c);
   x.fillStyle = '#f6efdc'; x.fillRect(0, 0, 128, 160); x.strokeStyle = 'rgba(48,64,94,.35)'; x.lineWidth = 3; x.strokeRect(14, 18, 100, 124);
   x.beginPath(); x.arc(64, 30, 26, 0, Math.PI); x.stroke();
@@ -45,7 +45,7 @@ export class Coach {
     this.arm = B('RightArm'); this.fore = B('RightForeArm'); this.hand = B('RightHand'); this.handRig = a.hands.find((hand) => hand.side === 'Right');
     this.handRest = this.hand.quaternion.clone(); this.armRest = this.arm.quaternion.clone(); this.foreRest = this.fore.quaternion.clone();
 
-    // 戰術板（拿在右手）：正面是紙，背面是木板
+    // Clipboard in the right hand: paper on the front, wood on the back.
     const board = this.board = makeBoard();
     this.glow = new THREE.Group(); this.glow.visible = false;
     this.glowMaterial = new THREE.MeshBasicMaterial({ color: 0x39d98a, transparent: true, opacity: 0.8, depthWrite: false, toneMapped: false });
@@ -65,11 +65,11 @@ export class Coach {
     const m = new THREE.Matrix4();
     this.qa.setFromRotationMatrix(m.lookAt(POSE_WATCH.n, ZERO, UP)); this.qb.setFromRotationMatrix(m.lookAt(POSE_AWAY.n, ZERO, UP));
 
-    // 地上的視線範圍
+    // Field of view on the floor.
     this.cone = new THREE.Mesh(new THREE.CircleGeometry(9, 24, -Math.PI / 2 - 0.42, 0.84), new THREE.MeshBasicMaterial({ color: 0xff4d5e, transparent: true, opacity: 0.25, depthWrite: false }));
     this.cone.rotation.x = -Math.PI / 2; this.cone.position.y = 0.03; a.root.add(this.cone);
 
-    // 頭上的標記：起疑＝黃色驚嘆號；背對＝綠色眼睛
+    // Overhead markers: suspicious = yellow exclamation mark; turned away = green eye.
     this.mark = sprite((y, S) => { y.fillStyle = '#ffd23a'; y.beginPath(); y.arc(S / 2, S / 2, S * 0.46, 0, 7); y.fill(); y.fillStyle = '#231a00'; y.font = `900 ${S * 0.8}px system-ui,sans-serif`; y.textAlign = 'center'; y.fillText('!', S / 2, S * 0.78); });
     this.eye = sprite((y, S) => {
       y.fillStyle = '#39d98a'; y.beginPath(); y.arc(S / 2, S / 2, S * 0.46, 0, 7); y.fill();
@@ -78,7 +78,7 @@ export class Coach {
     });
     for (const s of [this.mark, this.eye]) { s.position.set(0, 3.15, 0); s.scale.setScalar(0.01); a.root.add(s); }
 
-    // 板凳球員（他轉身講話的對象）
+    // Bench players (the people he turns to talk to).
     this.subs = subProtos.map((p, i) => { const s = new Actor(p, { height: 1.85, idle: 'clap' }); s.pos.set(9.6, 0, -8.7 + i * 3.4); s.yaw = s.tyaw = -Math.PI / 2; world.scene.add(s.root); return s; });
     this._a = new THREE.Vector3(); this._b = new THREE.Vector3(); this._d = new THREE.Vector3();
     this._handAnchor = new THREE.Vector3(); this._fingerCenter = new THREE.Vector3();
@@ -103,15 +103,15 @@ export class Coach {
       this.actor.root.visible = true; this.cone.visible = true; this.subs.forEach((s) => { s.root.visible = true; }); this.reset();
     }
   }
-  /** 現在偷看安不安全（轉身中、背對、起疑中都還不會被抓） */
+  /** Whether it is safe to peek now (turning, facing away, and suspicion are all safe). */
   get away() { return this.state !== 'watch'; }
   get sus() { return this.state === 'sus'; }
-  /** 新的一回合：正盯著你的話，最多再盯 sec 秒就轉身，每回合都有機會偷看 */
+  /** New round: if he is watching you, he will turn away within sec seconds; every round offers a chance to peek. */
   turnSoon(sec) { if (this.state === 'watch') this.t = Math.min(this.t, sec); }
-  /** 被抓之後：轉回來盯著你一陣子 */
+  /** After catching you: turn back and glare for a while. */
   glare(sec) { this.state = 'watch'; this.t = sec; this.actor.play('direct', { force: true }); }
 
-  /** 把骨頭轉到讓「骨頭 → 子骨頭」指向 dir（世界座標） */
+  /** Rotate the bone so the direction from it to its child points toward dir (world coordinates). */
   aim(bone, child, dir) {
     bone.getWorldPosition(this._a); child.getWorldPosition(this._b);
     this._q.setFromUnitVectors(this._b.sub(this._a).normalize(), dir);
@@ -120,7 +120,7 @@ export class Coach {
     bone.quaternion.copy(this._p.multiply(this._w)); bone.updateMatrixWorld(true);
   }
 
-  /** prog：比賽進度 0～1，越後面轉身越短、假動作越多。回傳 'tell'（開始起疑）、'turn'（轉身了）、'back'（轉回來了）或 null */
+  /** prog: match progress 0–1; later, turns are shorter and feints more frequent. Returns 'tell' (becomes suspicious), 'turn' (turns away), 'back' (turns back), or null. */
   update(dt, prog, authoritative = null) {
     const a = this.actor; let ev = null;
     if (this.keyart) {
@@ -152,14 +152,14 @@ export class Coach {
     this.bk += ((st === 'watch' ? 0 : 1) - this.bk) * Math.min(1, dt * 8);
     a.update(dt); for (const s of this.subs) s.update(dt);
 
-    // 右手：面向球場時把板子舉在胸前看；轉身時垂在身側，板子正面朝外
+    // Right hand: hold the board at chest height while facing the court; let it hang at the side, facing outward, when turned away.
     const k = this.bk, d = this._d;
-    // 右手臂每格從靜止姿勢重新瞄，不疊在講話動作上（不然手臂會跟著動作扭來扭去、看起來一直抖）
+    // Re-aim the right arm from its rest pose each frame instead of layering over the talking animation (otherwise it twists and jitters).
     this.arm.quaternion.copy(this.armRest); this.fore.quaternion.copy(this.foreRest); this.hand.quaternion.copy(this.handRest);
     a.root.updateMatrixWorld(true);
     this.aim(this.arm, this.fore, d.copy(POSE_WATCH.up).lerp(POSE_AWAY.up, k).normalize().applyAxisAngle(UP, a.yaw));
     this.aim(this.fore, this.hand, d.copy(POSE_WATCH.fore).lerp(POSE_AWAY.fore, k).normalize().applyAxisAngle(UP, a.yaw));
-    // 拿板子的手：手腕固定（不跟著講話動作亂揮），手指握緊一點
+    // Board-holding hand: keep the wrist fixed (not waving with the talking animation) and curl the fingers a little more.
     this.hand.quaternion.copy(this.handRest); this.hand.updateMatrixWorld(true); a.curlFingers(1.5);
     this.board.quaternion.copy(this.qa).slerp(this.qb, k);
     this.hand.getWorldPosition(this._handAnchor); a.root.worldToLocal(this._handAnchor);
@@ -171,13 +171,13 @@ export class Coach {
       this._fingerCenter.multiplyScalar(1 / this.handRig.ch.length);
       this._handAnchor.lerp(this._fingerCenter, 0.55);
     }
-    // 板緣卡在掌心與指根之間，板面在手掌前方；背對時由彎曲手指扣住上緣。
+    // The board edge sits between the palm and finger roots, with its face in front of the palm; when turned away, curled fingers grip the top edge.
     const boardUp = this._a.set(0, 1, 0).applyQuaternion(this.board.quaternion);
     const boardNormal = this._b.set(0, 0, 1).applyQuaternion(this.board.quaternion);
     this.board.position.copy(this._handAnchor).addScaledVector(boardUp, BOARD_H * 0.5 * (1 - 2 * k))
       .addScaledVector(boardNormal, 0.04);
 
-    // 訊號
+    // Signals.
     const cm = this.cone.material, pulse = 0.5 + 0.5 * Math.sin(now / 90);
     if (st === 'watch') { cm.color.setHex(0xff4d5e); cm.opacity = 0.26; } else if (st === 'sus') { cm.color.setHex(0xffd23a); cm.opacity = 0.25 + 0.3 * pulse; } else { cm.color.setHex(0x39d98a); cm.opacity = 0.12; }
     this.glow.visible = st === 'away';
@@ -190,14 +190,14 @@ export class Coach {
   }
 }
 
-/** 我方教練（就是玩家）：站在左邊線。偷看時會轉向對手教練、手搭在眉毛上張望 */
+/** Our coach (the player) stands on the left sideline. While peeking, he faces the opposing coach and shades his eyes to look. */
 export class UserCoach {
   constructor(world, proto) {
     const a = this.actor = new Actor(proto, { height: 2.35, idle: 'direct' });
     a.pos.set(-6.4, 0, -4.9); this.home = Math.atan2(6.4, -2.2); a.yaw = a.tyaw = this.home; world.scene.add(a.root);
     const B = (n) => a.model.getObjectByName(proto.R.bones[n].name);
     this.arm = B('RightArm'); this.fore = B('RightForeArm'); this.hand = B('RightHand'); this.k = 0; this.busy = 0;
-    // 連線時左手也拿戰術板（對手要偷看的就是這塊）；單人模式空手
+    // In online play, the left hand also holds the clipboard (the opponent peeks at this one); in single-player, it is empty.
     this.left = { arm: B('LeftArm'), fore: B('LeftForeArm'), hand: B('LeftHand') };
     this.leftRest = [this.left.arm, this.left.fore, this.left.hand].map((b) => b.quaternion.clone());
     this.board = makeBoard(); this.board.visible = false; a.root.add(this.board); this.bk = 0;
@@ -209,7 +209,7 @@ export class UserCoach {
     this._d = new THREE.Vector3();
   }
   setBoard(on) { this.board.visible = !!on; this.bk = 0; }
-  /** 平常把板子舉在胸前看；HUDDLE 轉身講戰術時垂在身側、正面朝外，這時候對手看得到 */
+  /** Normally hold the board at chest height; during a HUDDLE, turn and let it hang at the side, facing outward where the opponent can see it. */
   holdBoard(dt, huddling) {
     const a = this.actor, { arm, fore, hand } = this.left, [watch, away] = this.boardPose, d = this._d;
     this.bk += ((huddling ? 1 : 0) - this.bk) * Math.min(1, dt * 8);
@@ -223,7 +223,7 @@ export class UserCoach {
     this.board.position.copy(this._h).addScaledVector(d.set(0, 1, 0).applyQuaternion(this.board.quaternion), BOARD_H * 0.5 * (1 - 2 * this.bk))
       .addScaledVector(d.set(0, 0, 1).applyQuaternion(this.board.quaternion), 0.06);
   }
-  /** 得分歡呼、被抓懊惱：播一次，之後回到平常的指揮動作 */
+  /** Cheer after scoring or show frustration after being caught, then return to the usual directing pose. */
   react(name, sec) { this.actor.play(name, { once: true, ts: name === 'defeated' ? 1.6 : 1 }); this.busy = sec; }
   update(dt, peeking, huddling = false) {
     const a = this.actor;

@@ -145,7 +145,7 @@ test('World.update executes stop-track and celebration camera frames', () => {
   assert.ok(world.actors.every((a) => a.root.visible));
 });
 
-/** 只有手臂和頭的假骨架，用真的 Actor 方法 */
+/** Fake skeleton with only arms and a head, using the real Actor methods. */
 function boneActor(x, z, clip) {
   const add = (parent, px, py, pz) => { const o = new THREE.Object3D(); o.position.set(px, py, pz); parent.add(o); return o; };
   const a = Object.create(Actor.prototype), root = new THREE.Group(); root.position.set(x, 0, z);

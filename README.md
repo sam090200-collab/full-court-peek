@@ -8,6 +8,8 @@ A 150-second basketball game for an event booth. You are the coach. When the riv
 
 **[Play it in your browser](https://havenby.com.tw/peek/)** (keyboard, mouse or phone, nothing to install)
 
+**[Watch the 43-second trailer](https://youtu.be/8yTCK3xIT9o)**
+
 Made for the Cloud9 x JetBrains "Sky's The Limit" hackathon, Category 3: Event Mini Game.
 
 | | |

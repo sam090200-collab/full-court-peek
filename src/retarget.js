@@ -1,5 +1,5 @@
-// 把 fcp-anims.js 的動作資料套到任何人形骨架（Mixamo 命名或 Tripo/Unity 命名）上，產生 THREE.AnimationClip。
-// 資料存的是「相對 T-pose 的世界空間旋轉差」，所以目標骨架的靜止姿勢是 A-pose 或骨頭軸向不同都沒關係。
+// Apply the animation data in fcp-anims.js to any humanoid skeleton (Mixamo, Tripo, or Unity naming) to create THREE.AnimationClip instances.
+// Data stores world-space rotation differences relative to the T-pose, so the target skeleton may rest in an A-pose or use different bone axes.
 import * as THREE from 'three';
 
 const ALIAS = {
@@ -23,7 +23,7 @@ function data() {
   return DATA;
 }
 
-/** 找出骨架裡對應的骨頭。回傳 { Hips: Object3D, ... }（找不到的不放） */
+/** Find matching bones in the skeleton. Return { Hips: Object3D, ... }, omitting missing bones. */
 export function findBones(root) {
   const byName = {}; root.traverse((o) => { if (o.name && !byName[o.name]) byName[o.name] = o; });
   const out = {};
@@ -35,13 +35,13 @@ export function findBones(root) {
 }
 
 /**
- * 對 root（剛載入、還沒被縮放旋轉的 gltf.scene）算出所有動作的 AnimationClip。
+ * Build AnimationClip instances for root (a freshly loaded gltf.scene, before scaling or rotation).
  * @returns {{clips: Object<string, THREE.AnimationClip>, bones: Object, hipsH: number, height: number}}
  */
 export function retarget(root) {
   const { head, i16 } = data(), BN = head.bones, NB = BN.length, STRIDE = NB * 4 + 3;
   root.updateMatrixWorld(true);
-  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();   // 全部在 root 的座標裡算
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();   // Calculate everything in root coordinates.
   const rootQi = root.getWorldQuaternion(new THREE.Quaternion()).invert();
   const bones = findBones(root);
   const restQ = {}, restP = {};
@@ -49,7 +49,7 @@ export function retarget(root) {
     restQ[b] = bones[b].getWorldQuaternion(new THREE.Quaternion()).premultiply(rootQi);
     restP[b] = bones[b].getWorldPosition(new THREE.Vector3()).applyMatrix4(inv);
   }
-  // 每根骨頭的修正：把目標的靜止方向轉到來源 T-pose 的方向
+  // Per-bone correction: rotate the target rest direction to match the source T-pose direction.
   const C = {}, v = new THREE.Vector3(), s = new THREE.Vector3();
   for (const b of BN) {
     if (!bones[b]) continue;
@@ -58,7 +58,7 @@ export function retarget(root) {
     else if (c && bones[c] && head.restDir[b]) C[b] = new THREE.Quaternion().setFromUnitVectors(v.copy(restP[c]).sub(restP[b]).normalize(), s.fromArray(head.restDir[b]));
     else C[b] = (C[INHERIT[b]] || new THREE.Quaternion()).clone();
   }
-  // 每根骨頭往上找到最近的「有對應的」祖先；中間沒對應的節點用靜止旋轉
+  // Find the nearest matching ancestor for each bone; use rest rotations for unmatched nodes in between.
   const idx = {}; BN.forEach((b, i) => { if (bones[b]) idx[bones[b].uuid] = i; });
   const link = BN.map((b) => {
     const o = bones[b]; if (!o) return null;
@@ -68,7 +68,7 @@ export function retarget(root) {
       if (p === root) break;
       chain.premultiply(p.quaternion); p = p.parent;
     }
-    // 目標 = W_parent^-1 * W；W_parent = W(mp) * chain（mp<0 時 = chain，從 root 底下算起）
+    // Target = W_parent^-1 * W; W_parent = W(mp) * chain (when mp<0, use chain from below root).
     const pre = C[b].clone().multiply(restQ[b]);   // C * W_rest
     return { o, mp, chain, pre };
   });
@@ -93,7 +93,7 @@ export function retarget(root) {
         W[i].copy(q).multiply(L.pre);
         if (L.mp >= 0) pq.copy(W[L.mp]).multiply(L.chain); else pq.copy(L.chain);
         q.copy(pq).invert().multiply(W[i]);
-        // 相鄰影格取同一側，避免插值繞遠路
+        // Keep adjacent frames on the same quaternion hemisphere to avoid interpolation taking the long way around.
         const a = qv[i], o4 = f * 4;
         if (f > 0 && a[o4 - 4] * q.x + a[o4 - 3] * q.y + a[o4 - 2] * q.z + a[o4 - 1] * q.w < 0) { q.x = -q.x; q.y = -q.y; q.z = -q.z; q.w = -q.w; }
         a[o4] = q.x; a[o4 + 1] = q.y; a[o4 + 2] = q.z; a[o4 + 3] = q.w;
@@ -112,7 +112,7 @@ export function retarget(root) {
   return { clips, bones, hipsH, height: box.max.y - box.min.y, minY: box.min.y, box, restP, missing: BN.filter((b) => !bones[b]) };
 }
 
-/** 蒙皮模型在靜止姿勢下的實際範圍（Box3.setFromObject 對蒙皮模型不準），在 root 的座標裡 */
+/** Actual bounds of the skinned model at rest, in root coordinates (Box3.setFromObject is inaccurate for skinned models). */
 export function skinnedBounds(root, inv) {
   const box = new THREE.Box3(), v = new THREE.Vector3(), m = new THREE.Matrix4();
   const A = THREE.BufferAttribute.prototype, G = [A.getX, A.getY, A.getZ, A.getW];
@@ -125,7 +125,7 @@ export function skinnedBounds(root, inv) {
     for (let i = 0; i < pos.count; i += step) {
       v.fromBufferAttribute(pos, i);
       if (o.isSkinnedMesh && si) {
-        // 只用權重最大的那根骨頭：world = bone.matrixWorld * boneInverse * bindMatrix * v
+        // Use only the bone with the greatest weight: world = bone.matrixWorld * boneInverse * bindMatrix * v
         let best = 0, bw = -1;
         for (let k = 0; k < 4; k++) { const w = G[k].call(sw, i); if (w > bw) { bw = w; best = G[k].call(si, i); } }
         const bone = o.skeleton.bones[best]; if (!bone) continue;

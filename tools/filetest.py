@@ -1,4 +1,4 @@
-# 真的用 file:// 開 index.html（等於使用者雙擊），按空白鍵開始，看有沒有進到遊戲
+# Open index.html with file:// as if double-clicked by a user, press Space, and check that the game starts.
 import sys,json
 from playwright.sync_api import sync_playwright
 url=sys.argv[1]

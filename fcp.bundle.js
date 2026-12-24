@@ -3660,14 +3660,14 @@ float fcpLuma=dot(diffuseColor.rgb,vec3(0.2126,0.7152,0.0722));diffuseColor.rgb=
       transformed.yz = mat2(cos(crowdNod), sin(crowdNod), -sin(crowdNod), cos(crowdNod)) * transformed.yz;
       `:""}
       ${t==="hair"?`
-      // \u90E8\u4F4D\uFF1A0 \u982D\u9AEE\u30011 \u5305\u982D\u30012 \u9577\u9AEE\u30013 \u5E3D\u7C37\uFF1B\u9AEE\u578B\uFF1A0,1 \u77ED\u9AEE\u30012 \u5305\u982D\u30013 \u9577\u9AEE\u30014 \u68D2\u7403\u5E3D
+      // part: 0 hair, 1 bun, 2 long hair, 3 cap brim; style: 0,1 short, 2 bun, 3 long, 4 baseball cap
       transformed *= crowdHasHair * max(1.0 - step(0.5, crowdPart), 1.0 - step(0.5, abs(crowdStyle - crowdPart - 1.0)));`:""}
       ${n?`
       float crowdSignSway = sin(crowdPhaseNow) * (crowdIdle * 0.16 + crowdMatchedCheer * 0.26);
       transformed.xy = mat2(cos(crowdSignSway), -sin(crowdSignSway), sin(crowdSignSway), cos(crowdSignSway)) * transformed.xy;
       vCrowdUv = vec2((mod(crowdVariant, 3.0) + mix(0.025, 0.975, uv.x)) / 3.0, (2.0 - floor(crowdVariant / 3.0) + mix(0.025, 0.975, uv.y)) / 3.0);
       `:""}
-      // \u4F4D\u79FB\u653E\u5728\u65CB\u8F49\u4E4B\u5F8C\uFF1A\u8DF3\u8D77\u4F86\u6642\u624B\u81C2\u3001\u982D\u9AEE\u3001\u724C\u5B50\u624D\u6703\u8DDF\u8457\u8EAB\u9AD4\u8D70
+      // apply the offset after the rotation, so arms, hair and signs follow the body when a fan jumps
       transformed.y += crowdIdleBob + crowdJump;
       transformed.x += sin(crowdPhaseNow * 0.72) * crowdIdle * 0.035;
       ${t==="arms"?"vColor = mix(vColor, crowdSkin, crowdPart);":""}

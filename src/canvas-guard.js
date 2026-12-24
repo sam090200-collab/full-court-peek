@@ -1,7 +1,7 @@
 /**
- * 顯示卡重置（電腦睡眠、驅動程式重啟、GPU 程序當掉）時，瀏覽器會把所有 2D 畫布清空，
- * 用畫布做的貼圖（地板、看板、背號、戰術板）就會變成全黑。
- * 這裡登記每一張畫布，載入完成後備份像素，重置後再畫回去。
+ * When the GPU resets (computer sleep, driver restart, or GPU process crash), the browser clears all 2D canvases,
+ * turning canvas-based textures (floor, signs, jersey numbers, clipboard) completely black.
+ * Register each canvas here, back up its pixels after loading, and restore them after a reset.
  */
 const contexts = new Map();   // canvas → { ctx, copy }
 

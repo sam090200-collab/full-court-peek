@@ -1,4 +1,4 @@
-// 球場、球員、球，以及每一波攻守的演出。這裡不管規則和分數，只負責「演」。
+// Court/players/ball; no rules/scores.
 import { ctx2d, restoreCanvases } from './canvas-guard.js';
 import { PoseSmoother, damp, dampVector, glide } from './motion.js';
 import * as THREE from 'three';
@@ -92,7 +92,7 @@ export function separateFromBallCarrier(carrier, defenders, minDistance = MIN_CA
     const distance = Math.hypot(dx, dz);
     const direction = distance > 1e-5 ? [dx / distance, dz / distance] : [index % 2 ? -1 : 1, 0];
     if (defender.mv) {
-      // 終點要跟持球人「最後會站的位置」比，不是跟他跑到一半的位置比，不然防守者會被改到他背後
+      // Compare endpoints with where the ball carrier will finish, not where they are mid-run, or the defender may end up behind them.
       const cx = carrier.mv ? carrier.mv.x1 : carrier.pos.x, cz = carrier.mv ? carrier.mv.z1 : carrier.pos.z;
       const tx = defender.mv.x1 - cx, tz = defender.mv.z1 - cz;
       const targetDistance = Math.hypot(tx, tz);
@@ -113,9 +113,9 @@ export function separateFromBallCarrier(carrier, defenders, minDistance = MIN_CA
 const loader = new GLTFLoader();
 const GRADE_ENABLED = gradeEnabledFromSearch(typeof location === 'undefined' ? '' : location.search);
 
-/** 載入一個角色模型，並把所有動作套上去。之後用 Actor 複製出多個。 */
+/** Load a character model and apply all animations; Actor will clone it to create players. */
 export async function loadProto(name) {
-  // 直接雙擊 index.html 開的時候（file://）瀏覽器不准抓檔案，模型改從 assets/embedded.js 裡的 base64 讀
+  // When index.html is opened directly (file://), the browser blocks file requests; load models from base64 in assets/embedded.js instead.
   const emb = window.FCP_GLB && window.FCP_GLB[name];
   let g;
   if (emb) {
@@ -123,7 +123,7 @@ export async function loadProto(name) {
     g = await new Promise((ok, no) => loader.parse(u8.buffer, '', ok, no));
   } else g = await loader.loadAsync('assets/' + name + '.glb');
   const R = retarget(g.scene);
-  // Tripo 的材質帶金屬感，沒有環境貼圖時會整個變黑 → 一律改成不反光
+  // Tripo materials look metallic and turn black without an environment map, so make them non-reflective.
   g.scene.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material)) if ('metalness' in m) { m.metalness = 0; m.roughness = 0.85; } });
   return { scene: g.scene, R, modelName: name };
 }
@@ -133,7 +133,7 @@ export function playerHeight(modelName, modelHeightMultipliers = {}) {
 }
 
 /**
- * 角色材質：保留原本貼圖並加「輪廓光」（邊緣一圈亮光，讓角色從背景跳出來）。
+ * Character materials: retain the original textures and add rim lighting (a bright edge that makes characters stand out from the background).
  */
 export function look(proto, gradeEnabled = GRADE_ENABLED) {
   if (proto.look?.has(gradeEnabled)) return proto.look.get(gradeEnabled);
@@ -153,7 +153,7 @@ export function look(proto, gradeEnabled = GRADE_ENABLED) {
         sh.uniforms.fcpGrade = { value: gradeEnabled ? 1 : 0 };
         const mapChunk = THREE.ShaderChunk.map_fragment.replace('texture2D( map, vUv )', 'texture2D( map, vUv, 1.4 )');
         sh.fragmentShader = ('uniform vec3 fcpRim;uniform float fcpGrade;\n' + sh.fragmentShader).replace('#include <map_fragment>', mapChunk + '\nfloat fcpLuma=dot(diffuseColor.rgb,vec3(0.2126,0.7152,0.0722));diffuseColor.rgb=mix(diffuseColor.rgb,mix(vec3(fcpLuma),diffuseColor.rgb,1.45)*0.93,fcpGrade);');
-        // 輪廓光：越接近側面（法線跟視線垂直）越亮
+        // Rim light: brighter near the silhouette (where the normal is perpendicular to the view).
         sh.fragmentShader = sh.fragmentShader.replace('#include <output_fragment>', 'float fr=1.-clamp(dot(normalize(normal),normalize(vViewPosition)),0.,1.);outgoingLight+=fcpRim*pow(fr,3.)*.2;\n#include <output_fragment>');
       };
       m.customProgramCacheKey = () => 'fcp-char-uniforms';
@@ -164,7 +164,7 @@ export function look(proto, gradeEnabled = GRADE_ENABLED) {
   return map;
 }
 
-/** 描邊：用同一個骨架再畫一次模型，往法線方向撐開一點、只畫背面＝一圈深色線（呼應心宅標誌的素描線） */
+/** Outline: render the model again with the same skeleton, expand it slightly along the normals, and draw only the back faces for a dark border (matching the sketch lines in the Havenby logo). */
 export function outlineMat(thick) {
   const m = new THREE.MeshBasicMaterial({ color: 0x020306, side: THREE.BackSide });
   m.onBeforeCompile = (sh) => { sh.uniforms.fcpOl = { value: thick }; sh.vertexShader = 'uniform float fcpOl;\n' + sh.vertexShader.replace('#include <project_vertex>', '{vec4 fcpMv=modelViewMatrix*vec4(transformed,1.0);float fcpK=clamp(-fcpMv.z/9.0,0.22,1.0);transformed+=normalize(objectNormal)*fcpOl*fcpK;}\n#include <project_vertex>'); };
@@ -222,7 +222,7 @@ export function coverRig(actor, number) {
 
 const _cv = new THREE.Vector3(), _ax = new THREE.Vector3(), _ex = new THREE.Vector3();
 const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _q = new THREE.Quaternion(), _w = new THREE.Quaternion(), _p = new THREE.Quaternion(), _d = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
-/** 把骨頭轉到讓「骨頭 → 子骨頭」指向 dir（世界座標）。w：跟原本動作混合的比例 */
+/** Rotate the bone so the direction from it to its child points toward dir (world coordinates). w: blend amount with the original animation. */
 export function aimBone(bone, child, dir, w = 1) {
   bone.getWorldPosition(_a); child.getWorldPosition(_b);
   _q.setFromUnitVectors(_b.sub(_a).normalize(), dir);
@@ -231,19 +231,19 @@ export function aimBone(bone, child, dir, w = 1) {
   if (w >= 1) bone.quaternion.copy(_p); else bone.quaternion.slerp(_p, w);
   bone.updateMatrixWorld(true);
 }
-// 舉手（投籃、封阻）時兩隻手臂的方向（角色自己的座標：+Z 前、+X 左）
+// Arm directions when raising hands (for a shot or block), in character coordinates: +Z forward, +X left.
 const ARMS_UP = [['LeftArm', 'LeftForeArm', 'LeftHand', new THREE.Vector3(0.22, 0.8, 0.55), new THREE.Vector3(-0.06, 0.92, 0.38)], ['RightArm', 'RightForeArm', 'RightHand', new THREE.Vector3(-0.22, 0.8, 0.55), new THREE.Vector3(0.06, 0.92, 0.38)]];
 
-// 走路、跑步、滑步、帶球：實際播哪一個，每格依速度和方向決定
+// Walking, running, sliding, and dribbling: choose the animation each frame from speed and direction.
 const MOVE_CLIPS = new Set(['jog', 'run', 'runball', 'walkball', 'sideballL', 'sideballR', 'slideL', 'slideR']);
-/** 依移動速度（公尺／秒）、相對身體的方向（弧度，0 往前、正的往左）和是否正在運球，選移動動作 */
+/** Choose a movement animation from speed (meters/second), direction relative to the body (radians; 0 forward, positive left), and whether dribbling. */
 export function moveClip(speed, angle, handling) {
   const side = Math.abs(angle);
   if (handling) return side > 0.95 && side < 2.2 && speed < 2.2 ? (angle > 0 ? 'sideballL' : 'sideballR') : speed > 1.5 ? 'runball' : 'walkball';
   return side > 0.95 && side < 2.2 ? (angle > 0 ? 'slideL' : 'slideR') : side >= 2.2 ? 'jog' : speed > 2 ? 'run' : 'jog';
 }
 const CELEBRATIONS = ['happy', 'hop', 'pump', 'grooveA', 'chicken', 'spinhop', 'kicks', 'grooveB'], LETDOWNS = ['defeated', 'facepalm', 'throwarms'];
-/** 每個人分到不同的慶祝（或懊惱）動作；同一顆種子結果一樣，連線兩邊才會一致 */
+/** Assign each player a different celebration (or frustration) move; the same seed gives the same results on both online clients. */
 export function pickReactions(names, count, random = Math.random) {
   const pool = [...names], out = [];
   for (let i = 0; i < count; i++) { if (!pool.length) pool.push(...names); out.push(pool.splice(Math.floor(random() * pool.length), 1)[0]); }
@@ -268,16 +268,16 @@ export class Actor {
     model.traverse((o) => { if (o.isMesh) { o.material = Array.isArray(o.material) ? o.material.map(actorMaterial) : actorMaterial(o.material); o.frustumCulled = false; o.castShadow = true; } });
     if (number != null) createTrainingVest(model, { number, scale: s });
     const fit = new THREE.Group(); fit.scale.setScalar(s); fit.position.y = -proto.R.minY * s; fit.add(model);
-    // 描邊：基準粗細約 2.4 公分，近距離會依視線距離變細
+    // Outline: about 2.4 cm thick at the baseline, narrowing with viewing distance up close.
     fit.updateMatrixWorld(true); const ws = new THREE.Vector3(), skinned = []; model.traverse((o) => { if (o.isSkinnedMesh) skinned.push(o); });
     for (const o of skinned) { if (o.userData.skipOutline) continue; o.getWorldScale(ws); const ol = new THREE.SkinnedMesh(o.geometry, outlineMat(0.02 / (ws.x || 1))); ol.frustumCulled = false; ol.position.copy(o.position); ol.quaternion.copy(o.quaternion); ol.scale.copy(o.scale); o.parent.add(ol); ol.bind(o.skeleton, o.bindMatrix); }
-    // 手指：動作資料沒有手指，維持靜止姿勢會整隻手僵直張開 → 每格讓手指自然微彎
+    // Finger motion is absent from the animation data; leaving fingers at rest makes the hand stiff and spread, so curl them slightly each frame.
     const byName = {}; model.traverse((o) => { if (o.name) byName[o.name] = o; });
     const fb = (side, f, i) => byName['mixamorig' + side + 'Hand' + f + i] || byName['mixamorig:' + side + 'Hand' + f + i] || byName[side + '_' + f + SEG[i]];
     this.hands = ['Left', 'Right'].map((side) => {
       const hand = model.getObjectByName(proto.R.bones[side + 'Hand'].name), ch = FINGERS.map((f) => [1, 2, 3].map((i) => fb(side, f, i)));
       if (!ch.every((c) => c.every(Boolean))) return null;
-      for (const c of ch) for (const b of c) b.userData.rq = b.quaternion.clone();   // 手指的靜止姿勢（動作資料不會動手指，每格要從這裡重算，不然會越彎越多、一直抖）
+      for (const c of ch) for (const b of c) b.userData.rq = b.quaternion.clone();   // Finger rest pose (animations do not move fingers; recalculate from here each frame or they keep curling and jittering).
       return { side, hand, ch };
     }).filter(Boolean);
     this.curl = 1;
@@ -289,7 +289,7 @@ export class Actor {
     this.arms = ARMS_UP.map(([a, f, h, d1, d2]) => [model.getObjectByName(proto.R.bones[a].name), model.getObjectByName(proto.R.bones[f].name), model.getObjectByName(proto.R.bones[h].name), d1, d2]);
     this.pose = new PoseSmoother(Object.values(proto.R.bones).map((b) => model.getObjectByName(b.name)));
     this.turn = { value: 0, velocity: 0 }; this.vx = 0; this.vz = 0;
-    this.armsK = 0; this.armsT = 0;   // 舉手的程度（目前／目標）
+    this.armsK = 0; this.armsT = 0;   // Arm-raise amount (current/target).
     this.passPose = null;
     this._passChest = new THREE.Vector3(); this._passTarget = new THREE.Vector3(); this._passReceiver = new THREE.Vector3();
     this._passForward = new THREE.Vector3(); this._passSide = new THREE.Vector3();
@@ -297,7 +297,7 @@ export class Actor {
     this._passAxis = new THREE.Vector3(); this._passBend = new THREE.Vector3(); this._passDown = new THREE.Vector3(0, -0.35, 0); this._passEnd = new THREE.Vector3(); this._passDir = new THREE.Vector3();
     this._passPalm = new THREE.Vector3(); this._passAcross = new THREE.Vector3(); this._passFinger = new THREE.Vector3();
     this._passQuaternion = new THREE.Quaternion(); this._passWorldQuaternion = new THREE.Quaternion(); this._passParentQuaternion = new THREE.Quaternion();
-    // 頭在站好時的「上方」是哪個方向：投籃動作會把頭往後仰太多，大頭角色的脖子會像斷掉，要靠這個限制
+    // Direction of the head's "up" when standing: shots tilt it too far back, making big-headed characters look like their necks are broken, so limit the tilt.
     this.headBone = proto.R.bones.Head ? model.getObjectByName(proto.R.bones.Head.name) : null;
     if (this.headBone) { this.root.updateMatrixWorld(true); this.headUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.headBone.getWorldQuaternion(new THREE.Quaternion()).invert()); }
     this.mixer = new THREE.AnimationMixer(model);
@@ -308,7 +308,7 @@ export class Actor {
     this.play(idle, { fade: 0 });
     this.mixer.update(Math.random() * 2);
   }
-  /** 播動作。once：播一次停在最後一格；ts：速度 */
+  /** Play an animation. once: play once and hold the final frame; ts: playback speed. */
   play(name, { fade = 0.16, once = false, ts = 1, force = false } = {}) {
     if (this.curName === name && !once && !force) return;
     const clip = this.proto.R.clips[name]; if (!clip) return;
@@ -318,7 +318,7 @@ export class Actor {
     if (this.cur && this.cur !== a && fade > 0) { a.fadeIn(fade); this.cur.fadeOut(fade); } else if (this.cur && this.cur !== a) this.cur.stop();
     a.play(); this.cur = a; this.curName = name;
   }
-  /** 量站姿時鞋底實際多低，把整個人墊高，鞋子和描邊才不會陷進地板（每個模型差 1～5 公分） */
+  /** Measure how far the soles sit below the floor in the standing pose and raise the whole character so shoes and outlines do not sink into the floor (varies by 1–5 cm per model). */
   plantFeet() {
     const v = new THREE.Vector3(); let low = Infinity;
     this.root.updateMatrixWorld(true);
@@ -328,34 +328,34 @@ export class Actor {
       for (let i = 0; i < p.count; i += 2) { v.fromBufferAttribute(p, i); o.boneTransform(i, v); v.applyMatrix4(o.matrixWorld); if (v.y < low) low = v.y; }
     });
     if (Number.isFinite(low)) this.fit.position.y += THREE.MathUtils.clamp(this.root.position.y - low + 0.014, 0, 0.12);
-    // 記下站好時腳趾骨頭離地多高，之後每格拿來比
+    // Record toe-bone height above the floor while standing, for comparison each frame.
     this.root.updateMatrixWorld(true); this.fitY = this.fit.position.y;
     this.toes = ['LeftToeBase', 'RightToeBase'].map((b) => this.proto.R.bones[b] && this.model.getObjectByName(this.proto.R.bones[b].name)).filter(Boolean);
     this.toeY = this.toes.length ? Math.min(...this.toes.map((b) => b.getWorldPosition(v).y)) - this.root.position.y : 0;
   }
-  /** 滑步、蹲低的時候腳比站姿低，就把整個人墊高一點，鞋子不會陷進地板 */
+  /** If the feet are lower than in the standing pose during a slide or crouch, raise the whole character so the shoes do not sink into the floor. */
   keepFeetUp() {
     if (!this.toes?.length) return;
     this.fit.position.y = this.fitY; if (!MOVE_CLIPS.has(this.curName) && this.curName !== 'guard' && this.curName !== 'dribble') return; this.root.updateMatrixWorld(true);
     const low = Math.min(...this.toes.map((b) => b.getWorldPosition(_a).y)) - this.root.position.y;
     this.fit.position.y = this.fitY + THREE.MathUtils.clamp(this.toeY - low, 0, 0.12);
   }
-  /** 在 dur 秒內移動到 (x,z)。face：移動時一直面向的點（不給就面向前進方向） */
+  /** Move to (x,z) over dur seconds. face: point to face while moving (defaults to the direction of travel). */
   moveTo(x, z, dur, { face = null, loco = null, then = null, keep = false } = {}) {
-    // 還在跑的時候改方向：接著目前的速度走，不會頓一下
+    // If the direction changes while running, carry the current velocity forward so movement does not jerk.
     const carry = this.mv ? Math.min(1, 1.2 * Math.hypot(x - this.pos.x, z - this.pos.z) / (Math.max(0.01, dur) * Math.hypot(this.vx, this.vz) || 1)) : 0;
     this.mv = { x0: this.pos.x, z0: this.pos.z, vx: (this.vx || 0) * carry, vz: (this.vz || 0) * carry, x1: x, z1: z, t: 0, dur: Math.max(0.01, dur), face, then };
     const distance = Math.hypot(x - this.pos.x, z - this.pos.z), pace = distance / Math.max(0.01, dur), clips = this.proto?.R?.clips;
-    // 要跑一段路的時候，身體先轉向跑的方向，快到了才轉回來看籃框，不會側著身子飄過去
+    // For a longer run, face the direction of travel first, then turn back toward the hoop near the end instead of gliding sideways.
     this.mv.run = !!(clips?.run && face && !loco && pace > 1.7 && distance > 0.9);
-    // keep：只移動位置，不換動作（跳投、上籃時一邊跳一邊往前）
+    // keep: move the position without changing animations (move forward while jumping for a shot or layup).
     if (distance > 0.15 && !keep) this.play(loco || (clips?.run ? moveClip(pace, 0, this.handling) : this.loco), { ts: 1.15 });
   }
-  /** 正在運球 */
+  /** Whether this actor is currently dribbling. */
   get handling() { const b = this.ball; return !!b && b.owner === this && b.dribble && b.mode === 'held'; }
-  /** 目前動作照原始資料播放時，每秒前進幾公尺（依這個角色的腿長） */
+  /** Meters traveled per second when the current animation plays at its original speed, based on this character's leg length. */
   clipPace(name) { const c = this.proto?.R?.clips[name]; return c?.userData?.travel ? c.userData.travel * this.hipHeight / c.duration : name === 'jog' ? 2.1 : name === 'slideL' || name === 'slideR' ? 1.7 : 0; }
-  /** 跑步動作跟著實際速度和方向走：換動作、調快慢，腳才不會滑 */
+  /** Match running animations to actual speed and direction: switch clips and adjust playback speed to prevent foot sliding. */
   updateStride(dt) {
     if (!MOVE_CLIPS.has(this.curName)) return;
     const speed = Math.hypot(this.vx, this.vz); let angle = 0;
@@ -459,7 +459,7 @@ export class Actor {
       for (const [a, f, h, d1, d2] of this.arms) { aimBone(a, f, _d.copy(d1).normalize().applyAxisAngle(UP, this.yaw), this.armsK); aimBone(f, h, _d.copy(d2).normalize().applyAxisAngle(UP, this.yaw), this.armsK); }
     }
     if (this.passPose) { const p = this.passPose; p.extension += (p.targetExtension - p.extension) * Math.min(1, dt * 32); this.applyPassPose(); }
-    this.curlFingers(this.curl * (1 - 0.65 * this.armsK));   // 舉手（投籃、封阻）時手掌張開一點
+    this.curlFingers(this.curl * (1 - 0.65 * this.armsK));   // Open the palm slightly when raising the arms for a shot or block.
   }
   curlFingers(amt) {
     if (!this.hands.length) return;
@@ -468,32 +468,32 @@ export class Actor {
     this.root.updateMatrixWorld(true);
     const P = _a, across = _b, dir = _d, palm = _cv, axis = _ax;
     for (const H of this.hands) {
-      H.hand.getWorldPosition(P); H.ch[1][0].getWorldPosition(dir).sub(P).normalize();          // 手掌 → 中指根部
-      H.ch[3][0].getWorldPosition(across); H.ch[0][0].getWorldPosition(_ex); across.sub(_ex).normalize();   // 食指根部 → 小指根部
-      if (H.side === 'Right') palm.crossVectors(across, dir); else palm.crossVectors(dir, across);      // 掌心朝向
-      axis.crossVectors(dir, palm).normalize();                                                         // 往掌心彎的旋轉軸
+      H.hand.getWorldPosition(P); H.ch[1][0].getWorldPosition(dir).sub(P).normalize();          // Palm → base of middle finger.
+      H.ch[3][0].getWorldPosition(across); H.ch[0][0].getWorldPosition(_ex); across.sub(_ex).normalize();   // Base of index finger → base of pinky.
+      if (H.side === 'Right') palm.crossVectors(across, dir); else palm.crossVectors(dir, across);      // Palm-facing direction.
+      axis.crossVectors(dir, palm).normalize();                                                         // Rotation axis for curling toward the palm.
       for (const c of H.ch) for (let i = 0; i < 3; i++) {
         const b = c[i]; _q.setFromAxisAngle(axis, CURL[i + 1] * amt);
         b.getWorldQuaternion(_w).premultiply(_q); b.parent.getWorldQuaternion(_p).invert(); b.quaternion.copy(_p.multiply(_w)); b.updateMatrixWorld(true);
       }
     }
   }
-  /** 橫移到 (x,z)，一直面向 face：依方向用左／右滑步 */
+  /** Slide sideways to (x,z), always facing face; choose a left or right slide from the direction. */
   slideTo(x, z, dur, face) {
     const fx = face.x - this.pos.x, fz = face.z - this.pos.z, fl = Math.hypot(fx, fz) || 1, mx = x - this.pos.x, mz = z - this.pos.z, ml = Math.hypot(mx, mz) || 1;
-    const left = (mx * fz - mz * fx) / (fl * ml);   // >0 往自己的左邊
+    const left = (mx * fz - mz * fx) / (fl * ml);   // >0 means toward the actor's left.
     this.moveTo(x, z, dur, { face, loco: Math.abs(left) < 0.45 ? 'jog' : left > 0 ? 'slideL' : 'slideR', then: () => this.play(this.idle) });
   }
   handPos(out) { this.hand.getWorldPosition(out); return out; }
-  /** 頭離直立差幾度（弧度） */
+  /** Head's angular difference from upright, in radians. */
   headTilt() { return this.headBone ? _d.copy(this.headUp).applyQuaternion(this.headBone.getWorldQuaternion(_w)).angleTo(UP) : 0; }
-  /** 舉球投籃時球不能壓在自己臉上：太靠近大頭就往外推，兩隻手跟著球走 */
+  /** Keep the ball from pressing into the face during a shot: push it away from a large head and move both hands with it. */
   clearBallOfHead(ball) {
     if (!this.headBone || !SHOT_CLIPS.has(this.curName)) return;
     const size = this.height * this.root.scale.x, centre = _d.copy(this.headUp).applyQuaternion(this.headBone.getWorldQuaternion(_w)).multiplyScalar(size * 0.2).add(this.headBone.getWorldPosition(_a));
     const near = size * 0.235 + BALL_R, away = _ax.copy(ball).sub(centre), d = away.length();
     if (d >= near || d < 1e-4) return;
-    // 往面向的方向、稍微往上推，不要往旁邊歪
+    // Push forward in the facing direction and slightly upward, not sideways.
     away.multiplyScalar(1 / d).addScaledVector(_cv.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)), 0.8).normalize();
     ball.copy(centre).addScaledVector(away, near);
     const side = this._passSide.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
@@ -503,11 +503,11 @@ export class Actor {
       this.aimPassArm(arm, fore, hand, this._passTarget, side, sign);
     });
   }
-  /** 起跳、投籃時頭最多仰這麼多，超過的轉回來 */
+  /** Maximum head tilt during a jump or shot; rotate it back if it exceeds this limit. */
   levelHead(limit = HEAD_LIMIT) {
     if (!this.headBone || !SHOT_CLIPS.has(this.curName)) return;
     this.root.updateMatrixWorld(true);
-    const tilt = this.headTilt(); if (tilt <= limit) return;   // _d 是頭目前的上方，_w 是頭目前的方向
+    const tilt = this.headTilt(); if (tilt <= limit) return;   // _d is the head's current up direction; _w is its current orientation.
     _ax.crossVectors(_d, UP); if (_ax.lengthSq() < 1e-8) return;
     _w.premultiply(_q.setFromAxisAngle(_ax.normalize(), tilt - limit));
     this.headBone.quaternion.copy(this.headBone.parent.getWorldQuaternion(_p).invert().multiply(_w)); this.headBone.updateMatrixWorld(true);
@@ -533,8 +533,8 @@ export class Ball {
   attachToHand(actor, offset = new THREE.Vector3()) { this.hold(actor, false); this.handAttachment = { actor, offset: offset.clone() }; }
   gather(actor, dur) { this.mode = 'gather'; this.owner = actor; this.dribble = false; this.handAttachment = null; this.f = { p0: this.pos.clone(), t: 0, dur }; }
   /**
-   * 真人運球：動作資料記了每次手碰到球的時間和左右手，兩次之間球落地彈一次。
-   * 沒有這個資料的動作回傳 false，用原本的固定節奏。
+   * Realistic dribbling: animation data records when and which hand touches the ball; it bounces once between touches.
+   * Return false for animations without touch data and use the original fixed rhythm.
    */
   dribbleByTouch(a) {
     const touch = a.cur?.getClip?.().userData?.touch; if (!touch?.length || !a.leftHand) return false;
@@ -555,7 +555,7 @@ export class Ball {
     p.set(THREE.MathUtils.lerp(a.pos.x + from.x, end.x, k), BALL_R + ((k < 0.5 ? a.pos.y + from.y : end.y) - BALL_R) * (1 - (1 - fall) ** 1.35), THREE.MathUtils.lerp(a.pos.z + from.z, end.z, k));
     return true;
   }
-  /** 飛到 to（Vector3 或回傳 Vector3 的函式），dur 秒，arc 是弧線高度 */
+  /** Fly to to (a Vector3 or a function returning one) over dur seconds, with arc as the arc height. */
   fly(to, dur, arc, then, onProgress = null) { this.mode = 'fly'; this.f = { p0: this.pos.clone(), to, t: 0, dur, arc, then, onProgress }; this.owner = null; this.handAttachment = null; }
   free(vx, vy, vz) { this.mode = 'free'; this.owner = null; this.handAttachment = null; this.vel.set(vx, vy, vz); }
   update(dt) {
@@ -570,14 +570,14 @@ export class Ball {
         p.copy(a.hand.getWorldPosition(this._v)); a.hand.getWorldQuaternion(this._q);
         p.add(this._offset.copy(this.handAttachment.offset).applyQuaternion(this._q));
       } else if (!this.dribble && a.passPose && (a.passPose.kind === 'pass' || a.passPose.kind === 'receive')) p.copy(a.passBallPos(this._v));
-      else if (this.dribble && this.dribbleByTouch(a)) { /* 位置已經算好 */ }
+      else if (this.dribble && this.dribbleByTouch(a)) { /* Position already calculated. */ }
       else if (this.dribble) {
         const prev = Math.cos(this.ph); this.ph += dt * 7.2; const c = Math.cos(this.ph);
         if (prev * c < 0 && this.onBounce) this.onBounce();
         const top = Math.max(BALL_R + 0.25, h.y - 0.05);
         p.set(h.x + fx * 0.22, BALL_R + (top - BALL_R) * (1 - Math.abs(c)), h.z + fz * 0.22);
       } else { p.set(h.x + fx * 0.12, h.y + 0.06, h.z + fz * 0.12); a.clearBallOfHead?.(p); }
-      // 換手、接球：0.12 秒順過去，不要瞬間換位置
+      // Hand switch or catch: ease over 0.12 seconds instead of jumping to the new position.
       if (this.catchFrom && !this.handAttachment) {
         this.catchT += dt; const k = ease(this.catchT / 0.12);
         if (k >= 1 || this.catchFrom.distanceTo(p) > 3.5) this.catchFrom = null; else p.lerpVectors(this.catchFrom, p, k);
@@ -598,11 +598,11 @@ export class Ball {
   }
 }
 
-// ---------- 球場和觀眾：手繪水彩風（跟心宅角色的畫風、心宅標誌的素描線一致） ----------
-// 顏色照心宅 CIS：紙白、墨黑、霧天藍、窗燈黃、心宅桃紅
+// ---------- Court and crowd: hand-painted watercolor style, matching Havenby character art and the sketch lines of its logo ----------
+// Havenby CIS colors: paper white, ink black, misty sky blue, window-light yellow, and Havenby pink.
 const INK = '#2b2730', PAPER = '#faf8f3', MIST = '#c1cfd0';
 function rng(seed) { let s = seed; return () => ((s = (s * 16807) % 2147483647) / 2147483647); }
-/** 畫一條會微微抖動的線，重複兩次，像鉛筆打稿（線頭會超出一點點） */
+/** Draw a slightly wobbly line twice, like a pencil sketch (let the ends overshoot slightly). */
 function sketchLine(x, pts, R, w, color, passes = 2) {
   x.strokeStyle = color; x.lineCap = 'round'; x.lineJoin = 'round';
   for (let p = 0; p < passes; p++) {
@@ -613,7 +613,7 @@ function sketchLine(x, pts, R, w, color, passes = 2) {
   x.globalAlpha = 1;
 }
 function arcPts(cx, cy, r, a0, a1, n = 40) { const out = []; for (let i = 0; i <= n; i++) { const a = a0 + (a1 - a0) * i / n; out.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]); } return out; }
-/** 水彩的色塊：很淡的圓斑疊在一起 */
+/** Watercolor wash: layer very faint circular patches. */
 function wash(x, R, w, h, colors, n, rmin, rmax, alpha) {
   for (let i = 0; i < n; i++) {
     const cx = R() * w, cy = R() * h, r = rmin + R() * (rmax - rmin), g = x.createRadialGradient(cx, cy, 0, cx, cy, r);
@@ -627,28 +627,28 @@ function paperGrain(x, R, w, h, n, a) { for (let i = 0; i < n; i++) { x.fillStyl
 function courtTexture() {
   const S = 1024, c = document.createElement('canvas'); c.width = c.height = S; const x = ctx2d(c), R = rng(11);
   const X = (wx) => (wx + 8) / 16 * S, Z = (wz) => (wz + 14) / 16 * S, U = S / 16;
-  // 界外：霧天藍的紙
+  // Out of bounds: misty sky-blue paper.
   x.fillStyle = MIST; x.fillRect(0, 0, S, S); wash(x, R, S, S, ['#d5e0e0', '#aebfc2', '#e8eeec'], 40, 60, 200, 0.5);
-  // 木地板：暖色水彩，一條條木紋用淡淡的筆觸
+  // Wooden floor: warm watercolor, with each plank drawn as a faint brushstroke.
   const fx0 = X(-7), fz0 = Z(-13), fw = 14 * U, fh = 16 * U;
   x.fillStyle = '#e9bf8c'; x.fillRect(fx0, fz0, fw, fh);
   x.save(); x.beginPath(); x.rect(fx0, fz0, fw, fh); x.clip();
   wash(x, R, S, S, ['#f2d2a6', '#dca874', '#efc995', '#d49a62'], 90, 40, 160, 0.35);
   for (let px = fx0; px < fx0 + fw; px += U * 0.45) { x.globalAlpha = 0.18; x.fillStyle = R() < 0.5 ? '#b77b45' : '#fbe3c0'; x.fillRect(px, fz0, 1.5, fh); }
   x.globalAlpha = 1;
-  // 禁區：心宅桃紅的水彩
+  // Key: Havenby-pink watercolor.
   x.fillStyle = '#d9625c'; x.fillRect(X(-2.45), Z(-13), 4.9 * U, 5.8 * U); wash(x, R, S, S, ['#e47a70', '#c94f55'], 0, 30, 60, 0.4);
   x.save(); x.beginPath(); x.rect(X(-2.45), Z(-13), 4.9 * U, 5.8 * U); x.clip(); wash(x, R, S, S, ['#e8857a', '#c8505a', '#dd6f68'], 60, 20, 70, 0.45); x.restore();
-  // 中圈：窗燈黃
+  // Center circle: window-light yellow.
   x.fillStyle = 'rgba(255,214,120,.55)'; x.beginPath(); x.arc(X(0), Z(2), 1.8 * U, Math.PI, Math.PI * 2); x.fill();
   paperGrain(x, R, S, S, 9000, 0.05);
   x.restore();
-  // 場外地板改成深藍；先鋪底，再依相同亂數繪製完整球場線。
+  // Make the out-of-court floor dark blue; lay down the base, then draw the full court lines with the same random sequence.
   const edgeGap = U * 0.15, edgeWidth = U * 0.15, baselineY = Z(-13);
   x.fillStyle = '#16213D';
   x.fillRect(0, 0, X(-7) - edgeGap, S); x.fillRect(X(7) + edgeGap, 0, S - X(7) - edgeGap, S);
   x.fillRect(X(-7) - edgeGap, 0, X(7) - X(-7) + edgeGap * 2, baselineY - edgeGap);
-  // 白線＋墨線：先畫粗的白色，再畫細的墨色打稿線（線頭超出一點，像心宅標誌）
+  // White and ink lines: draw a thick white line first, then a thin ink sketch line with slightly overshooting ends, like the Havenby logo.
   const L = (pts) => { sketchLine(x, pts, R, 9, PAPER, 1); sketchLine(x, pts, R, 3.2, INK, 2); };
   const ext = 10;
   L([[X(-7) - ext, Z(-13)], [X(7) + ext, Z(-13)]]); L([[X(-7), Z(-13) - ext], [X(-7), Z(2) + ext]]); L([[X(7), Z(-13) - ext], [X(7), Z(2) + ext]]);
@@ -656,9 +656,9 @@ function courtTexture() {
   L(arcPts(X(0), Z(-7.2), 1.8 * U, 0, Math.PI));
   L([[X(-6.6), Z(-13)], [X(-6.6), Z(-10.2)]].concat(arcPts(X(0), Z(-11.6), 6.75 * U, Math.PI - 0.21, 0.21, 60)).concat([[X(6.6), Z(-10.2)], [X(6.6), Z(-13)]]));
   L(arcPts(X(0), Z(2), 1.8 * U, Math.PI, Math.PI * 2));
-  // 場中央的字：用墨色手寫感
+  // Center-court lettering: handwritten in ink.
   x.save(); x.translate(X(0), Z(-2.4)); x.rotate(-0.02); x.globalAlpha = 0.22; x.fillStyle = INK; x.font = '900 78px system-ui,sans-serif'; x.textAlign = 'center'; x.fillText('FULL-COURT PEEK', 0, 0); x.restore();
-  // 白色場外邊界線不覆蓋原本的場內邊線。
+  // Keep the white outer boundary lines from covering the existing inner court lines.
   x.fillStyle = '#ffffff';
   x.fillRect(X(-7) - edgeGap - edgeWidth, 0, edgeWidth, S); x.fillRect(X(7) + edgeGap, 0, edgeWidth, S);
   x.fillRect(X(-7) - edgeGap, baselineY - edgeGap - edgeWidth, X(7) - X(-7) + edgeGap * 2, edgeWidth);
@@ -666,17 +666,17 @@ function courtTexture() {
 }
 
 const FAN_SKIN = ['#ecd2bf', '#cc9f7c', '#8f6248', '#6a4a3b'], FAN_HAIR = ['#211d24', '#211d24', '#211d24', '#3b2b25', '#3b2b25', '#68432f', '#68432f', '#a98a5e', '#9aa3ac'];
-// 觀眾服裝：低彩度的灰藍、米、炭色當底，兩隊球迷只用壓暗的藍與磚紅，不跟球員搶注意力
+// Crowd clothing: use muted blue-gray, beige, and charcoal as the base; use only subdued blue and brick red for team fans so they do not compete with players.
 const FAN_HOME = '#40618f', FAN_RIVAL = '#96553f';
 const FAN_NEUTRAL = ['#6d7687', '#4d566a', '#8b8d92', '#a39c90', '#39425a', '#736c66', '#5d6f7a', '#b3aca0'];
-// 看台走道（貼圖座標 x）：把觀眾分成幾個區塊
+// Stand aisles (texture x coordinates): divide the crowd into sections.
 const AISLES = [214, 618, 1430, 1834], AISLE_HALF = 25;
-/** 每一排的位置與大小；貼圖、觀眾、座椅共用。 */
+/** Position and size of each row, shared by the texture, crowd, and seats. */
 const standRow = (row) => ({ y: 120 + row * 66, sc: 0.72 + row * 0.07 });
 const SIGN_CELL_W = 256, SIGN_CELL_H = 128;
 const SIGN_TEXT = ['GO HOME!', 'PEEK!', 'D-FENSE', '♥', 'SPLASH!', "LET'S GO", 'MVP', 'OPEN!', '★★★'];
 const SIGN_VARIANTS = [0, 1, 2, 4, 5];
-/** 九款獨立的手繪加油牌，同樣放進一張透明圖集。 */
+/** Nine distinct hand-drawn cheering signs, arranged in one transparent texture atlas. */
 function signAtlas() {
   const c = document.createElement('canvas'); c.width = SIGN_CELL_W * 3; c.height = SIGN_CELL_H * 3;
   const x = ctx2d(c), R = rng(89);
@@ -707,7 +707,7 @@ function faceTexture() {
   const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; return t;
 }
 
-/** 靜態看台階梯底圖與確定性的粉絲／牌子配置；所有觀眾均由立體 InstancedMesh 繪製。 */
+/** Static stand and stair backdrop with deterministic fan/sign placement; all spectators are rendered as 3D InstancedMesh objects. */
 function crowdTexture() {
   const W = 2048, H = 512, c = document.createElement('canvas'); c.width = W; c.height = H;
   const x = ctx2d(c), R = rng(7), F = rng(37), fans = [], signs = [];
@@ -722,7 +722,7 @@ function crowdTexture() {
       if (R() < 0.025) continue;
       const hy = y + (R() - 0.5) * 6, pick = F(), skin = FAN_SKIN[Math.floor(F() * FAN_SKIN.length)];
       const hair = F() < 0.06 ? null : FAN_HAIR[Math.floor(F() * FAN_HAIR.length)];
-      // 左半區多半是主隊球迷、右半區多半是客隊球迷，其餘穿便服
+      // Most fans on the left are home supporters, most on the right are away supporters, and the rest wear neutral clothes.
       const homeShare = px < W / 2 ? 0.42 : 0.08, rivalShare = px < W / 2 ? 0.08 : 0.42;
       const team = pick < homeShare ? 0 : pick < homeShare + rivalShare ? 1 : 2;
       const top = team === 0 ? FAN_HOME : team === 1 ? FAN_RIVAL : FAN_NEUTRAL[Math.floor(F() * FAN_NEUTRAL.length)];
@@ -732,7 +732,7 @@ function crowdTexture() {
         shade: 0.7 + row * 0.06, low: row % 2 === 0, sign: -1, raised, phase, speed });
     }
   }
-  // 走道階梯
+  // Aisle steps.
   for (const aisle of AISLES) {
     x.fillStyle = '#343f55'; x.fillRect(aisle - AISLE_HALF, 96, AISLE_HALF * 2, H - 96);
     for (let y = 96; y < H; y += 16.5) {
@@ -763,7 +763,7 @@ export function crowdMaterial(map, uniforms, kind) {
     transparent: isTransparent, vertexColors: kind === 'body', alphaTest: isTransparent ? 0.025 : 0, depthWrite: !isTransparent, side: THREE.DoubleSide });
   material.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, { crowdTime: uniforms.time, crowdIdle: uniforms.idle, crowdTeam: uniforms.team, crowdCheer: uniforms.cheer, crowdStrength: uniforms.strength });
-    // 顯示卡最多 16 個頂點屬性：每個部位只宣告自己用得到的
+    // GPUs support at most 16 vertex attributes; declare only those needed for each part.
     const own = { arms: 'attribute float crowdRaised;attribute float crowdSide;attribute vec3 crowdSkin;attribute float crowdPart;',
       hair: 'attribute float crowdHasHair;attribute float crowdStyle;attribute float crowdPart;attribute float crowdDarkHair;varying float vCrowdDarkHair;',
       sign: 'attribute float crowdVariant;' }[kind] || '';
@@ -786,14 +786,14 @@ export function crowdMaterial(map, uniforms, kind) {
       transformed.yz = mat2(cos(crowdNod), sin(crowdNod), -sin(crowdNod), cos(crowdNod)) * transformed.yz;
       ` : ''}
       ${kind === 'hair' ? `
-      // 部位：0 頭髮、1 包頭、2 長髮、3 帽簷；髮型：0,1 短髮、2 包頭、3 長髮、4 棒球帽
+      // part: 0 hair, 1 bun, 2 long hair, 3 cap brim; style: 0,1 short, 2 bun, 3 long, 4 baseball cap
       transformed *= crowdHasHair * max(1.0 - step(0.5, crowdPart), 1.0 - step(0.5, abs(crowdStyle - crowdPart - 1.0)));` : ''}
       ${isSign ? `
       float crowdSignSway = sin(crowdPhaseNow) * (crowdIdle * 0.16 + crowdMatchedCheer * 0.26);
       transformed.xy = mat2(cos(crowdSignSway), -sin(crowdSignSway), sin(crowdSignSway), cos(crowdSignSway)) * transformed.xy;
       vCrowdUv = vec2((mod(crowdVariant, 3.0) + mix(0.025, 0.975, uv.x)) / 3.0, (2.0 - floor(crowdVariant / 3.0) + mix(0.025, 0.975, uv.y)) / 3.0);
       ` : ''}
-      // 位移放在旋轉之後：跳起來時手臂、頭髮、牌子才會跟著身體走
+      // apply the offset after the rotation, so arms, hair and signs follow the body when a fan jumps
       transformed.y += crowdIdleBob + crowdJump;
       transformed.x += sin(crowdPhaseNow * 0.72) * crowdIdle * 0.035;
       ${kind === 'arms' ? 'vColor = mix(vColor, crowdSkin, crowdPart);' : ''}
@@ -813,7 +813,7 @@ export function crowdMaterial(map, uniforms, kind) {
   return material;
 }
 
-/** 把幾個小幾何併成一個，並記下每個頂點屬於哪個部位（crowdPart）。 */
+/** Merge several small geometries and record which part each vertex belongs to (crowdPart). */
 function mergeCrowdParts(list) {
   const position = [], normal = [], part = [];
   for (const [source, id] of list) {
@@ -828,7 +828,7 @@ function mergeCrowdParts(list) {
   return merged;
 }
 
-/** 有肩膀、腰身與領口的上半身；越靠座位越暗。 */
+/** Upper body with shoulders, waist, and neckline; shade it darker nearer the seats. */
 function crowdBodyGeometry() {
   const outline = [[0.15, -0.3], [0.175, -0.2], [0.17, -0.06], [0.2, 0.08], [0.195, 0.14], [0.14, 0.2], [0.075, 0.225], [0.07, 0.25]];
   const geometry = new THREE.LatheGeometry(outline.map(([px, py]) => new THREE.Vector2(px, py)), 12); geometry.scale(1.12, 1, 0.8);
@@ -841,7 +841,7 @@ function crowdBodyGeometry() {
   return geometry;
 }
 
-/** 立體看台：每排一道矮牆（遮住下半身）加上每人一張椅背，走道處斷開。 */
+/** 3D stands: a low wall per row to hide lower bodies, plus a seat back for each person, with gaps at the aisles. */
 export function crowdStands(assets, walls) {
   const blocks = [], seats = [], edges = [0, ...AISLES.flatMap((aisle) => [aisle - AISLE_HALF, aisle + AISLE_HALF]), assets.width];
   for (const wall of walls) {
@@ -913,20 +913,20 @@ export function crowdInstances(assets, uniforms, walls, quality = 'high') {
   };
   const bodyGeometry = crowdBodyGeometry();
   const headGeometry = new THREE.SphereGeometry(0.2, 14, 10); headGeometry.scale(1, 1.06, 0.98);
-  // 頭髮：後腦包覆、前面留出額頭；另外三個部位依髮型顯示
+  // Hair: cover the back of the head and leave the forehead clear; show the other three parts according to hairstyle.
   const scalp = new THREE.SphereGeometry(0.218, 14, 7, 0, TAU, 0, Math.PI * 0.56); scalp.rotateX(-0.5); scalp.translate(0, 0.012, -0.012);
   const bun = new THREE.SphereGeometry(0.085, 8, 6); bun.translate(0, 0.25, -0.05);
   const longHair = new THREE.SphereGeometry(1, 10, 8); longHair.scale(0.225, 0.27, 0.13); longHair.translate(0, -0.08, -0.11);
   const brim = new THREE.CylinderGeometry(0.165, 0.165, 0.025, 12, 1, false, -Math.PI / 2, Math.PI); brim.scale(1, 1, 1.05); brim.rotateX(0.12); brim.translate(0, 0.105, 0.13);
   const hairGeometry = mergeCrowdParts([[scalp, 0], [bun, 1], [longHair, 2], [brim, 3]]);
-  // 手臂：袖子加一隻膚色的手
+  // Arms: a sleeve with a skin-colored hand.
   const sleeve = new THREE.CapsuleGeometry(0.052, 0.2, 3, 8); sleeve.translate(0, -0.1, 0);
   const hand = new THREE.SphereGeometry(0.05, 8, 6); hand.translate(0, -0.265, 0);
   const armGeometry = mergeCrowdParts([[sleeve, 0], [hand, 1]]);
   const faceGeometry = new THREE.PlaneGeometry(0.38, 0.32, 8, 4);
   for (let i = 0; i < faceGeometry.attributes.position.count; i++) {
     const px = faceGeometry.attributes.position.getX(i), py = faceGeometry.attributes.position.getY(i);
-    faceGeometry.attributes.position.setZ(i, Math.sqrt(Math.max(0.004, 0.0462 - px * px - py * py)) - 0.235);   // 貼著臉的弧度
+    faceGeometry.attributes.position.setZ(i, Math.sqrt(Math.max(0.004, 0.0462 - px * px - py * py)) - 0.235);   // Curve the face mesh to fit against the head.
   }
   const signGeometry = new THREE.PlaneGeometry(1.8, 0.9);
   const armEntries = entries.flatMap((entry) => [{ ...entry, side: -1 }, { ...entry, side: 1 }]);
@@ -951,24 +951,24 @@ export function crowdInstances(assets, uniforms, walls, quality = 'high') {
   return crowd;
 }
 
-/** 防守站姿：壓低重心、張開手；沒有這段資料就用一般站姿 */
+/** Defensive stance: lower the center of gravity and spread the arms; use the usual stance if this clip is unavailable. */
 const stance = (a) => a.proto?.R?.clips?.guard ? 'guard' : 'ready';
 
 export class World {
   constructor(canvas, quality = 'high') {
     const r = this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
     r.outputEncoding = THREE.sRGBEncoding; r.toneMapping = THREE.NoToneMapping; r.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
-    // 顯示卡重置（睡眠、驅動重啟）後：環境光重算、陰影重畫。貼圖畫布從備份畫回去（canvas-guard.js）
+    // After a GPU reset (sleep or driver restart), rebuild environment lighting and shadows, and restore texture canvases from backups (canvas-guard.js).
     canvas.addEventListener?.('webglcontextrestored', () => this.restoreGpuResources());
     r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFSoftShadowMap;
     const sc = this.scene = new THREE.Scene(); sc.background = new THREE.Color('#1b2233').convertSRGBToLinear(); sc.fog = new THREE.Fog(sc.background.getHex(), 30, 60);
-    // 環境光：用一個虛擬的室內當反射來源，角色的明暗會比較柔和、有立體感
+    // Environment lighting: use a virtual interior as the reflection source for softer, more dimensional character shading.
     this.buildEnvironment();
     sc.add(new THREE.HemisphereLight(0xffffff, 0x54483c, 0.7));
     const d = new THREE.DirectionalLight(0xfff6ee, 1.25); d.position.set(-8, 12, 0); d.target.position.set(0, 0, -7); sc.add(d, d.target);
     d.castShadow = true; d.shadow.mapSize.set(2048, 2048); d.shadow.bias = -0.0004; d.shadow.normalBias = 0.03;
     Object.assign(d.shadow.camera, { left: -13, right: 13, top: 13, bottom: -13, near: 2, far: 40 }); d.shadow.camera.updateProjectionMatrix();
-    const back = new THREE.DirectionalLight(0x9fc4ff, 0.5); back.position.set(3, 7, -16); sc.add(back);   // 背光：從籃框那邊打過來，勾出角色輪廓
+    const back = new THREE.DirectionalLight(0x9fc4ff, 0.5); back.position.set(3, 7, -16); sc.add(back);   // Backlight from the hoop side to outline the characters.
     this.cam = new THREE.PerspectiveCamera(42, 16 / 9, 0.1, 100);
     this.cam.layers.enable(BLOOM_LAYER);
     this.camBase = { pos: new THREE.Vector3(0.4, 6.4, 6.0), at: new THREE.Vector3(0.9, 1.3, -7.6), fov: 46 };
@@ -977,7 +977,7 @@ export class World {
     this.keyartActive = false; this.keyartFixed = false; this.coverPoseState = createCoverPoseState();
     this.coverBallOffset = new THREE.Vector3(0, 0.04, 0.12);
     this.peekK = 0; this.shake = 0; this._at = new THREE.Vector3();
-    // 鏡頭導播：wide（喊戰術時的全景）、follow（跟球）、shot（球在空中，推近）、celebrate（切到得分／守住的人的特寫）
+    // Camera direction: wide (full court during play calls), follow (track the ball), shot (push in while the ball is airborne), celebrate (close-up of the scorer or defender).
     this.camMode = 'wide'; this.star = null; this.celA = 0; this.camT = 0; this.slow = 0; this.ts = 1;
     this.slowEffect = null; this.specialCamera = null; this._introFace = new THREE.Vector3(); this.intro = null; this.flameState = null; this.dunkState = null; this.specialMarkerVisibility = null; this.flameBloomLife = 0; this.flameBloomBase = 0;
     this.particlePool = createParticlePool(quality === 'low'); this.onSpecialComplete = null;
@@ -1022,33 +1022,33 @@ export class World {
     }
     this.crowdMeshes = crowdInstances(crowd, this.crowdUniforms, walls, this.crowdQuality);
     sc.add(...crowdStands(crowd, walls), ...this.crowdMeshes.parts);
-    // 籃架
+    // Hoop.
     this.buildHoop();
     const shockwave = this.shockwave = new THREE.Mesh(new THREE.RingGeometry(0.88, 1, 64), new THREE.MeshBasicMaterial({ color: 0xff9a32, transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide }));
     shockwave.rotation.x = -Math.PI / 2; shockwave.position.set(HOOP.x, 0.06, HOOP.z); shockwave.visible = false; shockwave.layers.enable(BLOOM_LAYER); sc.add(shockwave);
-    // 蓋火鍋／抄截碰到球時的手繪爆炸星星
+    // Hand-drawn impact star when a block or steal hits the ball.
     const hc = document.createElement('canvas'); hc.width = hc.height = 256; const hx = ctx2d(hc); hx.translate(128, 128); hx.lineJoin = 'round';
     const star = (r1, r2, fill, stroke) => { hx.beginPath(); for (let i = 0; i < 24; i++) { const r = (i % 2 ? r2 : r1) * (i % 4 === 0 ? 1 : i % 2 ? 1 : 0.84), a = i / 24 * TAU; hx.lineTo(Math.cos(a) * r, Math.sin(a) * r); } hx.closePath(); hx.fillStyle = fill; hx.fill(); if (stroke) { hx.lineWidth = 9; hx.strokeStyle = INK; hx.stroke(); } };
     star(118, 66, '#ffc22e', true); star(74, 42, '#ffffff', false);
     const ht = new THREE.CanvasTexture(hc); ht.encoding = THREE.sRGBEncoding;
     this.hitStar = new THREE.Sprite(new THREE.SpriteMaterial({ map: ht, transparent: true, depthTest: false, depthWrite: false }));
     this.hitStar.renderOrder = 12; this.hitStar.visible = false; this.hitStarLife = 0; sc.add(this.hitStar);
-    // 場邊的跑馬燈看板（文字由 setBoards 決定）
+    // Sideline scrolling boards (text is set by setBoards).
     const bc = this.boardCanvas = document.createElement('canvas'); bc.width = 2048; bc.height = 96;
     const bt = this.boardTex = new THREE.CanvasTexture(bc); bt.encoding = THREE.sRGBEncoding; bt.wrapS = THREE.RepeatWrapping; bt.repeat.x = 0.5;
     const bm = new THREE.MeshBasicMaterial({ map: bt });
     const led = (w, x, z, ry) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, 0.85), bm); m.position.set(x, 0.5, z); m.rotation.y = ry; sc.add(m); };
     led(15, 0, -13.75, 0); led(15, -7.75, -6.2, Math.PI / 2);
     this.setBoards(['FULL-COURT PEEK'], '#ffffff', '#0b1020');
-    // 進球時籃框噴出的彩帶
+    // Confetti bursting from the hoop on a score.
     const N = 120, fg = new THREE.BufferGeometry(); fg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3));
     this.fx = new THREE.Points(fg, this.fxMaterial); this.fx.frustumCulled = false; this.fx.layers.enable(BLOOM_LAYER);
     this.fxV = new Float32Array(N * 3); this.fxLife = 0; sc.add(this.fx);
-    // 對手板凳
+    // Opponent's bench.
     const bench = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.45, 5), new THREE.MeshLambertMaterial({ color: 0x0e1626 })); bench.position.set(10.0, 0.22, -7.0); sc.add(bench);
     const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.035, 5), new THREE.MeshLambertMaterial({ color: 0xff5a1f })); cushion.position.set(10.0, 0.45, -7.0); sc.add(cushion);
   }
-  /** 籃架：玻璃籃板＋白框、橘色瞄準框、下緣護墊、籃圈支架、菱形編織網、包護墊的支柱、上方的燈牌 */
+  /** Hoop assembly: glass backboard with white frame, orange target box, lower padding, rim supports, diamond-woven net, padded post, and overhead sign. */
   buildHoop() {
     const sc = this.scene, H = HOOP, zb = H.z - 0.58;
     const mat = (color, extra = {}) => new THREE.MeshLambertMaterial({ color, ...extra });
@@ -1059,25 +1059,25 @@ export class World {
     const glass = new THREE.Mesh(new THREE.PlaneGeometry(W, T), new THREE.MeshLambertMaterial({ color: 0xcfe6f2, transparent: true, opacity: 0.62, side: THREE.DoubleSide })); board.add(glass);
     for (const y of [-1, 1]) box(board, W + 0.1, 0.1, 0.09, 0, y * T / 2, 0, steel);
     for (const x of [-1, 1]) box(board, 0.1, T + 0.1, 0.09, x * W / 2, 0, 0, steel);
-    // 瞄準框：只有框線
+    // Target box: outline only.
     const sw = 0.66, sh = 0.5, sy = -0.16;
     for (const y of [-1, 1]) box(board, sw + 0.065, 0.065, 0.03, 0, sy + y * sh / 2, 0.03, orange);
     for (const x of [-1, 1]) box(board, 0.065, sh, 0.03, x * sw / 2, sy, 0.03, orange);
-    // 下緣護墊
+    // Lower padding.
     box(board, W + 0.16, 0.15, 0.17, 0, -T / 2 - 0.05, 0, pad);
     for (const x of [-1, 1]) box(board, 0.15, 0.36, 0.17, x * (W / 2 + 0.005), -T / 2 + 0.13, 0, pad);
-    // 上方燈牌
+    // Overhead sign.
     const lc = document.createElement('canvas'); lc.width = 256; lc.height = 112; const lx = ctx2d(lc);
     lx.fillStyle = '#10131c'; lx.fillRect(0, 0, 256, 112); lx.fillStyle = '#ffb52e'; lx.font = 'italic 900 76px system-ui,sans-serif'; lx.textAlign = 'center'; lx.textBaseline = 'middle'; lx.fillText('PEEK', 126, 60);
     const lt = new THREE.CanvasTexture(lc); lt.encoding = THREE.sRGBEncoding;
     box(board, 0.86, 0.42, 0.14, 0, T / 2 + 0.31, -0.02, ink); box(board, 0.08, 0.14, 0.06, 0, T / 2 + 0.08, -0.02, ink);
     const led = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.34), new THREE.MeshBasicMaterial({ map: lt })); led.position.set(0, T / 2 + 0.31, 0.052); board.add(led);
-    // 籃圈＋支架
+    // Rim and supports.
     const rim = this.rim = new THREE.Group(); rim.position.copy(H); sc.add(rim);
     const ring = new THREE.Mesh(new THREE.TorusGeometry(RIM_R, 0.042, 12, 40), orange); ring.rotation.x = Math.PI / 2; ring.castShadow = true; rim.add(ring);
     box(rim, 0.34, 0.05, 0.2, 0, -0.01, -0.49, orange); box(rim, 0.3, 0.24, 0.05, 0, -0.08, -0.55, orange);
     for (let i = 0; i < 12; i++) { const a = i / 12 * TAU, hook = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 6), steel); hook.position.set(Math.cos(a) * 0.42, -0.045, Math.sin(a) * 0.42); rim.add(hook); }
-    // 菱形編織網：左右兩組繩子交叉往下收
+    // Diamond-woven net: two sets of ropes cross and narrow toward the bottom.
     const net = this.net = new THREE.Group(); net.position.set(H.x, H.y - 0.05, H.z); sc.add(net);
     const cord = new THREE.MeshLambertMaterial({ color: 0xffffff, emissive: 0x8a8f98 }), LV = 6, N = 12, drop = 0.66;
     const at = (a, l) => { const k = l / LV, r = 0.41 - 0.19 * Math.sin(Math.min(1, k * 1.15) * Math.PI / 2) + 0.03 * k * k; return new THREE.Vector3(Math.cos(a / N * TAU) * r, -k * drop, Math.sin(a / N * TAU) * r); };
@@ -1085,7 +1085,7 @@ export class World {
       const pts = []; for (let l = 0; l <= LV; l++) pts.push(at(i + l * dir, l));
       net.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 14, 0.0125, 4, false), cord));
     }
-    // 支柱：底座、包護墊的立柱、兩根斜臂撐住籃板
+    // Post: base, padded upright, and two angled braces supporting the backboard.
     const zp = H.z - 1.72, top = H.y + 0.35;
     box(sc, 1.15, 0.16, 0.8, 0, 0.08, zp, navy);
     box(sc, 0.26, top, 0.26, 0, top / 2, zp, navy);
@@ -1093,7 +1093,7 @@ export class World {
     const strut = (y0, y1) => { const dz = zb - 0.06 - zp, dy = y1 - y0, L = Math.hypot(dz, dy); for (const x of [-0.16, 0.16]) box(sc, 0.09, 0.09, L, x, (y0 + y1) / 2, zp + dz / 2, navy, -Math.atan2(dy, dz)); };
     strut(top - 0.12, H.y + 0.78); strut(top - 0.75, H.y + 0.18);
   }
-  /** 看板上的字（會一直橫向捲動） */
+  /** Text on the boards (scrolls continuously sideways). */
   setBoards(texts, fg, bg) {
     const c = this.boardCanvas, x = ctx2d(c); x.fillStyle = bg; x.fillRect(0, 0, c.width, c.height);
     x.fillStyle = fg; x.font = '900 58px system-ui,sans-serif'; x.textBaseline = 'middle';
@@ -1109,7 +1109,7 @@ export class World {
       this.courtSponsorTexture.needsUpdate = true;
     }
   }
-  /** 籃框噴彩帶 */
+  /** Burst confetti from the hoop. */
   burst(color, random = Math.random) {
     const p = this.fx.geometry.attributes.position, v = this.fxV;
     for (let i = 0; i < p.count; i++) { p.setXYZ(i, HOOP.x, HOOP.y - 0.1, HOOP.z); const a = random() * TAU, r = 2 + random() * 5.2; v[i * 3] = Math.cos(a) * r; v[i * 3 + 1] = 2 + random() * 5; v[i * 3 + 2] = Math.sin(a) * r; }
@@ -1118,7 +1118,7 @@ export class World {
     if (this.usColor && scored === this.usColor.getHex()) this.crowdCheer('us', 1);
     else if (this.themColor && scored === this.themColor.getHex()) this.crowdCheer('them', 1);
   }
-  /** 建立兩隊各 3 人（兩隊用不同的角色） */
+  /** Create 3 players per team, using different characters for each team. */
   addTeams(usProtos, themProtos, usColor, themColor, modelHeightMultipliers = {}) {
     const mk = (team, color, i) => {
       const side = team ? 'them' : 'us', number = ONLINE_TEAM_NUMBERS[side][i];
@@ -1128,7 +1128,7 @@ export class World {
     };
     for (let i = 0; i < 3; i++) { this.us.push(mk(0, usColor, i)); this.them.push(mk(1, themColor, i)); }
     for (const a of this.actors) { a.play?.('ready', { force: true, fade: 0 }); a.update?.(0.01); a.plantFeet?.(); }
-    // 頭上的標記固定跟著藍主隊／橘客隊，只在本機席位的隊伍上標 YOU。
+    // Overhead markers stay with the blue home team and orange away team; mark YOU only on the local seat's team.
     const marker = (color, text, big) => {
       const cv = document.createElement('canvas'); cv.width = 128; cv.height = 128; const x = ctx2d(cv), hex = '#' + new THREE.Color(color).getHexString();
       const draw = (label) => {
@@ -1262,7 +1262,7 @@ export class World {
   resize(w, h) {
     this.renderer.setSize(w, h, false); this.cam.aspect = w / h; this.W = w; this.H = h;
     this.post.resize(w, h);
-    this.camZoom = Math.max(1, 1.7 / (w / h));   // 比較窄的螢幕把鏡頭拉遠
+    this.camZoom = Math.max(1, 1.7 / (w / h));   // Pull the camera back on narrower screens.
     this.cam.updateProjectionMatrix();
   }
   setQuality(quality) {
@@ -1469,7 +1469,7 @@ export class World {
     this.setSpecialMarkersVisible(false);
     const root = shooter.root, color = team === 'us' ? this.usColor : this.themColor;
     const start = shooter.pos.clone(); start.y = 0;
-    // 跳到肩膀和籃框差不多高：手短頭大，低於這個高度手就搆不到框
+    // Jump to roughly shoulder height relative to the hoop; with short arms and a large head, a lower target cannot reach the rim.
     const target = new THREE.Vector3(HOOP.x, Math.max(0.6, HOOP.y - shooter.height * 0.71), HOOP.z + RIM_R + 0.6);
     const back = new THREE.Vector3(start.x - target.x, 0, start.z - target.z), backLength = back.length();
     const takeoff = target.clone().add(backLength > 1e-6 ? back.multiplyScalar(Math.min(DUNK.takeoff, backLength) / backLength) : back);
@@ -1492,9 +1492,9 @@ export class World {
     shooter.mv = null; shooter.look = null; shooter.clearPassPose?.(); shooter.faceTo?.(null);
     if (start.distanceTo(takeoff) > 0.4) shooter.play?.('jog', { force: true, fade: 0.12, ts: 1.7 });
     if (this.aim) this.endAim();
-    // 過人
+    // Dribble move.
     const guard = (team === 'us' ? this.them : this.us)?.[lane];
-    // 不是讓開：連續變向把他晃倒。先假裝往一邊，他撲過去，再從另一邊爆衝
+    // Do not let the defender move aside: use consecutive direction changes to fake him out. Feint one way, make him lunge, then burst the other way.
     const side = lane === 2 ? -1 : 1, mid = start.clone().lerp(takeoff, 0.5);
     this.dunkState.guard = guard || null;
     this.dunkState.path = new THREE.CatmullRomCurve3([
@@ -1511,12 +1511,12 @@ export class World {
     onSpecialEvent?.('charge');
     return this.dunkState;
   }
-  /** 過人用真人動作：轉身、變向、連續變向隨機一種。連移動軌跡一起用，腳步才踩得準。沒有資料就回傳 null */
+  /** Choose a real dribble move (spin, crossover, or double crossover) and its travel path so the footwork matches; return null if data is missing. */
   pickDunkMove(shooter, side, start, takeoff, random) {
     const clips = shooter.proto?.R?.clips, kind = ['spin', 'burst', 'double'][Math.floor(random() * 3)];
     const gone = Math.hypot(takeoff.x - start.x, takeoff.z - start.z);
     if (!clips?.[kind + 'L']?.userData?.path || gone < 0.8) return null;
-    // 左右兩個版本，選真的往 side 那邊繞的（面向籃框時，動作的左邊是場上的 -x）
+    // Choose the left/right version that actually moves toward side (when facing the hoop, animation-left is court -x).
     const swing = (name) => clips[name].userData.path.reduce((m, p) => Math.abs(p[0]) > Math.abs(m) ? p[0] : m, 0);
     const name = Math.sign(swing(kind + 'L')) === -side ? kind + 'L' : kind + 'R', clip = clips[name];
     shooter.play(name, { force: true, once: true, fade: 0.1 }); shooter.cur?.setEffectiveTimeScale(0);
@@ -1527,7 +1527,7 @@ export class World {
     const scale = gone / last[1], x = THREE.MathUtils.lerp(path[i][0], path[i + 1][0], w) * scale, z = THREE.MathUtils.lerp(path[i][1], path[i + 1][1], w) * scale;
     return out.set(state.start.x + Math.sin(yaw) * z + Math.cos(yaw) * x, 0, state.start.z + Math.cos(yaw) * z - Math.sin(yaw) * x);
   }
-  /** 灌籃的光軌：一條跟著球走的緞帶，頭寬尾尖、越後面越淡 */
+  /** Dunk trail: a ribbon following the ball, wide at the head, pointed at the tail, and fading toward the back. */
   makeBallTrail() {
     const n = BALL_TRAIL.segments + 1, geometry = new THREE.BufferGeometry(), index = [];
     geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 6), 3));
@@ -1545,7 +1545,7 @@ export class World {
     while (trail.points.length && trail.time - trail.points[0].t > BALL_TRAIL.life) trail.points.shift();
     const { mesh, points } = trail; mesh.visible = points.length > 2 && trail.fade > 0;
     if (!mesh.visible) return;
-    // 重新取樣成平滑曲線：畫面張數低的時候也不會有折角
+    // Resample as a smooth curve so it has no sharp corners at low frame rates.
     const curve = new THREE.CatmullRomCurve3(points.map((o) => o.p)), n = BALL_TRAIL.segments, position = mesh.geometry.attributes.position, color = mesh.geometry.attributes.color;
     const at = new THREE.Vector3(), tangent = new THREE.Vector3(), view = new THREE.Vector3(), side = new THREE.Vector3(), eye = this.cam?.position || ORIGIN;
     for (let i = 0; i <= n; i++) {
@@ -1553,7 +1553,7 @@ export class World {
       side.crossVectors(tangent, view.subVectors(eye, at)); if (side.lengthSq() > 1e-8) side.normalize();
       const w = BALL_TRAIL.width * u ** 0.8, glow = 1.25 * u ** 1.25 * trail.fade;
       position.setXYZ(i * 2, at.x + side.x * w, at.y + side.y * w, at.z + side.z * w); position.setXYZ(i * 2 + 1, at.x - side.x * w, at.y - side.y * w, at.z - side.z * w);
-      // 琥珀色，靠近球的地方偏暖白
+      // Amber, shifting to warm white near the ball.
       for (const k of [0, 1]) color.setXYZ(i * 2 + k, glow, glow * (0.44 + 0.3 * u), glow * (0.1 + 0.34 * u * u));
     }
     position.needsUpdate = true; color.needsUpdate = true;
@@ -1563,17 +1563,17 @@ export class World {
     if (!state) return;
     const { shooter, lane } = state;
     if (stage === 'charge') {
-      // 整個灌籃只用一台跟拍的鏡頭，跟出手近景同一側，不切換、不越線
+      // Track the entire dunk with one camera on the same side as the shot close-up; do not cut or cross the line.
       this.specialCamera = { stage, targetKind: 'dunkTrack', target: shooter, fov: 44, rate: 9, side: lane === 2 ? -1 : 1, orbitProgress: 0, cut: true };
     } else if (this.specialCamera) this.specialCamera.stage = stage;
     this.camMode = 'special';
   }
-  /** 右手帶球：armK 0→1 從胸前往外劃一圈舉到頭頂，跟著身體一起轉 */
+  /** Right-hand dribble: as armK goes 0→1, sweep the ball outward from the chest and over the head while turning with the body. */
   updateDunk360Hand(state, armK = 1, slam = 0) {
     const { shooter, handTarget } = state, root = shooter.root, h = shooter.height, yaw = root.rotation.y, k = ease(armK);
     const right = THREE.MathUtils.lerp(0.2, 0.06, k) + Math.sin(k * Math.PI) * 0.42, up = THREE.MathUtils.lerp(h * 0.42, h + 0.3, k), front = THREE.MathUtils.lerp(0.34, 0.16, k);
     handTarget.set(root.position.x + Math.sin(yaw) * front - Math.cos(yaw) * right, root.position.y + up, root.position.z + Math.cos(yaw) * front + Math.sin(yaw) * right);
-    if (slam > 0) handTarget.lerp(state.slamPoint ||= new THREE.Vector3(HOOP.x, HOOP.y + 0.34, HOOP.z + 0.12), slam);   // 最後把球往框裡砸
+    if (slam > 0) handTarget.lerp(state.slamPoint ||= new THREE.Vector3(HOOP.x, HOOP.y + 0.34, HOOP.z + 0.12), slam);   // Finish by driving the ball into the hoop.
     shooter.setPassPose?.(handTarget, 'reach');
     root.updateMatrixWorld?.(true);
     shooter.applyPassPose?.();
@@ -1583,14 +1583,14 @@ export class World {
       this.ball.pos.x += Math.sin(yaw) * 0.12; this.ball.pos.z += Math.cos(yaw) * 0.12; this.ball.pos.y += 0.1 * k;
     } else this.ball.pos.copy(handTarget);
   }
-  /** 灌完兩手抓住框緣吊著：手固定在框上，身體的位置由手臂長度決定，框往下沉手就跟著沉 */
+  /** Hang from the rim with both hands after the dunk: keep hands fixed on the rim and position the body from arm length so it follows the rim as it drops. */
   hangOnRim(state) {
     const { shooter } = state, root = shooter.root, yaw = root.rotation.y, rim = this.rim.position;
     const front = this._hangFront ||= new THREE.Vector3(), side = this._hangSide ||= new THREE.Vector3(), grip = this._hangGrip ||= new THREE.Vector3(), fix = this._hangFix ||= new THREE.Vector3();
     front.set(Math.sin(yaw), 0, Math.cos(yaw)); side.set(Math.cos(yaw), 0, -Math.sin(yaw));
     shooter.clearPassPose(); root.updateMatrixWorld(true);
     const [left, right] = shooter.arms, reach = right[0].getWorldPosition(fix).distanceTo(right[1].getWorldPosition(this._v)) + this._v.distanceTo(right[2].getWorldPosition(grip));
-    fix.add(left[0].getWorldPosition(grip)).multiplyScalar(-0.5);                                       // 兩肩中點
+    fix.add(left[0].getWorldPosition(grip)).multiplyScalar(-0.5);                                       // Midpoint between the shoulders.
     fix.add(rim).addScaledVector(front, -RIM_R - reach * 0.9); fix.y -= 0.07;
     root.position.add(fix); root.updateMatrixWorld(true);
     shooter.arms.forEach(([arm, fore, hand], i) => {
@@ -1599,7 +1599,7 @@ export class World {
       shooter.aimPassArm(arm, fore, hand, grip, side, sign);
     });
   }
-  /** 身體動作由進度控制（不讓片段自己播完落地） */
+  /** Drive the body animation from progress instead of letting the clip play through to landing. */
   setDunkClip(state, f) {
     const a = state.shooter.actions?.runjump; if (!a) return;
     a.setEffectiveTimeScale(0); a.time = THREE.MathUtils.clamp(f, 0, 0.99) * a.getClip().duration;
@@ -1645,14 +1645,14 @@ export class World {
     state.onScore?.(); state.onSpecialEvent?.('impact');
     return true;
   }
-  /** 胯前變向運球：k 0→1，球從右手拍到左手、再拍回右手，每次都壓低過膝 */
+  /** Between-the-legs crossover: as k goes 0→1, bounce the ball from right hand to left and back, keeping it below the knees each time. */
   crossoverBall(actor, k) {
     if (k >= 1 || this.ball.owner !== actor) return;
     const swing = Math.cos(Math.max(0, k) * TAU), low = Math.abs(swing), yaw = actor.root.rotation.y, h = actor.height, side = swing * 0.42, front = 0.4;
     this.ball.pos.set(actor.pos.x - Math.cos(yaw) * side + Math.sin(yaw) * front, BALL_R + 0.03 + (h * 0.34 - BALL_R) * low * low, actor.pos.z + Math.sin(yaw) * side + Math.cos(yaw) * front);
     this.ball.catchFrom = null;
   }
-  /** 被晃倒的防守者：撲錯邊 → 重心不穩 → 往後跌坐 → 灌完才爬起來 */
+  /** Beaten defender: lunge the wrong way → lose balance → fall backward into a seated position → get up after the dunk. */
   updateBeatenGuard(dt) {
     const s = this.dunkState, g = s?.guard; if (!g || !s.guardFrom) return;
     s.guardT = (s.guardT || 0) + dt;
@@ -1670,7 +1670,7 @@ export class World {
     g.root.rotation.x = 0; g.root.rotation.z = 0; g.pos.y = 0; g.armsT = 0;
     for (const flat of [g.groundRing, g.shadow]) if (flat) flat.visible = true;
   }
-  /** 被假動作騙到：踉蹌一下（身體左右晃、手張開保持平衡） */
+  /** Fooled by a feint: stagger with a side-to-side sway and spread arms for balance. */
   stumble(actor, dir = 1) { if (actor?.root) { this.stumbles ||= new Map(); this.stumbles.set(actor, { t: 0, dir }); } }
   updateMoves(dt) {
     const c = this.crossover;
@@ -1692,7 +1692,7 @@ export class World {
     state.elapsed += rdt;
     if (state.stage === 'charge') {
       const k = THREE.MathUtils.clamp(state.elapsed / DUNK.drive, 0, 1);
-      // 0～0.28 假動作 → 0.62 變向穿過去 → 1 起跳點
+      // 0–0.28 feint → 0.62 crossover through → 1 takeoff point.
       const u = k < 0.28 ? k / 0.28 / 3 : k < 0.62 ? (1 + (k - 0.28) / 0.34) / 3 : (2 + (k - 0.62) / 0.38) / 3;
       const px = root.position.x, pz = root.position.z;
       if (k >= 1) root.position.copy(takeoff); else if (state.move) this.placeDunkMove(state, k, root.position); else state.path.getPoint(u, root.position);
@@ -1700,7 +1700,7 @@ export class World {
       if (this.specialCamera) this.specialCamera.orbitProgress = 0.35 * k;
       const vx = rdt > 0 ? (root.position.x - px) / rdt : 0;
       shooter.yaw = Math.atan2(HOOP.x - root.position.x, HOOP.z - root.position.z); shooter.tyaw = shooter.yaw; root.rotation.y = shooter.yaw;
-      // 身體跟著變向傾斜
+      // Lean the body with the direction change.
       state.lean = (state.lean || 0) + (THREE.MathUtils.clamp(-vx * Math.cos(shooter.yaw) * 0.1, -0.38, 0.38) - (state.lean || 0)) * Math.min(1, rdt * 16);
       root.rotation.z = state.lean * (1 - THREE.MathUtils.smoothstep(k, 0.8, 1));
       if (state.move) {
@@ -1733,15 +1733,15 @@ export class World {
       const hung = state.hangAt || target;
       if (settle) root.position.set(hung.x, hung.y * (1 - fallEase), hung.z + 0.35 * settle); else root.position.copy(target);
       root.rotation.y = state.spinStart + TAU; root.rotation.x = -swing; shooter.yaw = root.rotation.y; shooter.tyaw = shooter.yaw;
-      // 掛在籃框上晃一下，再放手落地；手慢慢放下來，落地動作接在後面
+      // Swing from the rim briefly, then release to land; lower the arms gradually and continue into the landing animation.
       this.setDunkClip(state, THREE.MathUtils.lerp(DUNK.air1, 0.95, settle));
       const ballAt = state.ballNow ||= new THREE.Vector3(); ballAt.copy(this.ball.pos);
       if (!settle && this.rim && shooter.arms?.length === 2) { this.hangOnRim(state); (state.hangAt ||= new THREE.Vector3()).copy(root.position); } else this.updateDunk360Hand(state, 1 - settle);
       this.ball.pos.copy(ballAt);
-      // 球先壓到框的正上方，再穿過網子，不會從框緣穿出去
+      // Bring the ball directly above the rim before dropping through the net, rather than passing through the rim's edge.
       const over = THREE.MathUtils.clamp(state.elapsed / 0.07, 0, 1), through = ease(THREE.MathUtils.clamp((state.elapsed - 0.05) / 0.17, 0, 1));
       this.ball.pos.copy(state.impactBallStart).lerp((state.overRim ||= new THREE.Vector3(HOOP.x, HOOP.y + 0.2, HOOP.z)), over).lerp(state.ballDropTarget, through);
-      const drop = Math.max(0, state.elapsed - 0.2);   // 穿過網子之後繼續往下掉
+      const drop = Math.max(0, state.elapsed - 0.2);   // Continue falling after passing through the net.
       this.ball.pos.y = Math.max(BALL_R, this.ball.pos.y - 4.9 * drop * drop);
       this.updateBallTrail(state.trail, rdt, false);
       this.specialCamera.orbitProgress = 1;
@@ -1755,7 +1755,7 @@ export class World {
     if (!state) { this.setSpecialMarkersVisible(true); return false; }
     const { shooter, saved } = state, root = shooter.root;
     this.resetBeatenGuard(); if (root.rotation) root.rotation.z = 0;
-    // 灌完就站在籃下（不瞬移回出手的地方）；中途取消才還原位置
+    // After a dunk, leave the player under the hoop instead of teleporting back to the shot location; restore position only if canceled mid-play.
     if (notify) { root.position.y = 0; root.rotation.x = 0; root.rotation.y = state.spinStart ?? saved.yaw; }
     else { root.position.copy(saved.position); root.rotation.copy(saved.rotation); }
     root.scale.copy(saved.scale); root.visible = saved.visible;
@@ -1800,7 +1800,7 @@ export class World {
     const off = [[-5.4, -7.2], [0, -4.6], [5.4, -7.2]], def = [[-4.3, -8.6], [0, -6.5], [4.3, -8.6]];
     return offense ? off : def;
   }
-  /** 讓兩隊跑到開球位置。off：'us' 或 'them' 進攻；dur：幾秒內到位 */
+  /** Move both teams to their opening positions. off: 'us' or 'them' on offense; dur: seconds to get there. */
   formation(off, dur, seed = null, instantBall = false) {
     const O = off === 'us' ? this.us : this.them, D = off === 'us' ? this.them : this.us, so = this.spots(true), sd = this.spots(false);
     const random = seed == null ? Math.random : seededRandom(seed);
@@ -1812,7 +1812,7 @@ export class World {
       o.idle = i === 1 ? 'dribble' : 'ready'; g.idle = stance(g); o.armsT = 0; g.armsT = 0; o.home = so[i]; g.home = sd[i];
       o.faceTo(HOOP); g.faceTo(o.pos);
       if (dur > 0) { 
-        // 跑回位置的時間看距離，不會用每秒 10 公尺衝刺
+        // Set the time to return based on distance instead of sprinting at 10 meters per second.
         const time = (a, spot) => Math.max(dur * (0.75 + 0.25 * random()), Math.min(1.8, Math.hypot(spot[0] - a.pos.x, spot[1] - a.pos.z) / 4.6));
         o.moveTo(so[i][0], so[i][1], time(o, so[i])); g.moveTo(sd[i][0], sd[i][1], time(g, sd[i]), { then: () => g.play(g.idle) }); }
       else { o.pos.set(so[i][0], 0, so[i][1]); g.pos.set(sd[i][0], 0, sd[i][1]); o.play(o.idle, { fade: 0 }); g.play(g.idle, { fade: 0 }); }
@@ -1825,7 +1825,7 @@ export class World {
     const line = (team, sign) => team.forEach((a, i) => {
       const order = 2 - i;
       a.mv = null; a.clearPassPose(); a.armsT = 0; a.faceTo(null);
-      // 從場內的邊線旁走進來（場邊看板在 x = -7.75，再外面就會穿牆）
+      // Walk in from the sideline inside the court (the sideline board is at x = -7.75; farther out would pass through the wall).
       a.pos.set(sign * (4.5 + order * 1.1), 0, -4.4);
       a.introPlan = { x: sign * (1.2 + order * 1.1), z: -4.4, start: (sign < 0 ? 0.05 : 1.85) + order * 0.1, dur: 1.45, started: false };
       a.play(a.idle === 'dribble' ? 'dribble' : 'ready', { force: true, fade: 0 });
@@ -1835,7 +1835,7 @@ export class World {
     this.setSpecialMarkersVisible(false);
     this.camMode = 'intro';
   }
-  /** 等教練下戰術的時候也不要站著不動：無球的人跑位、防守跟著滑步、持球的人左右帶一步 */
+  /** Keep players moving while the coach calls a play: off-ball players reposition, defenders slide along, and the carrier makes a small lateral dribble. */
   updateIdleLife(dt) {
     if (this.playing || this.intro || this.keyartActive || this.camMode !== 'wide' || !this.actors.length) return;
     const O = this.ball.owner?.team === 1 ? this.them : this.us, D = O === this.us ? this.them : this.us;
@@ -1849,12 +1849,12 @@ export class World {
     o.moveTo(o.home[0] + dx, o.home[1] + dz, 0.6, { face: HOOP });
     g.slideTo(g.home[0] + dx * 0.85, g.home[1] + dz * 0.5, 0.62, o.pos);
   }
-  /** 出手動作：真人跳投／上籃，出手的那一格剛好對到 lead 秒之後；沒有資料就用舊動作 */
+  /** Shot animation: use a real jump shot or layup and align its release frame with lead seconds; use the fallback animation if unavailable. */
   playShot(actor, real, plain, lead, ts) {
     if (actor.proto?.R?.clips?.[real]) actor.play(real, { once: true, fade: 0.08, ts: THREE.MathUtils.clamp(0.4 / Math.max(0.1, lead), 0.6, 1.8) });
     else actor.play(plain, { once: true, fade: 0.08, ts });
   }
-  /** 進球或守成之後的反應：贏的每個人慶祝動作都不同，輸的也各自懊惱 */
+  /** After a score or defensive stop, give each winner a different celebration and each loser a different frustrated reaction. */
   react(winners, losers, star, random = Math.random) {
     const rnd = typeof random === 'function' ? random : Math.random, rich = (a, name) => a.proto?.R?.clips?.[name];
     const good = pickReactions(CELEBRATIONS, winners.length, rnd), bad = pickReactions(LETDOWNS, losers.length, rnd);
@@ -1892,7 +1892,7 @@ export class World {
     if (notify) s.onDone?.();
     return true;
   }
-  /** 讓這隊的持球者（中路 #7/#8）拿球；本來就在他手上就不動，回傳有沒有改 */
+  /** Give this team's ball carrier (middle-lane #7/#8) the ball; do nothing if they already have it, and return whether ownership changed. */
   holdCarrier(team) {
     const carrier = (team === 'them' ? this.them : this.us)[1];
     if (!carrier || (this.ball.owner === carrier && this.ball.mode === 'held')) return false;
@@ -1914,7 +1914,7 @@ export class World {
     this.clearShotFocus();
     this.shotFocus = { actor, scale: actor.root.scale.clone(), amount: 0, target: 1 };
   }
-  /** 出手／防守計時：鏡頭直接切到近景。kind：'shoot' 看出手的人；'block' 看防守者和出手的人 */
+  /** Shot/defense timing: cut straight to a close-up. kind: 'shoot' shows the shooter; 'block' shows the defender and shooter. */
   aimAt(kind, lane, team = 'us') {
     const O = team === 'us' ? this.us : this.them, D = team === 'us' ? this.them : this.us, side = lane === 2 ? -1 : 1;
     this.aim = { kind, shooter: O[lane] || O[1], guard: D[lane] || D[1], passer: O[1], side, cut: true };
@@ -1952,7 +1952,7 @@ export class World {
     const state = this.offensePlay = { plannedLane, openLane, window, on, three, team, round: options.round, seed: options.seed, guarded: !!options.guarded, online: !!options.online, trace: !!options.trace, tolerance: options.tolerance || 0, random: options.seed == null ? Math.random : seededRandom(options.seed), autoPass: options.autoPass !== false, stage: 'pass', passRequested: false, shotAnimationStarted: false, shotAnimationDone: false, shotCallbacks: [] };
     if (state.trace) console.info('[online:world] tactic started', { round: state.round, team, plannedLane, openLane, window, seed: options.seed, autoPass: state.autoPass });
     const receiver = offense[openLane], defender = defense[openLane], ax = LANE_X[openLane];
-    // 空檔是打出來的，不是防守讓開：中路持球過人；兩側開後門切到他背後，三分則是假切再拉出去
+    // Create the opening instead of having the defender step aside: crossover with the middle carrier, cut behind the defender from the wings, or fake a cut and pull out for a three.
     state.move = openLane === 1 ? 'crossover' : three ? 'stepback' : 'backdoor';
     offense.forEach((a, i) => {
       a.idle = i === 1 ? 'dribble' : 'ready'; a.faceTo(HOOP);
@@ -1964,10 +1964,10 @@ export class World {
       offense.forEach((a, i) => { if (i !== 1 && i !== plannedLane) a.moveTo(i === 1 ? -2.4 : LANE_X[i] * 1.2, i === 1 ? -5.6 : -9.0, 1.1, { face: HOOP }); });
       defense.forEach((a, i) => { if (i !== openLane) a.slideTo(offense[i].pos.x * 0.9, offense[i].pos.z - 0.4, 0.75, offense[i].pos); });
     });
-    // 持球的人邊運球邊往空檔那邊帶一步，防守跟著動
+    // Have the ball carrier dribble a step toward the open lane while the defender follows.
     if (openLane !== 1 && offense[1].proto?.R?.clips?.run) this.at(0.22, () => { if (!state.passRequested) { offense[1].moveTo(Math.sign(ax) * 0.6, -4.7, 0.5, { face: HOOP }); defense[1].slideTo(Math.sign(ax) * 0.5, -6.3, 0.5, offense[1].pos); } });
     if (!state.guarded) {
-      // 前戲：防守先貼上來。開後門前往外要球，他跟出來擋傳球路線；拉三分前先往裡切，他跟著往裡退
+      // Setup: the defender closes in first. Before a backdoor cut, move out to ask for the ball and draw him across the passing lane; before a three, cut inward so he retreats with you.
       const setup = Math.max(0.06, window.start - 0.42);
       this.at(setup, () => {
         if (state.passRequested) return;
@@ -1979,7 +1979,7 @@ export class World {
     if (!state.guarded) this.at(window.start, () => {
       if (!state.passRequested) {
         this.setOpenLane(openLane, team);
-        // 防守者撲錯邊、踉蹌一下，再回頭追
+        // The defender lunges the wrong way, stumbles, then turns to chase.
         const wrong = openLane === 1 ? (window.start * 100 % 2 < 1 ? -1 : 1) : Math.sign(ax);
         if (openLane === 1) {
           const carrier = offense[1], move = wrong > 0 ? 'doubleR' : 'doubleL';
@@ -1987,11 +1987,11 @@ export class World {
           else this.crossover = { actor: carrier, t: 0 };
           defender.slideTo(carrier.pos.x + wrong * 1.15, carrier.pos.z - 0.75, 0.34, receiver.pos);
         } else if (state.move === 'backdoor') {
-          // 他還在搶傳球路線，人已經從背後切到籃下
+          // While he is still contesting the passing lane, the player cuts behind him to the basket.
           receiver.moveTo(ax * 0.5, -9.2, 0.5, { face: HOOP }); defender.slideTo(ax * 0.7, -5.4, 0.34, offense[1].pos);
           this.at(this.playT + 0.5, () => { if (this.offensePlay === state && state.stage !== 'shot') defender.moveTo(ax * 0.74, -7.9, 0.7, { face: receiver.pos }); });
         } else {
-          // 他往籃下退，人已經拉回三分線
+          // While he retreats toward the basket, the player pulls back to the three-point line.
           receiver.moveTo(ax * 0.98, -7.3, 0.42, { face: HOOP }); defender.slideTo(ax * 0.5, -9.7, 0.36, receiver.pos);
           this.at(this.playT + 0.55, () => { if (this.offensePlay === state && state.stage !== 'shot') defender.moveTo(ax * 0.72, -8.5, 0.6, { face: receiver.pos }); });
         }
@@ -2040,7 +2040,7 @@ export class World {
       });
       this.at(this.playT + 0.26, () => {
         from.clearPassPose();
-        // 傳完球就跑位，不要站在原地對空氣運球；他的防守者跟著滑過去
+        // Reposition after passing instead of dribbling in place; his defender slides along with him.
         from.idle = 'ready'; from.moveTo(-Math.sign(LANE_X[lane]) * 1.5, -6.7, 0.75, { face: HOOP });
         const mark = (state.team === 'us' ? this.them : this.us)[1]; mark?.slideTo?.(-Math.sign(LANE_X[lane]) * 1.1, -7.9, 0.8, from.pos);
       });
@@ -2126,7 +2126,7 @@ export class World {
       ball.hold(shooter, special === 'dunk360');
     });
     const stuffShot = () => {
-      state.shotCompletionAt = Infinity;   // 等特寫演完才收尾
+      state.shotCompletionAt = Infinity;   // Wait for the close-up to finish before ending the play.
       this.beginStop({ kind: 'stuffed', shooter, guard, lane, on, onDone: () => scheduleCompletion(0) });
     };
     const finishShot = () => {
@@ -2235,9 +2235,9 @@ export class World {
     return started;
   }
   /**
-   * 演一波進攻。off：誰進攻；lane：打哪一路（0 左 1 中 2 右）；scored：有沒有進；three：這波是不是三分球
-   * on(type, how)：'pass'、'score'、'stop' 發生時通知外面；timedDefense 會在對手起跳時等待結果
-   * 每次會隨機挑一種打法：切入上籃、急停跳投、空切接高吊球、三分球；守住的方式也有三種。
+   * Stage an offensive possession. off: which team is attacking; lane: which lane (0 left, 1 middle, 2 right); scored: whether it scores; three: whether this is a three-pointer.
+   * on(type, how): notify the caller when 'pass', 'score', or 'stop' occurs; timedDefense waits for the result when the opponent jumps.
+   * Randomly choose a play: driving layup, pull-up jumper, cut for a lob, or three-pointer; there are also three ways to defend.
    */
   runPlay(off, lane, scored, on, three, forcedHow, timedDefense = false, timedThree = false, random = Math.random, notifyPass = true) {
     const O = off === 'us' ? this.us : this.them, D = off === 'us' ? this.them : this.us, ball = this.ball;
@@ -2320,12 +2320,12 @@ export class World {
       this.defenseTiming = { resolve: (result) => { this.defenseTiming = null; finishTiming(result); } };
       on('block-window');
     });
-    // 沒球的人往兩邊拉開；防守的人滑步跟著
+    // Off-ball players spread out to the sides; defenders slide to follow.
     for (let i = 0; i < 3; i++) if (i !== lane) {
       const o = O[i], tx = i === 1 ? -side * 2.4 : LANE_X[i] * 1.2, tz = i === 1 ? -5.6 : -9.0;
       this.at(0.3, () => { if (!(kind === 'cut' && i === 1)) o.moveTo(tx, tz, 1.3, { face: HOOP }); D[i].slideTo(tx * 0.82, tz - 1.5, 1.4, o.pos); });
     }
-    // 得分時：防守者先貼上去，被騙一步才落後，然後在後面追（不是自己讓開）
+    // On a score, the defender closes in first, gets faked out and falls behind, then chases (rather than stepping aside).
     const fooled = (t, spot, tRel) => {
       this.at(t, () => { if (kind === 'cut') G.slideTo(ax * 0.84, -6.1, 0.4, H.pos); else G.slideTo(A.pos.x * 0.9, A.pos.z - 1.05, 0.34, A.pos); });
       const beat = kind === 'cut' ? 0.55 : Math.max(0.5, tRel - (kind === 'drive' ? 1.1 : 0.62));
@@ -2346,7 +2346,7 @@ export class World {
         this.at(t0, () => { A.idle = 'ready'; A.moveTo(spot[0], spot[1], 1.2, { then: () => {} }); });
         tJump = t0 + 1.08;
       } else {
-        // 空切：人先跑到籃下，再接高吊球
+        // Cut: run to the basket first, then receive a lob.
         this.at(0.1, () => { A.idle = 'ready'; A.moveTo(spot[0], spot[1], 1.05, { then: () => {} }); });
         if (how === 'steal' && !timed) { this.at(0.25, () => G.moveTo(ax * 0.45, -8.2, 0.7, { face: H.pos })); pass(0.75, H, G, 0.45, 1.3, () => {}, true); stolen(1.2); return; }
         pass(0.72, H, A, 0.45, 1.4, () => ball.hold(A, false));
@@ -2361,7 +2361,7 @@ export class World {
       } else if (scored) { fooled(0.12, spot, tRel); score(tRel, 0.3, 0.45); }
       else { this.at(0.12, () => G.moveTo(ax * 0.22, -10.9, tJump - 0.3, { face: A.pos, then: () => {} })); this.at(tRel - 0.8, () => { G.play('jump', { once: true, fade: 0.1, ts: 1.25 }); G.armsT = 1; }); swat(tRel, new THREE.Vector3(ax * 0.26, 2.9, -10.45)); }
     } else {
-      // 跳投：急停中距離，或在三分線外接球就投
+      // Jump shot: pull up from mid-range or catch and shoot from beyond the three-point line.
       const t0 = wing ? 0.5 : 0.15, far = kind === 'three';
       const spot = far ? [A.pos.x, A.pos.z] : [ax * 0.62, wing ? -8.9 : -7.6];
       if (wing) pass(0.05, H, A, 0.4, 0.5);
@@ -2376,7 +2376,7 @@ export class World {
       } else if (scored) { fooled(0.12, spot, tRel); score(tRel, dur, arc); }
       else if (how === 'block') { this.at(0.1, () => G.moveTo(gx, gz, tJump - 0.05, { face: A.pos, then: () => {} })); this.at(tRel - 0.62, () => { G.play('jump', { once: true, fade: 0.1, ts: 1.35 }); G.armsT = 1; }); swat(tRel + 0.06, new THREE.Vector3(gx, 3.0, gz)); }
       else {
-        // 手舉高干擾，球打到籃框彈出來
+        // Raise a hand to contest; the ball hits the rim and bounces out.
         this.at(0.1, () => G.moveTo(gx, gz, tJump, { face: A.pos, then: () => { G.play('ready'); G.armsT = 1; } }));
         this.at(tRel, () => { this.focusShot(A); this.camMode = 'shot'; this.setSlow(0.45, 0.22); });
         this.at(tRel, () => ball.fly(new THREE.Vector3(HOOP.x + side * 0.4, HOOP.y + 0.12, HOOP.z + 0.3), dur, arc, () => { ball.free(side * 3.2, 4.2, 3.6); this.netKick = 0.4; on('stop', 'miss'); }));
@@ -2420,7 +2420,7 @@ export class World {
     if (!timing.waitRemaining && this.defenseTiming === timing) this.defenseTiming = null;
   }
   /**
-   * 蓋火鍋／抄截的特寫：防守者撲上去揮手 → 碰到球的瞬間慢動作＋爆炸星星 → 球被打飛（或撈走）
+   * Block/steal close-up: defender lunges and swings → slow motion and impact star at contact → ball flies away (or is caught).
    * kind：'stuffed'（PERFECT）、'block'、'steal'
    */
   beginStop({ kind, shooter, guard, lane = 1, on = null, onDone = null }) {
@@ -2431,10 +2431,10 @@ export class World {
       from: guard.pos.clone(), to: new THREE.Vector3(shooter.pos.x + dx / d * 0.85, 0, shooter.pos.z + dz / d * 0.85), hand: new THREE.Vector3(), swing: new THREE.Vector3(),
     };
     const s = this.stopState;
-    // 投籃的人先停在最高點，讓防守者撲上來；跳多高看球在哪
+    // Hold the shooter at the jump's apex while the defender lunges; jump height depends on the ball's position.
     if (this.ball.owner !== shooter && this.ball.mode !== 'fly') this.ball.hold(shooter, false);
     if (this.ball.owner === shooter) shooter.cur?.setEffectiveTimeScale?.(0);
-    // 投籃的人在計時的時候被放大過；這裡剛好切鏡頭，直接縮回來。慢慢縮的話球會跟著往下掉，掉進防守者的臉
+    // The shooter was enlarged during timing; restore normal size immediately at the camera cut. Shrinking gradually would make the ball drop into the defender's face.
     this.clearShotFocus(shooter);
     if (this.shotFocus?.actor === shooter) {
       shooter.root.scale.copy(this.shotFocus.scale); this.shotFocus = null; shooter.root.updateMatrixWorld?.(true);
@@ -2465,8 +2465,8 @@ export class World {
       this.keepArmsLength(s, k);
       if (guard.groundRing) guard.groundRing.position.y = 0.016 - guard.pos.y;
       if (guard.shadow) guard.shadow.position.y = 0.012 - guard.pos.y;
-      // 手：從身後高處揮向球，打到之後順勢揮下去
-      if (!s.hit) { s.swing.copy(this.ball.pos); if (!steal) { s.swing.addScaledVector(s.dir, BALL_R * 0.75); s.swing.y += BALL_R * 0.5; } }   // 手掌貼在球的前上方，不是伸進球裡
+      // Hand: swing toward the ball from high behind, then follow through downward after contact.
+      if (!s.hit) { s.swing.copy(this.ball.pos); if (!steal) { s.swing.addScaledVector(s.dir, BALL_R * 0.75); s.swing.y += BALL_R * 0.5; } }   // Place the palm just above and in front of the ball, not inside it.
       const back = 1 - ease(steal ? k : Math.min(1, k * 1.6));
       s.hand.copy(s.swing).addScaledVector(s.dir, 0.7 * back - 0.75 * fall); s.hand.y += 0.55 * back - (steal ? 0.9 : 1.1) * fall;
       guard.setPassPose(s.hand, 'reach', 1); guard.root.updateMatrixWorld?.(true); guard.applyPassPose?.();
@@ -2474,14 +2474,14 @@ export class World {
     if (!s.hit && k >= 1) this.hitStop(s);
     if (s.t >= end) this.finishStop(true);
   }
-  /** 蓋火鍋要用手掌：讓右肩停在球前面剛好一條手臂遠的地方，大頭才不會先撞到球 */
+  /** Block with the palm: keep the right shoulder one arm's length in front of the ball so a large head does not hit it first. */
   keepArmsLength(s, k) {
     const { guard } = s; if (s.kind === 'steal' || !guard.arms?.[1]) return;
     const [arm, fore, hand] = guard.arms[1], shoulder = s.shoulder;
     if (!s.hit) {
       guard.root.updateMatrixWorld(true); arm.getWorldPosition(shoulder);
       const reach = shoulder.distanceTo(fore.getWorldPosition(this._v)) + this._v.distanceTo(hand.getWorldPosition(s.hand));
-      s.fix.copy(this.ball.pos).addScaledVector(s.dir, reach * 0.92 + BALL_R).sub(shoulder); s.fix.y += 0.2;   // 肩膀比球高：從上往下拍
+      s.fix.copy(this.ball.pos).addScaledVector(s.dir, reach * 0.92 + BALL_R).sub(shoulder); s.fix.y += 0.2;   // Keep the shoulder above the ball to swat downward.
       s.fix.multiplyScalar(ease(k));
     }
     guard.pos.x += s.fix.x; guard.pos.z += s.fix.z; guard.pos.y = Math.max(0, guard.pos.y + s.fix.y * (s.hit ? guard.pos.y / s.jump : 1));
@@ -2514,16 +2514,16 @@ export class World {
     if (notify) { s.onDone?.(); this.onSpecialComplete?.(); }
     return true;
   }
-  /** 切到某個球員的特寫（得分的人、守住的人），鏡頭繞著他慢慢轉 */
+  /** Cut to a player close-up (the scorer or defender) and slowly orbit the camera around them. */
   celebrate(actor, random = Math.random) {
     if (typeof random !== 'function') random = Math.random;
     const s = actor.pos, b = this.camBase.pos;
     this.camMode = 'celebrate'; this.star = actor; if (actor.root) actor.root.visible = true; this.celA = Math.atan2(b.x - s.x, b.z - s.z) + (random() < 0.5 ? -0.5 : 0.5);
-    actor.tyaw = Math.atan2(b.x - s.x, b.z - s.z);   // 讓他面向鏡頭
+    actor.tyaw = Math.atan2(b.x - s.x, b.z - s.z);   // Face the camera.
     this.dPos.set(s.x + Math.sin(this.celA) * 3.9, 1.5, Math.max(s.z + Math.cos(this.celA) * 3.9, HOOP.z + 2.5)); this.dAt.set(s.x, 1.3, s.z); this.dFov = 38;
   }
   setPeek(k) { this.peekK = k; }
-  /** 所有姿勢都算完後做慣性銜接；拿球的人手移動多少，球就跟著移多少 */
+  /** Blend poses after they are all calculated; move the ball along with the carrier's hand. */
   smoothPoses(rdt, cover) {
     const dunk = this.dunkState && this.dunkState.stage !== 'impact' ? this.dunkState.shooter : null, carrier = dunk || (this.ball.dribble ? null : this.ball.owner);
     const before = this._handA ||= new THREE.Vector3(), after = this._handB ||= new THREE.Vector3();
@@ -2543,7 +2543,7 @@ export class World {
     restoreCanvases(); this.buildEnvironment(); this.renderer.shadowMap.needsUpdate = true;
     this.scene.traverse((o) => { for (const m of Array.isArray(o.material) ? o.material : o.material ? [o.material] : []) { for (const v of Object.values(m)) if (v?.isTexture && v.image) v.needsUpdate = true; m.needsUpdate = true; } });
   }
-  /** dt：場上的時間（慢動作時會變小）；rdt：真實時間（鏡頭用） */
+  /** dt: game time (smaller during slow motion); rdt: real time (used by the camera). */
   update(dt, rdt = dt, coachState = 'away') {
     this.advanceDefenseWait(rdt);
     if (this.playing) { if (!this.defenseTiming) this.playT += dt; while (this.events.length && this.events[0].t <= this.playT) this.events.shift().fn(); }
@@ -2586,7 +2586,7 @@ export class World {
       p.needsUpdate = true; this.fx.material.opacity = Math.max(0, Math.min(1, this.fxLife * 2));
     }
     this.updateSlow(rdt);
-    // 鏡頭導播
+    // Camera direction.
     this.camT += rdt;
     const a = this.camBase, b = this.camPeek, z = this.camZoom || 1, c = this.cam, bp = this.ball.pos, m = this.camMode, want = this._wp, wat = this._wa;
     let fov = a.fov, rate = 3.5;
@@ -2609,7 +2609,7 @@ export class World {
         want.set(p.x + fz * s.side * -AIM.side - fx * AIM.back, AIM.y, p.z + fx * s.side * AIM.side - fz * AIM.back);
         wat.set(p.x + fx * 0.5, p.y + AIM.look, p.z + fz * 0.5); fov = AIM.fov;
       } else if (s.kind === 'pass') {
-        // 從傳球的人背後看過去：球、被騙的防守者、切入的隊友都在畫面裡
+        // Look over the passer's shoulder so the ball, faked-out defender, and cutting teammate are all in frame.
         const h = s.passer.pos;
         want.set(h.x - s.side * 1.5, 2.7, h.z + 3.0); wat.set((p.x + q.x) * 0.4 + h.x * 0.2, 1.3, (p.z + q.z) / 2); fov = 40;
       } else {
@@ -2618,7 +2618,7 @@ export class World {
       }
       rate = 9;
       if (s.cut) { s.cut = false; this.dPos.copy(want); this.dAt.copy(wat); this.dFov = fov + 7; }
-      // 站在鏡頭前面擋住畫面的其他球員先藏起來，endAim 會放回來
+      // Hide other players blocking the camera; endAim will restore them.
       for (const o of this.actors) if (o !== s.shooter && o !== s.guard && !(s.kind === 'pass' && o === s.passer)) o.root.visible = Math.hypot(o.pos.x - want.x, o.pos.z - want.z) > AIM.clear;
     } else if (m === 'special' && this.specialCamera) {
       const special = this.specialCamera;
@@ -2655,7 +2655,7 @@ export class World {
     } else {
       want.set(a.pos.x + Math.sin(this.camT * 0.5) * 0.35, a.pos.y * z, a.pos.z + (z - 1) * 9); wat.copy(a.at);
       if (m === 'follow' || m === 'shot') {
-        // 跟著球橫移、越靠近籃框越往前推；球在空中時再推近一點
+        // Follow the ball sideways and push in as it approaches the hoop; move closer again while it is airborne.
         const depth = THREE.MathUtils.clamp((-bp.z - 4) / 8, 0, 1);
         want.x += bp.x * 0.4; want.y -= 0.9 * depth; want.z -= 2.4 * depth;
         if (m === 'shot') { want.y -= 0.4; want.z -= 1.8; }
@@ -2664,19 +2664,19 @@ export class World {
       } else wat.x += bp.x * 0.15;
     }
     const cv = this.camVel ||= { pos: new THREE.Vector3(), at: new THREE.Vector3(), fov: { value: 0, velocity: 0 }, last: new THREE.Vector3(1e9, 0, 0), special: null };
-    // 絕招換鏡位而且距離很遠：直接切過去（轉播的切法），不要在場上飛一大段
+    // If a special move changes to a distant camera angle, cut directly to it like a broadcast instead of flying across the court.
     if (m === 'special' && cv.special !== this.specialCamera && this.dPos.distanceTo(want) > 4.5) { this.dPos.copy(want); this.dAt.copy(wat); this.dFov = fov; }
     cv.special = m === 'special' ? this.specialCamera : null;
-    if (cv.last.distanceToSquared(this.dPos) > 1e-8) { cv.pos.set(0, 0, 0); cv.at.set(0, 0, 0); cv.fov.velocity = 0; }   // 剛切過鏡頭：從靜止開始
+    if (cv.last.distanceToSquared(this.dPos) > 1e-8) { cv.pos.set(0, 0, 0); cv.at.set(0, 0, 0); cv.fov.velocity = 0; }   // Just cut cameras: start from rest.
     const omega = rate * 1.7;
     dampVector(this.dPos, cv.pos, want, omega, rdt); dampVector(this.dAt, cv.at, wat, omega, rdt); cv.fov.value = this.dFov; this.dFov = damp(cv.fov, fov, omega, rdt); cv.last.copy(this.dPos);
-    // 偷看時推近到對手教練
+    // Push in toward the opposing coach while peeking.
     const k = ease(this.peekK);
     c.position.copy(this.dPos).lerp(b.pos, k); this._at.lerpVectors(this.dAt, b.at, k);
     if (this.shake > 0) { const random = this.flameState?.random || Math.random; this.shake = Math.max(0, this.shake - rdt); c.position.x += (random() - 0.5) * this.shake * 0.5; c.position.y += (random() - 0.5) * this.shake * 0.5; }
     c.lookAt(this._at); c.fov = this.dFov + (b.fov - this.dFov) * k; c.updateProjectionMatrix();
   }
-  /** 主畫面，加上右上角的「對手教練特寫」子畫面（pipRect：{x, y, w, h}，y 從畫面上緣算） */
+  /** Render the main view and upper-right opposing-coach inset (pipRect: {x, y, w, h}, with y measured from the top of the screen). */
   render() {
     const r = this.renderer, p = this.pipRect;
     r.setScissorTest(false); r.setViewport(0, 0, this.W, this.H); this.post.render(this.pipCam, p);

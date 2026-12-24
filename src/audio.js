@@ -1,4 +1,4 @@
-// 所有聲音都是程式合成的（不用音檔）。第一次按鍵或點擊後才能出聲（瀏覽器規定）。
+// All sounds are synthesized in code (no audio files). Browsers allow sound only after the first keypress or click.
 let ac = null, master = null, noiseBuf = null, crowd = null;
 let musicLevel = null, musicDuck = null, musicTimer = null, selectedMusic = 'title';
 let musicStep = 0, nextMusicStep = 0;
@@ -104,7 +104,7 @@ function noise(freq, q, dur, vol, when = 0, type = 'bandpass', f1 = 0) {
   g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + Math.min(0.05, dur / 3)); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   s.connect(f); f.connect(g); g.connect(master); s.start(t); s.stop(t + dur + 0.02);
 }
-// 觀眾的底噪：一直很小聲，得分時會衝高一下
+// Crowd ambience: always quiet, with a brief swell after a score.
 export function ambience(on) {
   if (!ac) return;
   if (!crowd) { const src = ac.createBufferSource(), f = ac.createBiquadFilter(), g = ac.createGain(); src.buffer = noiseBuf; src.loop = true; f.type = 'bandpass'; f.frequency.value = 850; f.Q.value = 0.35; g.gain.value = 0; src.connect(f); f.connect(g); g.connect(master); src.start(); crowd = g; }
@@ -117,7 +117,7 @@ export function swell(v = 0.3) {
   if (crowd) { crowd.gain.cancelScheduledValues(t); crowd.gain.setTargetAtTime(v, t, 0.08); crowd.gain.setTargetAtTime(0.07, t + 0.7, 0.6); }
   if (musicDuck && !muted && !soundMuted) { musicDuck.gain.cancelScheduledValues(t); musicDuck.gain.setTargetAtTime(0.42, t, 0.08); musicDuck.gain.setTargetAtTime(1, t + 0.7, 0.55); }
 }
-/** 播報員講話時把音樂壓低，講完再回來 */
+/** Lower the music while the announcer speaks, then restore it. */
 export function duckMusic(sec) {
   if (!ac || !musicDuck || muted || soundMuted) return;
   const t = ac.currentTime; musicDuck.gain.cancelScheduledValues(t); musicDuck.gain.setTargetAtTime(0.35, t, 0.06); musicDuck.gain.setTargetAtTime(1, t + sec, 0.4);
@@ -127,7 +127,7 @@ export const sfx = {
   pass() { noise(1800, 0.8, 0.14, 0.12, 0, 'bandpass', 600); },
   swish() { noise(5200, 0.7, 0.32, 0.3, 0, 'highpass', 1800); tone('triangle', 660, 990, 0.14, 0.18, 0.05); tone('triangle', 990, 1320, 0.2, 0.18, 0.17); },
   block() { tone('square', 120, 50, 0.16, 0.4); noise(400, 1, 0.12, 0.3); },
-  /** 球鞋急停的吱吱聲 */
+  /** Squeak of sneakers stopping suddenly. */
   squeak() { tone('sine', 1500, 2500, 0.07, 0.11); tone('triangle', 2100, 1500, 0.09, 0.08, 0.08); noise(3200, 5, 0.1, 0.09, 0.02); },
   smack() { noise(2600, 0.7, 0.07, 0.55, 0, 'highpass', 900); tone('square', 210, 62, 0.2, 0.42); tone('sine', 95, 40, 0.32, 0.7, 0.01); },
   cheer(v = 0.22) { noise(1100, 0.5, 1.3, v); noise(2300, 0.8, 1.1, v * 0.6, 0.08); },
@@ -146,7 +146,7 @@ export const sfx = {
     else if (result === 'normal') { tone('triangle', 523, 659, 0.12, 0.28); noise(1500, 1, 0.06, 0.14); }
     else tone('sawtooth', 190, 85, 0.3, 0.26);
   },
-  /** 開場音效：球彈三下越彈越快 → 刷網 → 和弦＋觀眾歡呼 */
+  /** Opening sound: three increasingly fast bounces → net swish → chord and crowd cheer. */
   opening() {
     [0, 0.26, 0.45].forEach((w, i) => { tone('sine', 165 + i * 15, 58, 0.14, 0.62, w); noise(850, 1, 0.05, 0.14, w); });
     noise(700, 0.6, 0.34, 0.16, 0.58, 'bandpass', 3400);

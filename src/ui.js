@@ -1,11 +1,11 @@
-// 畫面上的東西：比分、戰術卡、偷看按鈕、偷看時滑出來的戰術板、排行榜。
+// On-screen elements: score, play cards, peek button, clipboard that slides out while peeking, and leaderboard.
 import { onlineButtonLabels } from './online-controls.js';
 
 const $ = (id) => document.getElementById(id);
 const LANES = ['LEFT', 'MIDDLE', 'RIGHT'];
 const LB_KEY = 'fcp_leaderboard_v1';
 
-/** 主要用手指操作的裝置（手機、平板） */
+/** Devices primarily operated by touch (phones and tablets). */
 export const TOUCH = !!globalThis.matchMedia?.('(hover: none) and (pointer: coarse)').matches;
 export const el = {
   music: $('music'), sound: $('sound'), pause: $('pause'), pauseOverlay: $('pauseOverlay'), resume: $('resume'), pauseMusic: $('pauseMusic'), pauseSound: $('pauseSound'), pauseQuit: $('pauseQuit'), hud: $('hud'), sUs: $('sUs'), sThem: $('sThem'), clock: $('clock'), techs: [...$('techs').children],
@@ -22,7 +22,7 @@ export const el = {
 let specialFlash = null, specialFlashTimer = 0;
 
 export function setStartWarming(warming) { el.start.textContent = warming ? 'Warming up…' : TOUCH ? 'TAP TO START' : 'PRESS SPACE TO START'; }
-/** 手機、平板沒有鍵盤：把按鍵說明換成手指的說法 */
+/** Phones and tablets have no keyboard: replace key instructions with touch instructions. */
 function touchWords() {
   if (!TOUCH) return;
   document.body.classList.add('touch'); el.demoTag.textContent = 'DEMO · TAP TO PLAY';
@@ -150,7 +150,7 @@ export function setClock(sec) {
   el.clock.classList.toggle('low', s <= 15);
 }
 export function setTechs(n) { el.techs.forEach((t, i) => t.classList.toggle('on', i < n)); }
-/** 每回合上方的提示。type：'off' 我方進攻、'def' 對手進攻 */
+/** Prompt above each round. type: 'off' = our offense, 'def' = opponent offense. */
 export function setCall(type, phase, power, round = 0) {
   el.call.classList.toggle('def', type === 'def'); el.call.classList.toggle('three', !!power); el.cards.className = type + (phase === 'play' ? ' locked' : '');
   el.card.forEach((card, i) => {
@@ -178,7 +178,7 @@ export function setOffenseMode(stage, openLane = -1) {
     c.disabled = unavailable;
   });
 }
-/** 按下去之後，能量條停在那一格亮一下再收掉 */
+/** After pressing, freeze the timing bar at that point, flash it, then hide it. */
 export function freezeTiming(progress, result) {
   const old = document.getElementById('timingGhost'); if (old) old.remove();
   const ghost = el.timing.cloneNode(true); ghost.id = 'timingGhost'; ghost.hidden = false; ghost.className = 'frozen ' + result;
@@ -197,7 +197,7 @@ export function setShotTiming(progress, visible, defense = false) {
   if (visible) el.timingNeedle.style.left = Math.max(0, Math.min(1, progress)) * 100 + '%';
 }
 export function setBar(k) { el.bar.style.transform = `scaleX(${Math.max(0, Math.min(1, k))})`; }
-/** sel：選了哪一路（-1 沒選）；intel：偷看到的正確答案（-1 不知道）；ruledOut：已經知道不是的那幾路 */
+/** sel: selected lane (-1 if none); intel: correct lane learned by peeking (-1 if unknown); ruledOut: lanes known to be incorrect. */
 export function setCards(sel, intel, ruledOut) {
   el.card.forEach((c, i) => { c.classList.toggle('sel', i === sel); c.classList.toggle('intel', i === intel); c.classList.toggle('no', !!(ruledOut && ruledOut[i]) && i !== sel); });
 }
@@ -273,8 +273,8 @@ export function clearStopHint() {
 export function flashBad() { el.vig.className = 'bad'; setTimeout(() => { el.vig.className = ''; }, 600); }
 
 /**
- * 畫偷看到的戰術板。plays：[{type, lane, k}]，k 是看清楚的程度 0～1。
- * 'def'（對手進攻）：畫一條箭頭打向某一路；'off'（對手防守）：兩路畫上防守者，剩下那路是空檔。
+ * Draw the play on the clipboard. plays: [{type, lane, k}], where k is how clearly it has been seen, 0–1.
+ * 'def' (opponent offense): draw an arrow toward a lane; 'off' (opponent defense): mark two guarded lanes, leaving one open.
  */
 export function drawClipboard(plays) {
   const c = el.clipC, x = c.getContext('2d'), W = c.width, H = c.height;
@@ -287,13 +287,13 @@ export function drawClipboard(plays) {
     x.save(); x.globalAlpha = n === 0 ? 1 : 0.92;
     x.fillStyle = '#30405e'; x.font = '800 17px system-ui,sans-serif'; x.textAlign = 'left';
     x.fillText((n === 0 ? 'NEXT PLAY' : 'THE ONE AFTER') + ' — ' + (p.type === 'def' ? 'RIVAL ATTACKS' : 'RIVAL DEFENDS'), 40, top + 6);
-    // 小球場
+    // Mini court.
     x.strokeStyle = '#30405e'; x.lineWidth = 3; const y0 = top + 20, y1 = top + h;
     x.strokeRect(40, y0, W - 80, y1 - y0); x.beginPath(); x.arc(cx, y0 + 4, 16, 0, Math.PI); x.stroke(); x.strokeRect(cx - 48, y0, 96, (y1 - y0) * 0.38);
     const spot = (i) => [lx[i], i === 1 ? y1 - 26 : y0 + (y1 - y0) * 0.6];
     x.lineCap = 'round'; x.lineJoin = 'round';
     if (p.type === 'def') {
-      // 三個進攻者（X），然後一條紅色箭頭
+      // Three attackers (X), then a red arrow.
       x.strokeStyle = '#30405e'; x.lineWidth = 5;
       for (let i = 0; i < 3; i++) { const [sx, sy] = spot(i), a = Math.min(1, k / 0.2); if (a <= 0) continue; x.globalAlpha = a; x.beginPath(); x.moveTo(sx - 11, sy - 11); x.lineTo(sx + 11, sy + 11); x.moveTo(sx + 11, sy - 11); x.lineTo(sx - 11, sy + 11); x.stroke(); }
       x.globalAlpha = 1;
@@ -304,7 +304,7 @@ export function drawClipboard(plays) {
         if (a >= 1) { const an = Math.atan2(ey - sy, ex - sx); x.beginPath(); x.moveTo(px, py); x.lineTo(px - 22 * Math.cos(an - 0.5), py - 22 * Math.sin(an - 0.5)); x.moveTo(px, py); x.lineTo(px - 22 * Math.cos(an + 0.5), py - 22 * Math.sin(an + 0.5)); x.stroke(); }
       }
     } else {
-      // 兩個被守住的路很快畫完圈＋打叉，接著馬上圈出空檔，不用等到最後一刻才看得到答案
+      // Quickly circle and cross out the two guarded lanes, then mark the open lane right away instead of waiting until the last moment.
       const closed = [0, 1, 2].filter((i) => i !== p.lane);
       closed.forEach((i, j) => {
         const a = Math.max(0, Math.min(1, (k - j * 0.2) / 0.35)); if (a <= 0) return;
@@ -326,12 +326,12 @@ export function drawClipboard(plays) {
   });
 }
 
-// ---------- 排行榜（存在這台電腦的瀏覽器裡，不需要網路） ----------
+// ---------- Leaderboard (stored in this computer's browser; no internet needed) ----------
 export function loadBoard() { try { return JSON.parse(localStorage.getItem(LB_KEY)) || []; } catch (e) { return []; } }
 export function saveScore(row) {
   const lb = loadBoard(); lb.push(row);
   lb.sort((a, b) => (b.us - b.them) - (a.us - a.them) || b.us - a.us || a.t - b.t); lb.length = Math.min(lb.length, 10);
-  try { localStorage.setItem(LB_KEY, JSON.stringify(lb)); } catch (e) { /* 私密模式存不了就算了 */ }
+  try { localStorage.setItem(LB_KEY, JSON.stringify(lb)); } catch (e) { /* Storage may be unavailable in private mode. */ }
   return lb;
 }
 export function renderBoard(box, lb, me, max) {
@@ -346,20 +346,20 @@ export function renderBoard(box, lb, me, max) {
   });
 }
 
-/** 結算畫面的技能數據。rows：[[標題, 數值, 小字], ...] */
+/** Skill stats for the results screen. rows: [[label, value, small text], ...]. */
 export function setStats(title, rows) {
   el.ovR.textContent = title; el.ovK.innerHTML = '';
   for (const [k, v, sub] of rows) { const d = document.createElement('div'), b = document.createElement('b'), s = document.createElement('span'), m = document.createElement('small'); b.textContent = v; s.textContent = k; m.textContent = sub || ''; d.append(b, s, m); el.ovK.append(d); }
 }
 
-/** 對手情報：每張卡上顯示對手走那一路的比例，最高的那張標出來 */
+/** Opponent scouting: show the share of plays using each lane on every card and mark the highest one. */
 export function setScout(d, text) {
   const top = d.indexOf(Math.max(...d));
   el.pct.forEach((p, i) => { p.textContent = Math.round(d[i] * 100) + '%'; p.classList.toggle('top', i === top); });
   if (el.scout.textContent !== text) el.scout.textContent = text;
 }
 
-/** 王牌卡：type 決定是 3-POINTER 還是 DOUBLE TEAM；left 剩幾次；armed 有沒有開 */
+/** Power card: type selects 3-POINTER or DOUBLE TEAM; left is uses remaining; armed indicates whether it is active. */
 export function setPower(type, left, armed, phase) {
   const name = type === 'off' ? '3-POINTER' : 'DOUBLE TEAM', sub = type === 'off' ? 'open lane = +3' : 'right = steal +2';
   if (el.pwT.textContent !== name) { el.pwT.textContent = name; el.pwS.textContent = sub; }
