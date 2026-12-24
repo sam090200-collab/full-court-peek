@@ -14,7 +14,7 @@ async function loadSource(name) {
 }
 
 const { PoseSmoother, damp, glide } = await loadSource('motion');
-const { World } = await loadSource('world');
+const { World, Actor, HOOP } = await loadSource('world');
 
 test('PoseSmoother blends a sudden turn and restores the raw pose', () => {
   const bone = new THREE.Object3D(), initial = bone.quaternion.clone();
@@ -143,4 +143,51 @@ test('World.update executes stop-track and celebration camera frames', () => {
   world.camMode = 'follow';
   world.update(0.016, 0.016);
   assert.ok(world.actors.every((a) => a.root.visible));
+});
+
+/** 只有手臂和頭的假骨架，用真的 Actor 方法 */
+function boneActor(x, z, clip) {
+  const add = (parent, px, py, pz) => { const o = new THREE.Object3D(); o.position.set(px, py, pz); parent.add(o); return o; };
+  const a = Object.create(Actor.prototype), root = new THREE.Group(); root.position.set(x, 0, z);
+  const limb = (sign) => { const arm = add(root, sign * 0.17, 1.3, 0), fore = add(arm, 0, -0.2, 0); return [arm, fore, add(fore, 0, -0.2, 0)]; };
+  Object.assign(a, { root, pos: root.position, height: 1.95, yaw: 0, tyaw: 0, curName: clip, arms: [limb(1), limb(-1)], hands: [], cur: { setEffectiveTimeScale() {} }, headBone: add(root, 0, 1.4, 0), headUp: new THREE.Vector3(0, 1, 0), play() {} });
+  for (const k of ['Chest', 'Target', 'Receiver', 'Forward', 'Side', 'Shoulder', 'Elbow', 'Wrist', 'Reach', 'Axis', 'Bend', 'End', 'Dir']) a['_pass' + k] = new THREE.Vector3();
+  a._passDown = new THREE.Vector3(0, -0.35, 0); a.hand = a.arms[1][2]; root.updateMatrixWorld(true);
+  return a;
+}
+const where = (o) => o.getWorldPosition(new THREE.Vector3());
+
+test('a shooter never tips the head back far enough to look broken, and the ball stays off the face', () => {
+  const a = boneActor(0, -9, 'jumpshot'); a.headBone.rotation.x = -1.3;
+  a.levelHead();
+  assert.ok(a.headTilt() < 0.56, `${a.headTilt()}`);
+  const ball = new THREE.Vector3(0, 1.75, -8.8); a.clearBallOfHead(ball);
+  const centre = where(a.headBone).addScaledVector(new THREE.Vector3(0, 1, 0).applyQuaternion(a.headBone.quaternion), 0.39);
+  assert.ok(ball.distanceTo(centre) > 0.65);
+  const idle = boneActor(0, -9, 'ready'); idle.headBone.rotation.x = -1.3; idle.levelHead();
+  assert.ok(idle.headTilt() > 1.2, 'other moves keep their own head motion');
+});
+
+test('a block is made with the hand: the shooter snaps back to size and the big head stays off the ball', () => {
+  const { world, shooter, guard, ball } = stopWorld(), real = boneActor(1, -7, 'runjump');
+  Object.assign(real, { groundRing: guard.groundRing, shadow: guard.shadow });
+  const size = shooter.root.scale.clone(); shooter.root.scale.multiplyScalar(1.45); world.shotFocus = { actor: shooter, scale: size, amount: 1, target: 1 };
+  world.beginStop({ kind: 'block', shooter, guard: real });
+  assert.deepEqual(shooter.root.scale.toArray(), size.toArray()); assert.equal(world.shotFocus, null);
+  for (let i = 0; i < 9; i++) world.updateStop(0.02, 0.04);
+  assert.ok(where(real.arms[1][2]).distanceTo(ball.pos) < 0.32, 'the palm reaches the ball');
+  assert.ok(where(real.headBone).distanceTo(ball.pos) > 0.5, 'the head does not');
+});
+
+test('after the 360 slam both hands hold the rim, even while it bends down', () => {
+  const a = boneActor(0, HOOP.z + 1, 'runjump'); a.yaw = Math.PI; a.root.rotation.y = Math.PI;
+  const world = Object.assign(Object.create(World.prototype), { rim: { position: HOOP.clone() }, _v: new THREE.Vector3() });
+  for (const dip of [0, 0.2]) {
+    world.rim.position.y = HOOP.y - dip; a.root.position.set(0, 2.2, HOOP.z + 1); world.hangOnRim({ shooter: a });
+    for (const [, , hand] of a.arms) {
+      const p = where(hand);
+      assert.ok(Math.abs(p.y - world.rim.position.y) < 0.12, 'at rim height');
+      assert.ok(Math.abs(Math.hypot(p.x - HOOP.x, p.z - HOOP.z) - 0.42) < 0.1, 'on the ring');
+    }
+  }
 });

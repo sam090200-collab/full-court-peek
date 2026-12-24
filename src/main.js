@@ -47,7 +47,8 @@ const CFG = {
   secs: Math.max(20, Math.min(180, +Q.get('secs') || 150)),   // 一局幾秒（攤位可用 ?secs=120～180 調）
   call: 5.6, call0: 7.5,     // 每回合選卡（偷看＋決定）的時間；第一回合久一點。12/13 試玩：3.4 秒來不及，拉長
   play: 5.3,                 // 一波攻守演多久（傳球、出手與結果）
-  reveal: 1.5,               // 按住幾秒看清楚一個戰術
+  reveal: 0.9, revealNext: 1.3,   // 按住幾秒看清楚一個戰術；貪心再看下一個比較慢。12/24 試玩：1.5 秒來不及看完
+  forget: 0.35,              // 沒看完就放手，每秒忘掉多少
   grace: 0.18,               // 他轉回來後還按著，多久算被抓
   lock: 2.6,                 // 被抓之後多久不能再偷看
   attract: 14,               // 開始畫面停多久後自動播示範
@@ -1137,7 +1138,7 @@ function nextRound() {
   if (!G.clutch && CFG.secs - G.t < 20 && Math.abs(G.us - G.them) <= 3) { G.clutch = true; call('clutch'); }
   G.r++; G.phase = 'call'; G.pt = 0; G.pick = -1; G.pw = false; G.offenseStage = null; G.timingStage = null; G.shotStart = -1; G.shotResult = null; G.finishPlay = null; play(G.r); play(G.r + 1);
   ui.setOffenseMode(null); ui.setShotTiming(0, false);
-  ui.setCall(play(G.r).type, 'call', false);
+  ui.setCall(play(G.r).type, 'call', false); coach.turnSoon(1.2);
   world.formation(play(G.r).type === 'off' ? 'us' : 'them', 1.15);
 }
 function caught() {
@@ -1273,7 +1274,7 @@ function tickActive(dt) {
           G.watchT = 0; if (!coach.sus) G.tellAt = -1;   // 假動作過了：不算反應時間
           const r = upcoming(), was = G.intel[r] || 0;
           if (was < 1) { G.intel[r] = Math.min(1, was + dt / CFG.reveal); if (G.intel[r] >= 1) { G.reads++; sfx.reveal(); } }
-          else { const w2 = G.intel[r + 1] || 0; play(r + 1); G.intel[r + 1] = Math.min(1, w2 + dt / CFG.reveal); if (w2 < 1 && G.intel[r + 1] >= 1) { G.reads++; sfx.reveal(); } }
+          else { const w2 = G.intel[r + 1] || 0; play(r + 1); G.intel[r + 1] = Math.min(1, w2 + dt / CFG.revealNext); if (w2 < 1 && G.intel[r + 1] >= 1) { G.reads++; sfx.reveal(); } }
           if (coach.sus && G.t - G.lastBeat > 0.3) { G.lastBeat = G.t; sfx.heart(); }
         }
       } else {
@@ -1282,7 +1283,7 @@ function tickActive(dt) {
         if (G.peekCounted) G.tellAt = -1;
         G.watchT = 0; G.peekCounted = false;
         // 沒看完就放手：還沒看清楚的部分會慢慢忘掉（看清楚的不會）
-        for (const r of [upcoming(), upcoming() + 1]) if (G.intel[r] > 0 && G.intel[r] < 1) G.intel[r] = Math.max(0, G.intel[r] - dt * 0.8);
+        for (const r of [upcoming(), upcoming() + 1]) if (G.intel[r] > 0 && G.intel[r] < 1) G.intel[r] = Math.max(0, G.intel[r] - dt * CFG.forget);
       }
       if (ev === 'tell') { sfx.alert(); G.tellAt = peeking ? G.t : -1; }
       if (ev === 'turn') { sfx.chime(); if (G.hints < 2 && !G.hold && G.phase === 'call' && !G.demo) { G.hints++; ui.pop('PEEK NOW!', 'his back is turned — hold SPACE', 'var(--ok)'); call('peek'); } }
@@ -1336,7 +1337,7 @@ function paint() {
       ui.setShotTiming((G.pt - G.shotStart) / SHOT_WINDOW, G.phase === 'play' && (G.timingStage === 'shoot' || G.timingStage === 'block'), G.timingStage === 'block');
       // 偷看到的情報：完全看清楚才標出答案；「對手防守」看到一半時，可以先排除一路
       const k = G.intel[G.r] || 0; let out = null;
-      if (G.phase === 'call' && p.type === 'off' && k >= 0.42 && k < 1) { out = [0, 0, 0]; out[[0, 1, 2].filter((i) => i !== p.lane)[0]] = 1; }
+      if (G.phase === 'call' && p.type === 'off' && k >= 0.35 && k < 1) { out = [0, 0, 0]; out[[0, 1, 2].filter((i) => i !== p.lane)[0]] = 1; }
       ui.setCards(G.pick, G.phase === 'call' && k >= 1 ? p.lane : -1, out);
       ui.setPower(p.type, G.power[p.type], G.pw, G.phase);
       ui.setScout(dist(p.type), (p.type === 'def' ? 'SCOUTING · where they attack' : 'SCOUTING · the lane they leave open') + (G.scout.real ? ' · real pro data, ' + G.scout.n + ' plays' : ' · sample data'));

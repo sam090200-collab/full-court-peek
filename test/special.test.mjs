@@ -206,7 +206,7 @@ test('dunk360 advances charge → flight → impact, calls completion, and lands
   assert.ok(visible.every((mark) => !mark.visible), 'all player indicators are hidden during the special');
   const { start, target, takeoff } = world.dunkState;
   assert.deepEqual(start.toArray(), [actor.pos.x, 0, actor.pos.z]);
-  assert.deepEqual(target.toArray(), [HOOP.x, Math.max(0.6, HOOP.y - actor.height - 0.3), HOOP.z + 0.62]);
+  assert.deepEqual(target.toArray(), [HOOP.x, Math.max(0.6, HOOP.y - actor.height * 0.71), HOOP.z + 1.02]);
   const backX = start.x - target.x, backZ = start.z - target.z, distance = Math.min(2.7, Math.hypot(backX, backZ));
   const horizontalDistance = Math.hypot(backX, backZ);
   assert.ok(Math.abs(takeoff.x - (target.x + backX / horizontalDistance * distance)) < 1e-9);
@@ -235,15 +235,15 @@ test('dunk360 advances charge → flight → impact, calls completion, and lands
   assert.ok(world.ball.pos.distanceTo(hand.position) < 0.2, 'the ball follows the raised hand');
   world.updateDunk360(0.602);
   assert.equal(world.dunkState.stage, 'impact');
-  assert.ok(Math.hypot(actor.pos.x - HOOP.x, actor.pos.z - HOOP.z) <= 0.7, 'impact starts at the hoop instead of a hard-coded floor height');
+  assert.ok(Math.hypot(actor.pos.x - HOOP.x, actor.pos.z - HOOP.z) <= 1.1, 'impact starts at the hoop instead of a hard-coded floor height');
   assert.ok(world.ball.pos.distanceTo(hand.position) < 0.2, 'the ball starts impact at the hand');
-  assert.ok(Math.abs(world.ball.pos.y - HOOP.y) < 0.2, 'the raised hand places the ball at rim height before it drops through');
+  assert.ok(world.ball.pos.y > HOOP.y + 0.2 && world.ball.pos.y < HOOP.y + 0.6, 'the ball is slammed down from above the rim');
   const impactBallY = world.ball.pos.y;
   world.updateDunk360(0.1);
   assert.ok(world.ball.pos.y < impactBallY, 'the ball travels down through the hoop after impact');
   assert.ok(Math.abs(actor.pos.y + actor.groundRing.position.y - 0.016) < 1e-9, 'the ground ring remains on the court during impact');
   assert.ok(Math.abs(actor.pos.y + actor.shadow.position.y - 0.012) < 1e-9, 'the shadow remains on the court during impact');
-  world.updateDunk360(0.68);
+  world.updateDunk360(0.88);
 
   assert.deepEqual(stages, ['charge', 'ankle', 'flight', 'impact']);
   assert.equal(stages.filter((event) => event === 'ankle').length, 1);
@@ -252,11 +252,11 @@ test('dunk360 advances charge → flight → impact, calls completion, and lands
   assert.equal(chargeCamera.fov, 44); assert.equal(flightCamera.fov, 44); assert.equal(impactCamera.fov, 44);
   assert.equal(chargeCamera.rate, 9); assert.equal(flightCamera.rate, 9); assert.equal(impactCamera.rate, 9);
   assert.equal(chargeCamera.side, 1); assert.equal(flightCamera.side, 1); assert.equal(impactCamera.side, 1);
-  assert.match(worldSource, /const DUNK = \{ drive: 1\.2, flight: 0\.86, hang: 0\.4, fall: 0\.38, takeoff: 2\.7, air0: 0\.16, air1: 0\.5 \}/);
+  assert.match(worldSource, /const DUNK = \{ drive: 1\.2, flight: 0\.86, hang: 0\.56, fall: 0\.42, takeoff: 2\.7, air0: 0\.16, air1: 0\.5 \}/);
   assert.equal(world.dunkState, null);
   assert.equal(actor.pos.x, HOOP.x);
   assert.equal(actor.pos.y, 0);
-  assert.ok(actor.pos.z > HOOP.z && actor.pos.z - HOOP.z < 1.1, 'the player stays under the basket after landing');
+  assert.ok(actor.pos.z > HOOP.z && actor.pos.z - HOOP.z < 1.5, 'the player stays under the basket after landing');
   assert.equal(actor.root.rotation.x, 0);
   assert.equal(actor.root.rotation.y, spinStart);
   assert.deepEqual(actor.root.scale.toArray(), original.scale.toArray());

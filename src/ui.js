@@ -286,31 +286,32 @@ export function drawClipboard(plays) {
     if (p.type === 'def') {
       // 三個進攻者（X），然後一條紅色箭頭
       x.strokeStyle = '#30405e'; x.lineWidth = 5;
-      for (let i = 0; i < 3; i++) { const [sx, sy] = spot(i), a = Math.min(1, k / 0.3); if (a <= 0) continue; x.globalAlpha = a; x.beginPath(); x.moveTo(sx - 11, sy - 11); x.lineTo(sx + 11, sy + 11); x.moveTo(sx + 11, sy - 11); x.lineTo(sx - 11, sy + 11); x.stroke(); }
+      for (let i = 0; i < 3; i++) { const [sx, sy] = spot(i), a = Math.min(1, k / 0.2); if (a <= 0) continue; x.globalAlpha = a; x.beginPath(); x.moveTo(sx - 11, sy - 11); x.lineTo(sx + 11, sy + 11); x.moveTo(sx + 11, sy - 11); x.lineTo(sx - 11, sy + 11); x.stroke(); }
       x.globalAlpha = 1;
-      const a = Math.max(0, Math.min(1, (k - 0.3) / 0.7));
+      const a = Math.max(0, Math.min(1, (k - 0.12) / 0.63));
       if (a > 0) {
         const [sx, sy] = spot(p.lane), ex = cx + (lx[p.lane] - cx) * 0.25, ey = y0 + 30, px = sx + (ex - sx) * a, py = sy - 16 + (ey - sy + 16) * a;
         x.strokeStyle = '#d6332a'; x.lineWidth = 9; x.beginPath(); x.moveTo(sx, sy - 16); x.lineTo(px, py); x.stroke();
         if (a >= 1) { const an = Math.atan2(ey - sy, ex - sx); x.beginPath(); x.moveTo(px, py); x.lineTo(px - 22 * Math.cos(an - 0.5), py - 22 * Math.sin(an - 0.5)); x.moveTo(px, py); x.lineTo(px - 22 * Math.cos(an + 0.5), py - 22 * Math.sin(an + 0.5)); x.stroke(); }
       }
     } else {
-      // 兩個被守住的路各畫一個圈＋打叉，最後才圈出空檔
+      // 兩個被守住的路很快畫完圈＋打叉，接著馬上圈出空檔，不用等到最後一刻才看得到答案
       const closed = [0, 1, 2].filter((i) => i !== p.lane);
       closed.forEach((i, j) => {
-        const a = Math.max(0, Math.min(1, (k - j * 0.42) / 0.42)); if (a <= 0) return;
+        const a = Math.max(0, Math.min(1, (k - j * 0.2) / 0.35)); if (a <= 0) return;
         const sx = lx[i], sy = y0 + (y1 - y0) * 0.5;
         x.strokeStyle = '#30405e'; x.lineWidth = 6; x.beginPath(); x.arc(sx, sy, 20, -Math.PI / 2, -Math.PI / 2 + a * Math.PI * 2); x.stroke();
         if (a >= 1) { x.strokeStyle = '#d6332a'; x.lineWidth = 7; x.beginPath(); x.moveTo(sx - 34, sy + 34); x.lineTo(sx + 34, sy - 34); x.stroke(); }
       });
-      if (k >= 1) {
+      const open = Math.max(0, Math.min(1, (k - 0.5) / 0.25));
+      if (open > 0) {
         const sx = lx[p.lane], sy = y0 + (y1 - y0) * 0.5;
-        x.strokeStyle = '#1f9d55'; x.lineWidth = 6; x.setLineDash([10, 9]); x.beginPath(); x.arc(sx, sy, 30, 0, 7); x.stroke(); x.setLineDash([]);
+        x.strokeStyle = '#1f9d55'; x.lineWidth = 6; x.setLineDash([10, 9]); x.beginPath(); x.arc(sx, sy, 30, -Math.PI / 2, -Math.PI / 2 + open * Math.PI * 2); x.stroke(); x.setLineDash([]);
         x.fillStyle = '#1f9d55'; x.font = '900 18px system-ui,sans-serif'; x.textAlign = 'center'; x.fillText('OPEN', sx, sy + 56);
       }
     }
     if (k > 0 && k < 1) { x.fillStyle = 'rgba(48,64,94,.2)'; x.fillRect(40, y1 + 3, W - 80, 8); x.fillStyle = '#1f9d55'; x.fillRect(40, y1 + 3, (W - 80) * k, 8); }
-    if (k >= 1) { x.fillStyle = '#1f9d55'; x.font = '900 22px system-ui,sans-serif'; x.textAlign = 'right'; x.fillText('→ GO ' + LANES[p.lane], W - 40, y1 - 10); }
+    if (k >= 0.75) { x.fillStyle = '#1f9d55'; x.font = '900 22px system-ui,sans-serif'; x.textAlign = 'right'; x.fillText('→ GO ' + LANES[p.lane], W - 40, y1 - 10); }
     else if (k <= 0) { x.fillStyle = 'rgba(48,64,94,.45)'; x.font = '700 18px system-ui,sans-serif'; x.textAlign = 'center'; x.fillText('keep holding…', cx, (y0 + y1) / 2); }
     x.restore();
   });

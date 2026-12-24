@@ -10,7 +10,8 @@ import { BLOOM_LAYER, gradeEnabledFromSearch, PostProcessing } from './postproce
 import { createTrainingVest } from './vest.js';
 import { automaticPassLane, openWindow, PASS_DEADLINE, passIsOpen } from './offense.js';
 const ORIGIN = new THREE.Vector3(), BALL_TRAIL = { segments: 44, life: 0.52, fade: 0.36, width: 0.17 };
-const DUNK = { drive: 1.2, flight: 0.86, hang: 0.4, fall: 0.38, takeoff: 2.7, air0: 0.16, air1: 0.5 };
+const DUNK = { drive: 1.2, flight: 0.86, hang: 0.56, fall: 0.42, takeoff: 2.7, air0: 0.16, air1: 0.5 };
+const HEAD_LIMIT = 0.55, SHOT_CLIPS = new Set(['jump', 'jumpshot', 'layup', 'runjump']);
 const STOP = { reach: 0.2, end: 0.8, jump: 0.85, stealJump: 0.3, stealEnd: 1.15 };
 const AIM = { side: 2.5, back: 2.3, y: 1.5, look: 1.05, fov: 40, blockSide: 4.0, clear: 3.2, blockBack: 4.1, blockLook: 1.45 };
 import { createCoverPoseState, updateCoverPoseState, KEYART_CAMERA, KEYART_PLAYER_POSITIONS } from './keyart.js';
@@ -19,6 +20,7 @@ import { createParticlePool, createSeededRandom, pickSpecial, specialSeed } from
 
 export const LANE_X = [-4.6, 0, 4.6];
 export const HOOP = new THREE.Vector3(0, 3.6, -11.6);
+const RIM_R = 0.42;
 const BALL_R = 0.23, TAU = Math.PI * 2;
 const ease = (k) => (k < 0 ? 0 : k > 1 ? 1 : k * k * (3 - 2 * k));
 const FLAME_COLORS = [[1, 0.75, 0.25], [1, 0.52, 0.08], [0.95, 0.22, 0.015], [0.5, 0.03, 0.006]];
@@ -295,6 +297,9 @@ export class Actor {
     this._passAxis = new THREE.Vector3(); this._passBend = new THREE.Vector3(); this._passDown = new THREE.Vector3(0, -0.35, 0); this._passEnd = new THREE.Vector3(); this._passDir = new THREE.Vector3();
     this._passPalm = new THREE.Vector3(); this._passAcross = new THREE.Vector3(); this._passFinger = new THREE.Vector3();
     this._passQuaternion = new THREE.Quaternion(); this._passWorldQuaternion = new THREE.Quaternion(); this._passParentQuaternion = new THREE.Quaternion();
+    // 頭在站好時的「上方」是哪個方向：投籃動作會把頭往後仰太多，大頭角色的脖子會像斷掉，要靠這個限制
+    this.headBone = proto.R.bones.Head ? model.getObjectByName(proto.R.bones.Head.name) : null;
+    if (this.headBone) { this.root.updateMatrixWorld(true); this.headUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.headBone.getWorldQuaternion(new THREE.Quaternion()).invert()); }
     this.mixer = new THREE.AnimationMixer(model);
     this.actions = {}; this.cur = null; this.curName = '';
     this.hand = model.getObjectByName(proto.R.bones.RightHand.name); this.leftHand = model.getObjectByName(proto.R.bones.LeftHand.name); this.hipHeight = proto.R.hipsH * s;
@@ -447,7 +452,7 @@ export class Actor {
     let d = this.tyaw - this.yaw; d = ((d + Math.PI) % TAU + TAU) % TAU - Math.PI;
     if (this.turn.value !== this.yaw) { this.turn.value = this.yaw; this.turn.velocity = 0; }
     this.yaw = damp(this.turn, this.yaw + d, 13, dt); this.root.rotation.y = this.yaw;
-    this.mixer.update(dt); this.keepFeetUp();
+    this.mixer.update(dt); this.keepFeetUp(); this.levelHead();
     this.armsK += (this.armsT - this.armsK) * Math.min(1, dt * 12);
     if (this.armsK > 0.02) {
       this.root.updateMatrixWorld(true);
@@ -480,6 +485,33 @@ export class Actor {
     this.moveTo(x, z, dur, { face, loco: Math.abs(left) < 0.45 ? 'jog' : left > 0 ? 'slideL' : 'slideR', then: () => this.play(this.idle) });
   }
   handPos(out) { this.hand.getWorldPosition(out); return out; }
+  /** 頭離直立差幾度（弧度） */
+  headTilt() { return this.headBone ? _d.copy(this.headUp).applyQuaternion(this.headBone.getWorldQuaternion(_w)).angleTo(UP) : 0; }
+  /** 舉球投籃時球不能壓在自己臉上：太靠近大頭就往外推，兩隻手跟著球走 */
+  clearBallOfHead(ball) {
+    if (!this.headBone || !SHOT_CLIPS.has(this.curName)) return;
+    const size = this.height * this.root.scale.x, centre = _d.copy(this.headUp).applyQuaternion(this.headBone.getWorldQuaternion(_w)).multiplyScalar(size * 0.2).add(this.headBone.getWorldPosition(_a));
+    const near = size * 0.235 + BALL_R, away = _ax.copy(ball).sub(centre), d = away.length();
+    if (d >= near || d < 1e-4) return;
+    // 往面向的方向、稍微往上推，不要往旁邊歪
+    away.multiplyScalar(1 / d).addScaledVector(_cv.set(Math.sin(this.yaw), 0.25, Math.cos(this.yaw)), 0.8).normalize();
+    ball.copy(centre).addScaledVector(away, near);
+    const side = this._passSide.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    this.arms.forEach(([arm, fore, hand], i) => {
+      const sign = i === 0 ? 1 : -1;
+      this._passTarget.copy(ball).addScaledVector(side, sign * BALL_R * 0.75).addScaledVector(_cv, -BALL_R * 0.55);
+      this.aimPassArm(arm, fore, hand, this._passTarget, side, sign);
+    });
+  }
+  /** 起跳、投籃時頭最多仰這麼多，超過的轉回來 */
+  levelHead(limit = HEAD_LIMIT) {
+    if (!this.headBone || !SHOT_CLIPS.has(this.curName)) return;
+    this.root.updateMatrixWorld(true);
+    const tilt = this.headTilt(); if (tilt <= limit) return;   // _d 是頭目前的上方，_w 是頭目前的方向
+    _ax.crossVectors(_d, UP); if (_ax.lengthSq() < 1e-8) return;
+    _w.premultiply(_q.setFromAxisAngle(_ax.normalize(), tilt - limit));
+    this.headBone.quaternion.copy(this.headBone.parent.getWorldQuaternion(_p).invert().multiply(_w)); this.headBone.updateMatrixWorld(true);
+  }
 }
 
 export class Ball {
@@ -544,7 +576,7 @@ export class Ball {
         if (prev * c < 0 && this.onBounce) this.onBounce();
         const top = Math.max(BALL_R + 0.25, h.y - 0.05);
         p.set(h.x + fx * 0.22, BALL_R + (top - BALL_R) * (1 - Math.abs(c)), h.z + fz * 0.22);
-      } else p.set(h.x + fx * 0.12, h.y + 0.06, h.z + fz * 0.12);
+      } else { p.set(h.x + fx * 0.12, h.y + 0.06, h.z + fz * 0.12); a.clearBallOfHead?.(p); }
       // 換手、接球：0.12 秒順過去，不要瞬間換位置
       if (this.catchFrom && !this.handAttachment) {
         this.catchT += dt; const k = ease(this.catchT / 0.12);
@@ -1042,7 +1074,7 @@ export class World {
     const led = new THREE.Mesh(new THREE.PlaneGeometry(0.78, 0.34), new THREE.MeshBasicMaterial({ map: lt })); led.position.set(0, T / 2 + 0.31, 0.052); board.add(led);
     // 籃圈＋支架
     const rim = this.rim = new THREE.Group(); rim.position.copy(H); sc.add(rim);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.042, 12, 40), orange); ring.rotation.x = Math.PI / 2; ring.castShadow = true; rim.add(ring);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(RIM_R, 0.042, 12, 40), orange); ring.rotation.x = Math.PI / 2; ring.castShadow = true; rim.add(ring);
     box(rim, 0.34, 0.05, 0.2, 0, -0.01, -0.49, orange); box(rim, 0.3, 0.24, 0.05, 0, -0.08, -0.55, orange);
     for (let i = 0; i < 12; i++) { const a = i / 12 * TAU, hook = new THREE.Mesh(new THREE.SphereGeometry(0.026, 8, 6), steel); hook.position.set(Math.cos(a) * 0.42, -0.045, Math.sin(a) * 0.42); rim.add(hook); }
     // 菱形編織網：左右兩組繩子交叉往下收
@@ -1437,7 +1469,8 @@ export class World {
     this.setSpecialMarkersVisible(false);
     const root = shooter.root, color = team === 'us' ? this.usColor : this.themColor;
     const start = shooter.pos.clone(); start.y = 0;
-    const target = new THREE.Vector3(HOOP.x, Math.max(0.6, HOOP.y - shooter.height - 0.3), HOOP.z + 0.62);
+    // 跳到肩膀和籃框差不多高：手短頭大，低於這個高度手就搆不到框
+    const target = new THREE.Vector3(HOOP.x, Math.max(0.6, HOOP.y - shooter.height * 0.71), HOOP.z + RIM_R + 0.6);
     const back = new THREE.Vector3(start.x - target.x, 0, start.z - target.z), backLength = back.length();
     const takeoff = target.clone().add(backLength > 1e-6 ? back.multiplyScalar(Math.min(DUNK.takeoff, backLength) / backLength) : back);
     takeoff.y = 0;
@@ -1536,10 +1569,11 @@ export class World {
     this.camMode = 'special';
   }
   /** 右手帶球：armK 0→1 從胸前往外劃一圈舉到頭頂，跟著身體一起轉 */
-  updateDunk360Hand(state, armK = 1) {
+  updateDunk360Hand(state, armK = 1, slam = 0) {
     const { shooter, handTarget } = state, root = shooter.root, h = shooter.height, yaw = root.rotation.y, k = ease(armK);
     const right = THREE.MathUtils.lerp(0.2, 0.06, k) + Math.sin(k * Math.PI) * 0.42, up = THREE.MathUtils.lerp(h * 0.42, h + 0.3, k), front = THREE.MathUtils.lerp(0.34, 0.16, k);
     handTarget.set(root.position.x + Math.sin(yaw) * front - Math.cos(yaw) * right, root.position.y + up, root.position.z + Math.cos(yaw) * front + Math.sin(yaw) * right);
+    if (slam > 0) handTarget.lerp(state.slamPoint ||= new THREE.Vector3(HOOP.x, HOOP.y + 0.34, HOOP.z + 0.12), slam);   // 最後把球往框裡砸
     shooter.setPassPose?.(handTarget, 'reach');
     root.updateMatrixWorld?.(true);
     shooter.applyPassPose?.();
@@ -1548,6 +1582,22 @@ export class World {
       shooter.handPos(this.ball.pos);
       this.ball.pos.x += Math.sin(yaw) * 0.12; this.ball.pos.z += Math.cos(yaw) * 0.12; this.ball.pos.y += 0.1 * k;
     } else this.ball.pos.copy(handTarget);
+  }
+  /** 灌完兩手抓住框緣吊著：手固定在框上，身體的位置由手臂長度決定，框往下沉手就跟著沉 */
+  hangOnRim(state) {
+    const { shooter } = state, root = shooter.root, yaw = root.rotation.y, rim = this.rim.position;
+    const front = this._hangFront ||= new THREE.Vector3(), side = this._hangSide ||= new THREE.Vector3(), grip = this._hangGrip ||= new THREE.Vector3(), fix = this._hangFix ||= new THREE.Vector3();
+    front.set(Math.sin(yaw), 0, Math.cos(yaw)); side.set(Math.cos(yaw), 0, -Math.sin(yaw));
+    shooter.clearPassPose(); root.updateMatrixWorld(true);
+    const [left, right] = shooter.arms, reach = right[0].getWorldPosition(fix).distanceTo(right[1].getWorldPosition(this._v)) + this._v.distanceTo(right[2].getWorldPosition(grip));
+    fix.add(left[0].getWorldPosition(grip)).multiplyScalar(-0.5);                                       // 兩肩中點
+    fix.add(rim).addScaledVector(front, -RIM_R - reach * 0.9); fix.y -= 0.07;
+    root.position.add(fix); root.updateMatrixWorld(true);
+    shooter.arms.forEach(([arm, fore, hand], i) => {
+      const sign = i === 0 ? 1 : -1, across = 0.17;
+      grip.copy(rim).addScaledVector(side, sign * across).addScaledVector(front, -Math.sqrt(RIM_R * RIM_R - across * across) - 0.03); grip.y += 0.06;
+      shooter.aimPassArm(arm, fore, hand, grip, side, sign);
+    });
   }
   /** 身體動作由進度控制（不讓片段自己播完落地） */
   setDunkClip(state, f) {
@@ -1575,7 +1625,7 @@ export class World {
     if (!state || state.stage === 'impact') return false;
     state.stage = 'impact'; state.elapsed = 0;
     state.shooter.armsT = 0; state.shooter.root.position.copy(state.target);
-    this.updateDunk360Hand(state); state.impactBallStart.copy(this.ball.pos);
+    this.updateDunk360Hand(state, 1, 1); state.impactBallStart.copy(this.ball.pos);
     this.ball.mode = 'free'; this.ball.owner = null; this.ball.handAttachment = null; this.ball.vel?.set?.(0, 0, 0);
     this.updateDunkGroundMarkers(state);
     this.setDunkCameraStage('impact'); this.setSlow(1);
@@ -1667,10 +1717,10 @@ export class World {
       const k = THREE.MathUtils.clamp(state.elapsed / DUNK.flight, 0, 1), glide = 1 - (1 - k) ** 1.5, e = ease(k);
       if (k >= 0.3 && !state.apexSlow) { state.apexSlow = true; this.setSlow(0.42, 0.5, 0.25); }
       state.flightProgress = e;
-      root.position.set(THREE.MathUtils.lerp(takeoff.x, target.x, glide), target.y * glide + Math.sin(k * Math.PI) * 0.62, THREE.MathUtils.lerp(takeoff.z, target.z, glide));
+      root.position.set(THREE.MathUtils.lerp(takeoff.x, target.x, glide), target.y * glide + Math.sin(k * Math.PI) * 0.42, THREE.MathUtils.lerp(takeoff.z, target.z, glide));
       root.rotation.y = state.spinStart + TAU * e; shooter.yaw = root.rotation.y;
       this.specialCamera.orbitProgress = 0.35 + 0.65 * k; this.setDunkClip(state, THREE.MathUtils.lerp(DUNK.air0, DUNK.air1, Math.min(1, k * 1.6)));
-      this.updateDunk360Hand(state, THREE.MathUtils.clamp((k - 0.05) / 0.6, 0, 1)); this.updateBallTrail(state.trail, rdt, true); this.updateDunkGroundMarkers(state);
+      this.updateDunk360Hand(state, THREE.MathUtils.clamp((k - 0.05) / 0.6, 0, 1), THREE.MathUtils.smoothstep(k, 0.72, 0.98)); this.updateBallTrail(state.trail, rdt, true); this.updateDunkGroundMarkers(state);
       if (k >= 1) this.impactDunk360();
     } else if (state.stage === 'impact') {
       this.updateBeatenGuard(rdt);
@@ -1680,13 +1730,17 @@ export class World {
       if (this.backboard && saved.backboardPosition) this.backboard.position.x = saved.backboardPosition.x + Math.sin(state.elapsed * 36) * 0.035 * Math.exp(-state.elapsed * 7);
       if (this.net && saved.netScale) { this.net.scale.set(saved.netScale.x * (1 + bounce), saved.netScale.y * (1 + Math.max(0, bounce) * 2.4), saved.netScale.z * (1 + bounce)); this.net.rotation.z = Math.sin(state.elapsed * 32) * 0.22 * Math.exp(-state.elapsed * 5); }
       const fallEase = settle * settle, swing = Math.sin(Math.min(1, state.elapsed / hang) * Math.PI) * 0.28 * (1 - settle);
-      root.position.set(target.x, target.y * (1 - fallEase), target.z + 0.35 * settle);
+      const hung = state.hangAt || target;
+      if (settle) root.position.set(hung.x, hung.y * (1 - fallEase), hung.z + 0.35 * settle); else root.position.copy(target);
       root.rotation.y = state.spinStart + TAU; root.rotation.x = -swing; shooter.yaw = root.rotation.y; shooter.tyaw = shooter.yaw;
       // 掛在籃框上晃一下，再放手落地；手慢慢放下來，落地動作接在後面
       this.setDunkClip(state, THREE.MathUtils.lerp(DUNK.air1, 0.95, settle));
       const ballAt = state.ballNow ||= new THREE.Vector3(); ballAt.copy(this.ball.pos);
-      this.updateDunk360Hand(state, 1 - settle); this.ball.pos.copy(ballAt);
-      this.ball.pos.lerpVectors(state.impactBallStart, state.ballDropTarget, ease(THREE.MathUtils.clamp(state.elapsed / 0.22, 0, 1)));
+      if (!settle && this.rim && shooter.arms?.length === 2) { this.hangOnRim(state); (state.hangAt ||= new THREE.Vector3()).copy(root.position); } else this.updateDunk360Hand(state, 1 - settle);
+      this.ball.pos.copy(ballAt);
+      // 球先壓到框的正上方，再穿過網子，不會從框緣穿出去
+      const over = THREE.MathUtils.clamp(state.elapsed / 0.07, 0, 1), through = ease(THREE.MathUtils.clamp((state.elapsed - 0.05) / 0.17, 0, 1));
+      this.ball.pos.copy(state.impactBallStart).lerp((state.overRim ||= new THREE.Vector3(HOOP.x, HOOP.y + 0.2, HOOP.z)), over).lerp(state.ballDropTarget, through);
       const drop = Math.max(0, state.elapsed - 0.2);   // 穿過網子之後繼續往下掉
       this.ball.pos.y = Math.max(BALL_R, this.ball.pos.y - 4.9 * drop * drop);
       this.updateBallTrail(state.trail, rdt, false);
@@ -2380,11 +2434,17 @@ export class World {
     // 投籃的人先停在最高點，讓防守者撲上來；跳多高看球在哪
     if (this.ball.owner !== shooter && this.ball.mode !== 'fly') this.ball.hold(shooter, false);
     if (this.ball.owner === shooter) shooter.cur?.setEffectiveTimeScale?.(0);
-    s.shooterY = 0; s.ballY = this.ball.pos.y;
+    // 投籃的人在計時的時候被放大過；這裡剛好切鏡頭，直接縮回來。慢慢縮的話球會跟著往下掉，掉進防守者的臉
+    this.clearShotFocus(shooter);
+    if (this.shotFocus?.actor === shooter) {
+      shooter.root.scale.copy(this.shotFocus.scale); this.shotFocus = null; shooter.root.updateMatrixWorld?.(true);
+      if (this.ball.owner === shooter) { this.ball.catchFrom = null; this.ball.update?.(0); }
+    }
+    s.shooterY = 0; s.ballY = this.ball.pos.y; s.shoulder = new THREE.Vector3(); s.fix = new THREE.Vector3();
     s.jump = kind === 'steal' ? STOP.stealJump : THREE.MathUtils.clamp(s.ballY - guard.height + 0.25, 0.45, STOP.jump);
     guard.mv = null; guard.faceTo(null); guard.clearPassPose(); guard.armsT = 0;
     guard.play('runjump', { force: true, once: true, fade: 0.08 });
-    this.clearShotFocus(shooter); this.setSpecialMarkersVisible(false);
+    this.setSpecialMarkersVisible(false);
     this.specialCamera = { targetKind: 'stopTrack', fov: 34, rate: 9, side: lane === 2 ? -1 : 1, cut: true };
     this.camMode = 'special'; this.setSlow(0.5, 0.3, 0.1);
     on?.('stop-charge');
@@ -2402,16 +2462,29 @@ export class World {
       guard.pos.lerpVectors(s.from, s.to, ease(k)); guard.pos.y = s.jump * (k < 1 ? ease(k) : 1 - fall * fall);
       guard.yaw = guard.tyaw = Math.atan2(shooter.pos.x - guard.pos.x, shooter.pos.z - guard.pos.z); guard.root.rotation.y = guard.yaw;
       if (guard.curName === 'runjump') this.setDunkClip({ shooter: guard }, THREE.MathUtils.lerp(0.2, 0.5, k) + 0.4 * fall);
+      this.keepArmsLength(s, k);
       if (guard.groundRing) guard.groundRing.position.y = 0.016 - guard.pos.y;
       if (guard.shadow) guard.shadow.position.y = 0.012 - guard.pos.y;
       // 手：從身後高處揮向球，打到之後順勢揮下去
-      if (!s.hit) s.swing.copy(this.ball.pos);
-      const back = 1 - ease(k);
+      if (!s.hit) { s.swing.copy(this.ball.pos); if (!steal) { s.swing.addScaledVector(s.dir, BALL_R * 0.75); s.swing.y += BALL_R * 0.5; } }   // 手掌貼在球的前上方，不是伸進球裡
+      const back = 1 - ease(steal ? k : Math.min(1, k * 1.6));
       s.hand.copy(s.swing).addScaledVector(s.dir, 0.7 * back - 0.75 * fall); s.hand.y += 0.55 * back - (steal ? 0.9 : 1.1) * fall;
       guard.setPassPose(s.hand, 'reach', 1); guard.root.updateMatrixWorld?.(true); guard.applyPassPose?.();
     }
     if (!s.hit && k >= 1) this.hitStop(s);
     if (s.t >= end) this.finishStop(true);
+  }
+  /** 蓋火鍋要用手掌：讓右肩停在球前面剛好一條手臂遠的地方，大頭才不會先撞到球 */
+  keepArmsLength(s, k) {
+    const { guard } = s; if (s.kind === 'steal' || !guard.arms?.[1]) return;
+    const [arm, fore, hand] = guard.arms[1], shoulder = s.shoulder;
+    if (!s.hit) {
+      guard.root.updateMatrixWorld(true); arm.getWorldPosition(shoulder);
+      const reach = shoulder.distanceTo(fore.getWorldPosition(this._v)) + this._v.distanceTo(hand.getWorldPosition(s.hand));
+      s.fix.copy(this.ball.pos).addScaledVector(s.dir, reach * 0.92 + BALL_R).sub(shoulder); s.fix.y += 0.2;   // 肩膀比球高：從上往下拍
+      s.fix.multiplyScalar(ease(k));
+    }
+    guard.pos.x += s.fix.x; guard.pos.z += s.fix.z; guard.pos.y = Math.max(0, guard.pos.y + s.fix.y * (s.hit ? guard.pos.y / s.jump : 1));
   }
   hitStop(s) {
     s.hit = true;
@@ -2556,14 +2629,14 @@ export class World {
       } else if (special.targetKind === 'stopTrack' && this.stopState) {
         const s = this.stopState, p = s.shooter.pos, q = s.guard.pos, mx = (p.x + q.x) / 2, mz = (p.z + q.z) / 2;
         want.set(mx + special.side * 3.5, 1.75, mz + 2.9);
-        wat.set(mx, 1.75 + Math.max(0, q.y) * 0.25, mz);
+        wat.set(mx, 1.9 + Math.max(0, q.y) * 0.4, mz);
         for (const o of this.actors) if (o !== s.shooter && o !== s.guard) o.root.visible = Math.hypot(o.pos.x - want.x, o.pos.z - want.z) > AIM.clear;
         if (special.cut) { special.cut = false; if (this.dPos.distanceTo(want) > 4) { this.dPos.copy(want); this.dAt.copy(wat); this.dFov = special.fov; } }
       } else if (special.targetKind === 'dunkTrack') {
         const target = special.target.pos, p = ease(special.orbitProgress ?? 0), orbit = THREE.MathUtils.lerp(0.83, 0.62, p) * special.side, distance = THREE.MathUtils.lerp(3.6, 5.3, p);
         const cx = THREE.MathUtils.lerp(target.x, (target.x + HOOP.x) / 2, p), cz = THREE.MathUtils.lerp(target.z, (target.z + HOOP.z) / 2, p);
-        want.set(cx + Math.sin(orbit) * distance, THREE.MathUtils.lerp(1.5, 2.1, p), cz + Math.cos(orbit) * distance);
-        wat.set(cx, THREE.MathUtils.lerp(1.15, 2.25, p) + target.y * 0.6 * (1 - p), cz);
+        want.set(cx + Math.sin(orbit) * distance, THREE.MathUtils.lerp(1.5, 2.7, p), cz + Math.cos(orbit) * distance);
+        wat.set(cx, THREE.MathUtils.lerp(1.15, 2.65, p) + target.y * 0.8 * (1 - p), cz);
         if (special.cut) { special.cut = false; if (this.dPos.distanceTo(want) > 4) { this.dPos.copy(want); this.dAt.copy(wat); this.dFov = special.fov; } }
       } else if (special.targetKind === 'hoop') {
         const orbit = special.orbitAngle + Math.sin(this.camT * 0.28) * 0.025;

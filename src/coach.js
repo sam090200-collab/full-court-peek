@@ -7,6 +7,7 @@ import { Actor, aimBone } from './world.js';
 import { BLOOM_LAYER } from './postprocessing.js';
 import { KEYART_COACH_POSITION, KEYART_PLAYER_POSITIONS } from './keyart.js';
 
+export const AWAY = Object.freeze([1.9, 3.4]);   // 轉身幾秒：最短也要夠看完一個戰術
 const rnd = (a, b) => a + Math.random() * (b - a);
 export const POS = new THREE.Vector3(7.9, 0, -7.0);
 const YAW_WATCH = Math.atan2(-7.5, 3.5), YAW_AWAY = Math.PI / 2;
@@ -105,6 +106,8 @@ export class Coach {
   /** 現在偷看安不安全（轉身中、背對、起疑中都還不會被抓） */
   get away() { return this.state !== 'watch'; }
   get sus() { return this.state === 'sus'; }
+  /** 新的一回合：正盯著你的話，最多再盯 sec 秒就轉身，每回合都有機會偷看 */
+  turnSoon(sec) { if (this.state === 'watch') this.t = Math.min(this.t, sec); }
   /** 被抓之後：轉回來盯著你一陣子 */
   glare(sec) { this.state = 'watch'; this.t = sec; this.actor.play('direct', { force: true }); }
 
@@ -136,7 +139,7 @@ export class Coach {
     } else {
       this.t -= dt;
       if (this.t <= 0) {
-        if (this.state === 'watch') { this.state = 'away'; this.t = rnd(1.3, 3.4) * (1 - 0.25 * prog); a.play(Math.random() < 0.5 ? 'talk' : 'argue', { fade: 0.3 }); a.cur.time = rnd(0, 6); ev = 'turn'; }
+        if (this.state === 'watch') { this.state = 'away'; this.t = rnd(...AWAY) * (1 - 0.25 * prog); a.play(Math.random() < 0.5 ? 'talk' : 'argue', { fade: 0.3 }); a.cur.time = rnd(0, 6); ev = 'turn'; }
         else if (this.state === 'away') { this.state = 'sus'; this.t = 0.5 - 0.14 * prog; ev = 'tell'; }
         else if (this.state === 'sus') {
           if (this.feints < 2 && Math.random() < 0.22 + 0.25 * prog) { this.feints++; this.state = 'away'; this.t = rnd(1.0, 2.2); }
