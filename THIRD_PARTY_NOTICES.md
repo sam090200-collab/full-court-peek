@@ -16,7 +16,7 @@ Every animation clip lists its source recording in `tools/mocap-clips.mjs`. The 
 
 | Asset | How it was made |
 |---|---|
-| Characters (`assets/*.glb`) | Original Havenby characters, turned into 3D models with Tripo, textures cleaned with OpenCV |
+| Characters (`assets/*.glb`) | Original Havenby characters. Several began as pencil drawings by the creator's family, used and shared with their permission. Turned into 3D models with Tripo, textures cleaned with OpenCV |
 | Anime close-ups (`assets/cutin/`) and title loop (`assets/title/`) | Stills drawn with FLUX, animated with Meta Muse Video 2, edited together with gameplay footage |
 | Announcer (`assets/calls/`) | A synthetic voice generated with VoxCPM2. It is not a recording or an imitation of a real announcer. |
 | Music and sound effects | Synthesized in code (`src/audio.js`) |
