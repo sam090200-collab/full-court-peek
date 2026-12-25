@@ -472,3 +472,6 @@ body.plain .sheet-credit{display:none}
   #attract .tag::after{content:" Turn your phone sideways for the best view.";display:block;margin-top:.6vh;font-size:.82em;opacity:.7}
 }
 @media (max-height:480px),(max-aspect-ratio:1/1){#entry:not([hidden])+#lbFull{display:none}}
+/* Second-screen leaderboard: the title sheet is dark ink on paper, so use the light logo and light credit text on the dark background. */
+body.board #attract .title-logo{content:url(assets/title-logo-dark.svg);filter:none}
+body.board #attract .sheet-credit,body.board #attract .sheet-credit *{color:rgba(255,255,255,.78)}
